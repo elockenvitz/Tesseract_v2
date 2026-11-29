@@ -224,3 +224,127 @@ documentation.
 **Decision needed:** deploy them (which would point them at §9's dead
 default unless the source is fixed first), or fix the source default and
 then deploy. Do not deploy before fixing the default.
+
+---
+
+## 11. An admin-created auth user gets no `public.users` profile — OPEN
+
+The three demo seats were created through the Auth Admin API and ended up in
+`auth.users` with **no row in `public.users`**. The failure surfaced as a
+foreign key violation three steps later:
+
+```
+insert or update on table "portfolio_team" violates foreign key
+constraint "portfolio_team_user_id_fkey"
+```
+
+`portfolio_team.user_id` references `public.users(id)`, so every
+user-scoped write for those seats was unsatisfiable.
+
+### What is established
+
+- The three seats had no `public.users` row. All 28 users who signed up
+  normally do.
+- **No application code creates that row.** There is no
+  `from('users').insert` or `.upsert` anywhere in `src/`, so the
+  `on_auth_user_created` trigger is the only mechanism.
+- `handle_new_user` is `SECURITY DEFINER` with **no `search_path` set**
+  (`pg_proc.proconfig` is null), and its body is an unqualified
+  `INSERT INTO users (id, email)`. An unqualified write inside a definer
+  function resolves against the caller's `search_path`, which is a real
+  defect class regardless of this symptom.
+
+### What is NOT established
+
+That the missing `search_path` is the **cause**. Normal signups go through
+the same trigger and do get their row, which that explanation does not
+cleanly account for. Diagnosing it properly was out of scope at the time.
+
+**Do not "fix" this by adding `SET search_path` and assuming it is
+resolved** — reproduce the admin-created case first and confirm where the
+insert actually lands. If the trigger turns out to be fine, the real gap is
+that `seed-pilot-data` should create the profile rows itself rather than
+assuming a trigger did.
+
+**Workaround applied once, by hand:**
+
+```sql
+insert into public.users (id, email, first_name, last_name)
+select a.id, a.email,
+       split_part(a.raw_user_meta_data->>'full_name', ' ', 1),
+       split_part(a.raw_user_meta_data->>'full_name', ' ', 2)
+  from auth.users a
+ where a.raw_app_meta_data->>'demo_org_id' = '<org id>'
+   and not exists (select 1 from public.users u where u.id = a.id)
+on conflict (id) do nothing;
+```
+
+Note the columns: see §12.
+
+### How it stayed invisible
+
+`seed-pilot-data` discarded the error returns from its `portfolio_team` and
+`organization_memberships` writes. The run reported **success** with no
+portfolio assignments at all. Both returns are now checked, which is the
+only reason this was found rather than discovered later in a recording.
+
+---
+
+## 12. `public.users.full_name` is a generated column — OPEN (documentation)
+
+```sql
+full_name  GENERATED ALWAYS AS (
+  coalesce(first_name,'') ||
+  case when first_name is not null and last_name is not null then ' ' else '' end ||
+  coalesce(last_name,'')
+) STORED
+```
+
+So it **cannot be written to**. Any insert or update naming `full_name`
+fails. Set `first_name` and `last_name` and let the column derive.
+
+This is easy to get wrong because `full_name` is the column most code
+*reads* — it is what the team panel and author bylines display — so it
+looks like an ordinary field. It cost one round trip during provisioning:
+a backfill statement named `full_name` directly and was rejected.
+
+Worth stating in the schema notes rather than leaving each caller to
+discover it.
+
+---
+
+## 13. The 409 "demo users already exist" guard blocks every resume — OPEN
+
+`seed-pilot-data` refuses with
+
+```
+409 {"error":"Demo users already exist for this organization"}
+```
+
+when **any** `organization_memberships` row for the target organization
+belongs to a user carrying the demo-seat claim. The check predates the
+resumability work in §6.
+
+The consequence is that the two halves disagree. Seats, memberships,
+`portfolio_team` and trade ideas are now all idempotent precisely so a
+half-finished run can be resumed — and then this guard refuses the resumed
+run before reaching any of it. A run that fails after the membership upsert
+is unresumable by exactly the mechanism meant to make it resumable.
+
+**Workaround applied once, by hand:** delete the demo seats' membership
+rows for that organization, which the guard reads, then re-run. The seeder
+upserts them straight back.
+
+```sql
+delete from public.organization_memberships m
+ where m.organization_id = '<org id>'
+   and m.user_id in (select a.id from auth.users a
+                      where a.raw_app_meta_data->>'demo_org_id' = '<org id>');
+```
+
+**Suggested fix:** the guard should refuse only a genuine collision — a
+demo seat belonging to a DIFFERENT organization, or demo users in an
+organization that is not on the demo allowlist. Seats of the organization
+being seeded are a resume, not a collision. Keep the refusal for everything
+else: its purpose is to stop a real pilot tenant being overwritten with
+synthetic research, and that purpose is still right.
