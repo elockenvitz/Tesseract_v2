@@ -37,16 +37,17 @@
 /**
  * Organization ids permitted to receive demo research content.
  *
- * EMPTY UNTIL THE DEMO ORGANIZATION IS PROVISIONED. Leave it empty until
- * `bootstrap_organization` has actually run and returned an id, then add
- * that id with the organization's name in the comment.
- *
  * Never add a customer organization to this list. The content is openly
  * synthetic and marked hypothetical; seeding it into a real tenant would
  * put invented research alongside that firm's own work.
+ *
+ * The id below was returned by `bootstrap_organization` on 2026-11-29 and
+ * then confirmed by read-only query against wfcebeagznzgeuyysbnt: one row
+ * in `organizations` with slug `tesseract-demo` and name `Tesseract Demo`.
+ * It is not transcribed from a console log.
  */
 export const DEMO_ORGANIZATION_IDS: readonly string[] = [
-  // 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx', // Tesseract Demo
+  'af5ca65e-e645-4ec9-8d78-f7ead9ec6832', // Tesseract Demo
 ]
 
 /** Human-readable name expected on an allowlisted org, checked as a second signal. */
