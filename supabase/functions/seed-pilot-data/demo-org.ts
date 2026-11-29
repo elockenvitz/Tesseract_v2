@@ -37,24 +37,55 @@
 /**
  * Organization ids permitted to receive demo research content.
  *
- * EMPTY UNTIL THE DEMO ORGANIZATION IS PROVISIONED. Leave it empty until
- * `bootstrap_organization` has actually run and returned an id, then add
- * that id with the organization's name in the comment.
- *
  * Never add a customer organization to this list. The content is openly
  * synthetic and marked hypothetical; seeding it into a real tenant would
  * put invented research alongside that firm's own work.
+ *
+ * The id below was returned by `bootstrap_organization` on 2026-11-29 and
+ * then confirmed by read-only query against wfcebeagznzgeuyysbnt: one row
+ * in `organizations` with slug `tesseract-demo` and name `Tesseract Demo`.
+ * It is not transcribed from a console log.
  */
 export const DEMO_ORGANIZATION_IDS: readonly string[] = [
-  // 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx', // Tesseract Demo
+  'af5ca65e-e645-4ec9-8d78-f7ead9ec6832', // Tesseract Demo
 ]
 
 /** Human-readable name expected on an allowlisted org, checked as a second signal. */
 export const DEMO_ORGANIZATION_NAME = 'Tesseract Demo'
 
+/** Shortest acceptable demo seat password. */
+export const MIN_SEAT_PASSWORD_LENGTH = 16
+
+/**
+ * May the seeder create the demo seats?
+ *
+ * The seats are real auth users on the production project, reachable from
+ * the public sign-in page, so they need a real password. It comes from the
+ * DEMO_SEAT_PASSWORD function secret, set by the operator: not from this
+ * source, which would put it in git history, and not generated and returned
+ * in the response, which would put a working credential for three accounts
+ * into an HTTP body that gets pasted around.
+ *
+ * Measured 2026-11-29: createUser was called with no `password` at all, so
+ * the seats were created and then could not be signed into by anybody. The
+ * addresses are @demo.tesseract.app, which receives no mail, so the
+ * email-based recovery flows were no route in either.
+ *
+ * FAILS CLOSED, and lives here as a pure function so that property is
+ * TESTED rather than asserted about source text -- the handler's `serve`
+ * callback cannot be imported into vitest.
+ */
+export function isSeatPasswordAcceptable(
+  readEnv: (name: string) => string | undefined,
+): boolean {
+  const v = readEnv('DEMO_SEAT_PASSWORD') ?? ''
+  return v.length >= MIN_SEAT_PASSWORD_LENGTH
+}
+
 export type DemoGateFailure =
   | 'research_seeding_not_configured'
   | 'organization_not_demo'
+  | 'demo_seat_password_not_configured'
 
 export type DemoGateResult =
   | { ok: true }

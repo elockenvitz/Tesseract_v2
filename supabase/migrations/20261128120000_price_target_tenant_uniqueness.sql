@@ -1,8 +1,41 @@
 -- Price target uniqueness becomes tenant scoped.
 --
--- STATUS: NOT APPLIED TO PRODUCTION. Authored 2026-11-28, executed and
--- verified only against a disposable local PostgreSQL 17 cluster
--- (scripts/sql/isolated). Needs explicit approval before production.
+-- STATUS: APPLIED to production 2026-11-29, by hand in the SQL Editor after
+-- explicit approval. Not registered in supabase_migrations.schema_migrations,
+-- which is this project's pre-existing schema-drift condition; every statement
+-- here is re-runnable and the post-check asserts the end state.
+--
+-- VERIFIED AFTER APPLYING, by read-only catalogue query against
+-- wfcebeagznzgeuyysbnt:
+--
+--   price_targets_org_asset_type_key
+--     UNIQUE NULLS NOT DISTINCT (organization_id, asset_id, type)         present
+--   analyst_price_targets_org_scenario_user_key
+--     UNIQUE NULLS NOT DISTINCT (organization_id, scenario_id, user_id)   present
+--   price_targets_asset_id_type_key                                       GONE
+--   analyst_price_targets_scenario_id_user_id_key                         GONE
+--
+-- Rows preserved, unchanged from the pre-apply measurement: price_targets 14,
+-- analyst_price_targets 33, analyst_price_target_history 19,
+-- price_target_history 17, price_target_outcomes 33. Zero orphaned rows in
+-- either child table, and zero tenantless rows in either parent, so the
+-- NULLS NOT DISTINCT grouping has nothing to group.
+--
+-- BEFORE APPLYING, also measured on production: no inbound foreign key
+-- references either dropped unique key (all three point at the primary key
+-- `id`), and no application code upserts against either table -- every write
+-- is select-then-insert-or-update -- so no ON CONFLICT target named a dropped
+-- constraint. create_outcome_for_target() conflicts on
+-- price_target_outcomes(price_target_id), which this migration does not touch.
+--
+-- Exercised end to end on a disposable PostgreSQL 17.11 cluster first
+-- (scripts/sql/isolated + scripts/sql/price-target-tenancy):
+--   baseline       3 fail / 9 pass   (the two cross-org collisions, and the
+--                                     absent org-scoped constraint)
+--   after applying 12 pass / 0 fail
+--   after rollback 3 fail again, identical messages
+-- A suite that reads green on the baseline is not testing the constraint; this
+-- one goes red before and red again after reverting.
 --
 -- ── The defect ────────────────────────────────────────────────────────
 --
