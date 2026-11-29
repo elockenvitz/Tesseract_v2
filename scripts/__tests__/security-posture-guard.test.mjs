@@ -203,6 +203,71 @@ describe('check A — Edge Function deployment drift', () => {
   })
 })
 
+/**
+ * A6 exists because of a gap found on 2026-11-29. After fetch-url-metadata was
+ * fixed, deciding which of the 19 acknowledged edge entries could be retired
+ * had to be computed by hand against the capture, outside the guard. Views
+ * (B2) and functions (C2) already had this; the edge sections did not, so the
+ * edge ratchet could only ever go up.
+ */
+describe('A6 — an edge acknowledgement that has outlived its subject', () => {
+  const ackCli = (input, over = {}) => {
+    input.exemptions.edge.cliProvenance = [
+      { slug: 'gated-fn', version: 7, status: 'needs-review', reason: 'laptop-deployed', ...over },
+    ]
+    input.exemptions.$ratchet.maxNonReviewedEdgeEntries = 1
+    return input
+  }
+
+  it('warns when a cli acknowledgement now has ci provenance', () => {
+    const input = ackCli(clean())
+    // clean() already has provenance 'ci', so the acknowledgement is stale.
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    expect(r.warnings.join('\n')).toMatch(/\[A6\] edge\.cliProvenance still acknowledges gated-fn, but it now has ci provenance.*lower/s)
+  })
+
+  it('does NOT warn while the acknowledgement still applies', () => {
+    const input = ackCli(clean())
+    input.capture.edgeFunctions[0].provenance = 'cli'
+    const r = run(input)
+    expect(r.warnings.filter((w) => w.includes('[A6]'))).toEqual([])
+  })
+
+  it('warns when the deployed version moved past a pinned acknowledgement', () => {
+    const input = ackCli(clean(), { version: 6 })
+    input.capture.edgeFunctions[0].provenance = 'cli'
+    expect(run(input).warnings.join('\n')).toMatch(/\[A6\].*version moved 6 -> 7, so the acknowledgement has expired/)
+  })
+
+  it('warns when an acknowledged function is no longer deployed at all', () => {
+    const input = ackCli(clean(), { slug: 'deleted-fn' })
+    expect(run(input).warnings.join('\n')).toMatch(/\[A6\].*deleted-fn, but it is no longer deployed/)
+  })
+
+  it('warns when a gatewayPublic acknowledgement now has verify_jwt true', () => {
+    const input = clean()
+    input.exemptions.edge.gatewayPublic = [{ slug: 'gated-fn', status: 'needs-review', reason: 'probably fine' }]
+    input.exemptions.$ratchet.maxNonReviewedEdgeEntries = 1
+    expect(run(input).warnings.join('\n')).toMatch(/\[A6\] edge\.gatewayPublic still acknowledges gated-fn, but verify_jwt is now true/)
+  })
+
+  it('warns when a deployedNotInRepo acknowledgement is now in the registry', () => {
+    const input = clean()
+    input.exemptions.edge.deployedNotInRepo = [{ slug: 'gated-fn', version: 7, status: 'needs-review', reason: 'no source' }]
+    input.exemptions.$ratchet.maxNonReviewedEdgeEntries = 1
+    expect(run(input).warnings.join('\n')).toMatch(/\[A6\] edge\.deployedNotInRepo still acknowledges gated-fn, but it is now in the registry/)
+  })
+
+  it('never warns about a REVIEWED entry, which is a standing decision and not slack', () => {
+    const input = clean()
+    input.exemptions.edge.gatewayPublic = [
+      { slug: 'gated-fn', status: 'reviewed', reason: 'a provider redirect cannot carry a JWT' },
+    ]
+    expect(run(input).warnings.filter((w) => w.includes('[A6]'))).toEqual([])
+  })
+})
+
 describe('check B — view security posture', () => {
   const definerView = (over = {}) => ({
     name: 'organization_members_v',
