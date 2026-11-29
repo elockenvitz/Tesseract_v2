@@ -17,7 +17,12 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { requirePublishableKey } from '../_shared/publishable-key.ts'
 import { authorizeSeedRequest } from './authorize.ts'
-import { DEMO_ORGANIZATION_NAME, authorizeDemoResearchSeeding } from './demo-org.ts'
+import {
+  DEMO_ORGANIZATION_NAME,
+  MIN_SEAT_PASSWORD_LENGTH,
+  authorizeDemoResearchSeeding,
+  isSeatPasswordAcceptable,
+} from './demo-org.ts'
 import { deleteResearchRows, seedResearch } from './seed-research.ts'
 
 // ============================================================================
@@ -306,9 +311,47 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
 
   const orgShort = organization_id.slice(0, 8)
 
+  /* ── The demo seats need a password, and it must not be ours ──────────
+   *
+   * Measured 2026-11-29: createUser was called with no `password` at all.
+   * The seats were created, email_confirm true, and then nobody could sign
+   * in as any of them -- a passwordless Supabase user has no password to
+   * present, and the only recovery paths are email based. These addresses
+   * are @demo.tesseract.app, which receives no mail, so there was no route
+   * in at all. The demo organization would have been unusable for the one
+   * thing it exists for.
+   *
+   * The password comes from a function secret rather than this source, and
+   * rather than being generated here and returned in the response, because
+   * either of those would put a working credential for three accounts into
+   * a git history or an HTTP response body that gets pasted around. The
+   * operator sets the secret, and nothing in this repository, this response
+   * or any transcript ever holds the value.
+   *
+   * FAILS CLOSED. An unset secret aborts BEFORE the first createUser, so a
+   * run cannot quietly recreate the unusable passwordless accounts. A short
+   * value is refused for the same reason: these are real auth users on the
+   * production project, reachable from the public sign-in page. */
+  const seatPassword = Deno.env.get('DEMO_SEAT_PASSWORD') ?? ''
+  if (!isSeatPasswordAcceptable((n) => Deno.env.get(n))) {
+    return new Response(JSON.stringify({
+      error: 'demo_seat_password_not_configured',
+      /* Reports only whether the secret is absent or too short -- never its
+       * length and never any part of its value. A response body travels
+       * through logs and gets pasted into tickets. */
+      detail: seatPassword.length === 0
+        ? 'Set the DEMO_SEAT_PASSWORD function secret before seeding. The demo seats '
+          + 'cannot be signed into without it, and this function will not create '
+          + 'passwordless accounts.'
+        : `DEMO_SEAT_PASSWORD is set but shorter than ${MIN_SEAT_PASSWORD_LENGTH} characters. `
+          + 'Set a longer one.',
+    }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+  }
+
   // ── 1. Create demo auth users ─────────────────────────────────
 
   const pmUser = await admin.auth.admin.createUser({
+    password: seatPassword,
     email: `${DEMO_PM.email_prefix}-${orgShort}@demo.tesseract.app`,
     email_confirm: true,
     user_metadata: {
@@ -327,6 +370,7 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
   const pmId = pmUser.data.user.id
 
   const analystUser = await admin.auth.admin.createUser({
+    password: seatPassword,
     email: `${DEMO_ANALYST.email_prefix}-${orgShort}@demo.tesseract.app`,
     email_confirm: true,
     user_metadata: {
@@ -348,6 +392,7 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
   let cioId: string | null = null
   if (wantsResearch) {
     const cioUser = await admin.auth.admin.createUser({
+      password: seatPassword,
       email: `${DEMO_CIO.email_prefix}-${orgShort}@demo.tesseract.app`,
       email_confirm: true,
       user_metadata: {
