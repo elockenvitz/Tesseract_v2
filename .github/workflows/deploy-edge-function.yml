@@ -187,7 +187,27 @@ jobs:
 
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # PINNED, and not for reproducibility alone: `version: latest` makes
+          # setup-cli resolve through the GitHub releases API UNAUTHENTICATED,
+          # and that call is rate limited on shared Actions runners. It took
+          # out two production deploys on 2026-11-29:
+          #
+          #   ##[error]Failed to resolve latest Supabase CLI release: rate
+          #   limit exceeded
+          #
+          # Each failure burned a human approval on the environment gate for
+          # nothing. The deploy step never ran, so production was untouched
+          # both times -- it fails closed, it is just expensive.
+          #
+          # A fixed version resolves through npm instead, so there is no
+          # GitHub API call to rate limit. 3.4.0 is the current `latest` on
+          # both npm and GitHub releases (published 2026-11-24), so this
+          # pins the behaviour we already had rather than changing it.
+          #
+          # When bumping: check `npm view supabase version`, and keep this a
+          # fixed version rather than a range -- a range reintroduces
+          # resolution at deploy time, which is the thing that broke.
+          version: 3.4.0
 
       - name: Deploy via the existing deploy script
         env:
