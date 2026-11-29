@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-11-29T16:01:43.382Z",
+  "captured_at": "2026-11-29T17:38:19.052Z",
   "project_ref": "wfcebeagznzgeuyysbnt",
   "captured_by": "scripts/capture-security-posture.mjs",
   "edgeFunctions": [
@@ -87,12 +87,12 @@
     {
       "slug": "fetch-url-metadata",
       "status": "ACTIVE",
-      "version": 12,
-      "verify_jwt": false,
-      "updated_at": 1767296016128,
-      "updated_at_iso": "2026-01-01T19:33:36.128Z",
-      "provenance": "cli",
-      "ezbr_sha256": "c6890fe00d254d0cf585e687fcac3d04b0f1f9736c99c6c14eb24be6abfd9104"
+      "version": 14,
+      "verify_jwt": true,
+      "updated_at": 1795973824016,
+      "updated_at_iso": "2026-11-29T17:37:04.016Z",
+      "provenance": "ci",
+      "ezbr_sha256": "285b98d155f83da16da15f040ba405d7f3ef0f69e4911f5d84f33a00f70050ec"
     },
     {
       "slug": "market-events",

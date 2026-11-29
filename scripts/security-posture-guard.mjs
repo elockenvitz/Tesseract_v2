@@ -198,6 +198,44 @@ export function evaluatePosture(input) {
     }
   }
 
+  // A6 — STALE EDGE ACKNOWLEDGEMENTS.
+  //
+  // B2 and C2 already catch a view or function exemption that has outlived its
+  // subject. The edge sections had no equivalent, and the gap showed on
+  // 2026-11-29: after fetch-url-metadata was fixed, working out which of the
+  // 19 acknowledged edge entries could be retired had to be done BY HAND,
+  // against the capture, outside the guard. A ratchet nobody can see the slack
+  // in is a ratchet that only ever goes up.
+  //
+  // Warnings, not findings: an acknowledgement that no longer applies is not a
+  // vulnerability, it is a number that should have gone down. The point is that
+  // the guard now says so on its own, so lowering the limit is evidence-led
+  // instead of remembered.
+  for (const [section, list] of [
+    ['gatewayPublic', edgeEx.gatewayPublic],
+    ['deployedNotInRepo', edgeEx.deployedNotInRepo],
+    ['cliProvenance', edgeEx.cliProvenance],
+  ]) {
+    for (const e of list ?? []) {
+      if (isReviewed(e)) continue
+      const fn = deployed.find((f) => f.slug === e.slug)
+      let why = null
+      if (!fn) why = 'it is no longer deployed'
+      else if (section === 'cliProvenance' && fn.provenance === 'ci') why = 'it now has ci provenance'
+      else if (section === 'gatewayPublic' && fn.verify_jwt === true) why = 'verify_jwt is now true'
+      else if (section === 'deployedNotInRepo' && registry[e.slug]) why = 'it is now in the registry'
+      else if (typeof e.version === 'number' && fn && e.version !== fn.version) {
+        why = `the deployed version moved ${e.version} -> ${fn.version}, so the acknowledgement has expired`
+      }
+      if (why) {
+        warnings.push(
+          `[A6] edge.${section} still acknowledges ${e.slug}, but ${why}. Delete the entry and lower ` +
+          `$ratchet.maxNonReviewedEdgeEntries by one.`,
+        )
+      }
+    }
+  }
+
   // A5 — registered but absent from production. A warning: not shipping is not
   // a vulnerability, but a registry that describes nothing real rots.
   for (const slug of Object.keys(registry)) {
