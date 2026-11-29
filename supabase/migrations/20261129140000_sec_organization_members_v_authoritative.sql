@@ -2,9 +2,24 @@
 -- organization_members_v — put the authoritative definition and security
 -- posture under version control, and record the security_invoker exemption.
 --
--- STATUS: NOT APPLIED. Written 2026-11-29, pending approval.
+-- STATUS: APPLIED to production 2026-11-29, by hand in the SQL Editor after
+-- explicit approval. There is no gated migration workflow in this repository
+-- and migrations are never applied through MCP, so this is the sanctioned
+-- route. It is NOT registered in supabase_migrations.schema_migrations, which
+-- is the project's pre-existing schema-drift condition and the reason every
+-- statement here is safely re-runnable.
 --
--- WHAT THIS CHANGES IN PRODUCTION: nothing. The view body below is
+-- VERIFIED AFTER APPLYING, by read-only catalogue query against
+-- wfcebeagznzgeuyysbnt: pg_get_viewdef md5 504a734a77a95e52fbc533bc21fbb62d,
+-- byte-identical to the value measured BEFORE applying, so the body really
+-- did not move. owner postgres, security_invoker unset, 26 columns, predicate
+-- intact, anon SELECT false at table level AND any-column level,
+-- authenticated SELECT true, comment 1063 chars carrying both the original
+-- description and the posture. current_org_id() and is_platform_admin() both
+-- still SECURITY DEFINER with search_path pinned to public and keyed on
+-- auth.uid().
+--
+-- WHAT THIS CHANGED IN PRODUCTION: nothing but the comment. The view body below is
 -- byte-for-byte what `pg_get_viewdef('public.organization_members_v', true)`
 -- returned from `wfcebeagznzgeuyysbnt` on 2026-11-29, and the grants below are
 -- what `has_table_privilege` measured there (anon false, authenticated true).
