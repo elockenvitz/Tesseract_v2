@@ -3,7 +3,7 @@
 Everything here is **tracked, not fixed.** It was separated out of the
 2026-11-29 remediation on purpose: that change closed an unauthenticated open
 fetch proxy and put the `organization_members_v` posture under version control,
-and bundling twelve unrelated items into it would have made the whole thing
+and bundling fifteen unrelated items into it would have made the whole thing
 unreviewable.
 
 **None of these is a commercial-readiness blocker.** Two become blockers the
@@ -148,14 +148,46 @@ the gate existed and was bypassed. The acknowledgements are pinned to the
 deployed version, so the next deploy of any of them re-opens the finding
 unless it goes through the gate.
 
-### 8. Four registered functions are not deployed at all
+### 8. `market-news` has a committed change that production is not running
+
+**Recorded separately on request, 2026-11-29. Not part of the security release.**
+
+`npm run sec:posture` reports it as finding A4: the last commit touching
+`supabase/functions/market-news/` (or a `_shared` module it imports) is
+**2026-11-20**, and the deployed build is **v18 from 2026-11-09**. An eleven-day
+gap, so it is past the 48-hour deploy window and is a real undeployed change,
+not commit-and-deploy ordering noise.
+
+**What is NOT known, and must not be assumed:** whether that commit contains
+anything security-relevant. It was not read as part of this release, because
+the instruction for this workstream was not to widen scope. The finding is
+"production is not running committed code", which is worth knowing on its own
+merits — it is the same shape as the `fetch-url-metadata` finding, and that one
+turned out to be a ten-month-old unauthenticated proxy.
+
+To close it: read `git log -1 -p -- supabase/functions/market-news`, decide
+whether it should ship, and if so deploy it through
+`.github/workflows/deploy-edge-function.yml` (it is already on the allowlist).
+The guard's finding clears on the next capture once the deployed `updated_at`
+passes the source commit.
+
+Two near neighbours, deliberately not merged into this item:
+
+- **`seed-pilot-data`** reports the same finding (source 2026-11-29 vs v13 from
+  2026-10-19). That is the **approved demo provisioning work** and its deploy
+  belongs to that workstream, not to this one.
+- **`market-events`** does not report A4, but does carry an A3 acknowledgement:
+  like `market-news` it was laptop-deployed on 2026-11-09 while already on the
+  gated workflow's allowlist. See item 7.
+
+### 9. Four registered functions are not deployed at all
 
 `holdings-api`, `attention`, `auto-archive`, `holdings-sftp-sync` are in
 `authz-registry.json` and absent from production. Not a vulnerability; a
 registry that describes things which do not exist rots, and `holdings-api`
 already carries the one pre-existing `sec:edge-authz` warning.
 
-### 9. Database CI verification is not running
+### 10. Database CI verification is not running
 
 The `db` job is deliberately non-required (see
 `project_staging_ci_blocked`). The consequence is that the SQL suites in
@@ -173,15 +205,16 @@ rather than remembered.
 
 ## Platform and configuration
 
-### 10. PostgreSQL security patches available
+### 11. PostgreSQL security patches available
 
 The advisor reports the instance is behind on patch releases. Supabase applies
-these on a maintenance restart. Schedule one — and note item 11 of
-`project_no_production_backup`: **there is no backup and no PITR**, so a
-restart is currently the only moment at which that matters and the only moment
-at which it cannot be undone.
+these on a maintenance restart. Schedule one — but note first that **there is
+no backup and no PITR on this project** (`backups: []`, `pitr_enabled: false`).
+A maintenance restart is low risk, and it is also the one moment where the
+absence of a backup would matter and could not be undone. Take a manual dump
+before scheduling it.
 
-### 11. Leaked-password protection and OTP expiry
+### 12. Leaked-password protection and OTP expiry
 
 Two Auth settings the advisor flags:
 
@@ -191,19 +224,19 @@ Two Auth settings the advisor flags:
 
 Both are dashboard changes, both are safe, and neither needs a release.
 
-### 12. Security headers
+### 13. Security headers
 
 A pre-existing finding, unchanged by this work: the response headers served by
 Netlify are incomplete. Tracked separately in the commercial launch package.
 
-### 13. Local Claude configuration is Git-tracked
+### 14. Local Claude configuration is Git-tracked
 
 `.claude/settings.json` is now committed (deliberately — the deny rules are a
 shared project control). Confirm nothing machine-local or credential-bearing
 follows it in: `.mcp.json` is gitignored and must stay that way, and the
 pre-push hook's `guard:mcp-readonly` is what enforces the read-only posture.
 
-### 14. Unknown `decision_reviews` subject types
+### 15. Unknown `decision_reviews` subject types
 
 Rows whose subject type is not one of the known values. A data-quality
 question in the decision ontology, not a security one; listed because it

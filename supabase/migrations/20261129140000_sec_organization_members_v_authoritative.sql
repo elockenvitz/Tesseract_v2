@@ -122,8 +122,13 @@ create or replace view public.organization_members_v as
 -- See the header. The option stays unset, and the comment below is what a
 -- future reader (and scripts/security-posture-guard.mjs) finds instead of
 -- silence.
+--
+-- The first sentence is the comment production already carried, kept verbatim
+-- so applying this does not lose it. Everything after it is the posture.
 comment on view public.organization_members_v is
-  'Org-scoped membership roster for the People tab and the admin/ops consoles. '
+  'Denormalized org membership view: membership + user + profile in a single '
+  'query. Replaces the 3-query waterfall in the Organization tab People '
+  'section. '
   'DEFINER RIGHTS BY DESIGN: security_invoker is deliberately unset, so this '
   'view bypasses RLS on organization_memberships, users and '
   'user_profile_extended, and its own WHERE clause '
