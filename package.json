@@ -72,7 +72,9 @@
     "legal:publish": "node scripts/publish-legal.mjs",
     "legal:publish:build": "node scripts/publish-legal.mjs --if-approved",
     "legal:unpublish": "node scripts/publish-legal.mjs --unpublish",
-    "guard:legal": "vitest run --config vitest.config.ts --project unit --project unit-node src/legal src/components/legal src/lib/storage/legal-pages.test.ts scripts/__tests__/publish-legal.test.mjs"
+    "guard:legal": "vitest run --config vitest.config.ts --project unit --project unit-node src/legal src/components/legal src/lib/storage/legal-pages.test.ts scripts/__tests__/publish-legal.test.mjs",
+    "sec:capture-posture": "node scripts/capture-security-posture.mjs",
+    "sec:posture": "node scripts/security-posture-guard.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

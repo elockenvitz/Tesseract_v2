@@ -1,0 +1,418 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-11-29T14:06:19.115Z",
+  "project_ref": "wfcebeagznzgeuyysbnt",
+  "captured_by": "scripts/capture-security-posture.mjs",
+  "edgeFunctions": [
+    {
+      "slug": "ai-chat",
+      "status": "ACTIVE",
+      "version": 35,
+      "verify_jwt": true,
+      "updated_at": 1794844243813,
+      "updated_at_iso": "2026-11-16T15:50:43.813Z",
+      "provenance": "ci",
+      "ezbr_sha256": "be687e84fa00fbc21ea2de21a8c1ae0e609b2915f8cb1606411b8c642d25afbb"
+    },
+    {
+      "slug": "article-extract",
+      "status": "ACTIVE",
+      "version": 9,
+      "verify_jwt": true,
+      "updated_at": 1786730617331,
+      "updated_at_iso": "2026-08-14T18:03:37.331Z",
+      "provenance": "cli",
+      "ezbr_sha256": "4edbb9a517da2c38e49cf578fdd001ed6d17bd7dd723dacd4628bc6d55169a31"
+    },
+    {
+      "slug": "calendar-oauth-callback",
+      "status": "ACTIVE",
+      "version": 12,
+      "verify_jwt": false,
+      "updated_at": 1769284155083,
+      "updated_at_iso": "2026-01-24T19:49:15.083Z",
+      "provenance": "cli",
+      "ezbr_sha256": "9b906e778aab4df3a771e914e43dc4b765daf643355da73ea37b18afda1a21e9"
+    },
+    {
+      "slug": "calendar-oauth-start",
+      "status": "ACTIVE",
+      "version": 13,
+      "verify_jwt": true,
+      "updated_at": 1790986348859,
+      "updated_at_iso": "2026-10-03T00:12:28.859Z",
+      "provenance": "cli",
+      "ezbr_sha256": "5c929c27bc12fbfb86db0d863adbea472315db429db70f136941f36f9e934246"
+    },
+    {
+      "slug": "calendar-sync",
+      "status": "ACTIVE",
+      "version": 14,
+      "verify_jwt": true,
+      "updated_at": 1792430174591,
+      "updated_at_iso": "2026-10-19T17:16:14.591Z",
+      "provenance": "ci",
+      "ezbr_sha256": "bf4c87e0defd8ff824d283370667cb9e85da4684bccb5956e153203445774ef3"
+    },
+    {
+      "slug": "eodhd-market-data",
+      "status": "ACTIVE",
+      "version": 5,
+      "verify_jwt": true,
+      "updated_at": 1795091525501,
+      "updated_at_iso": "2026-11-19T12:32:05.501Z",
+      "provenance": "cli",
+      "ezbr_sha256": "c647ff2145bd72db16499633692f99a64346975e0e82df9162ae80367e29b321"
+    },
+    {
+      "slug": "export-jobs-runner",
+      "status": "ACTIVE",
+      "version": 13,
+      "verify_jwt": true,
+      "updated_at": 1771899570481,
+      "updated_at_iso": "2026-02-24T02:19:30.481Z",
+      "provenance": "cli",
+      "ezbr_sha256": "a1130c1e74e320da15baaebf61f81806d12348bc562bd6e706bf0cc3ede7738b"
+    },
+    {
+      "slug": "fetch-stock-prices",
+      "status": "ACTIVE",
+      "version": 12,
+      "verify_jwt": true,
+      "updated_at": 1770255139056,
+      "updated_at_iso": "2026-02-05T01:32:19.056Z",
+      "provenance": "cli",
+      "ezbr_sha256": "0880aed52ca0de51cad347800914c49be393fbe11fa42eec795775870ea36199"
+    },
+    {
+      "slug": "fetch-url-metadata",
+      "status": "ACTIVE",
+      "version": 12,
+      "verify_jwt": false,
+      "updated_at": 1767296016128,
+      "updated_at_iso": "2026-01-01T19:33:36.128Z",
+      "provenance": "cli",
+      "ezbr_sha256": "c6890fe00d254d0cf585e687fcac3d04b0f1f9736c99c6c14eb24be6abfd9104"
+    },
+    {
+      "slug": "market-events",
+      "status": "ACTIVE",
+      "version": 15,
+      "verify_jwt": true,
+      "updated_at": 1794242759692,
+      "updated_at_iso": "2026-11-09T16:45:59.692Z",
+      "provenance": "cli",
+      "ezbr_sha256": "54e6e1eefb601275735b655000b259d2b9199fbf3c8ebe4091b713349e2fd051"
+    },
+    {
+      "slug": "market-news",
+      "status": "ACTIVE",
+      "version": 18,
+      "verify_jwt": true,
+      "updated_at": 1794242751767,
+      "updated_at_iso": "2026-11-09T16:45:51.767Z",
+      "provenance": "cli",
+      "ezbr_sha256": "fbca9aa2cd4f284bcd1196edad18fbf4be210842b022b4893c79ca4e0067b8b7"
+    },
+    {
+      "slug": "org-deletion-runner",
+      "status": "ACTIVE",
+      "version": 12,
+      "verify_jwt": true,
+      "updated_at": 1771897932641,
+      "updated_at_iso": "2026-02-24T01:52:12.641Z",
+      "provenance": "cli",
+      "ezbr_sha256": "6a091f5a8bae6d40b865ed7ca925601c241c9f5707172d8eef1666476fd27072"
+    },
+    {
+      "slug": "seed-pilot-data",
+      "status": "ACTIVE",
+      "version": 13,
+      "verify_jwt": true,
+      "updated_at": 1792421225274,
+      "updated_at_iso": "2026-10-19T14:47:05.274Z",
+      "provenance": "cli",
+      "ezbr_sha256": "695ee7e386f350ca249bd931148d426b8d7437e6a5b92515a1f0c57512b83e4c"
+    },
+    {
+      "slug": "sso-token-exchange",
+      "status": "ACTIVE",
+      "version": 13,
+      "verify_jwt": false,
+      "updated_at": 1771897037302,
+      "updated_at_iso": "2026-02-24T01:37:17.302Z",
+      "provenance": "cli",
+      "ezbr_sha256": "7a1b7b21c844cc709fe4b678b499fa53f6474ffeb1ae103a944481d148bd44a9"
+    },
+    {
+      "slug": "workflow-automation",
+      "status": "ACTIVE",
+      "version": 13,
+      "verify_jwt": true,
+      "updated_at": 1789334497367,
+      "updated_at_iso": "2026-09-13T21:21:37.367Z",
+      "provenance": "cli",
+      "ezbr_sha256": "2983bccbe90e03eff08cceed5d1d9e2ad2008504d0ab46a3cc9d65ae2385be15"
+    },
+    {
+      "slug": "yahoo-chart-proxy",
+      "status": "ACTIVE",
+      "version": 14,
+      "verify_jwt": true,
+      "updated_at": 1794160919658,
+      "updated_at_iso": "2026-11-08T18:01:59.658Z",
+      "provenance": "ci",
+      "ezbr_sha256": "b957f15858edc12b01c8c729a65ef4408c8e978429c2b28e94cb92b9b107f9ac"
+    }
+  ],
+  "views": [
+    {
+      "name": "expired_targets_needing_update",
+      "security_invoker": "unset",
+      "owner": "postgres",
+      "anon_select": false,
+      "authenticated_select": false,
+      "body_tenant_predicate": false,
+      "materialized": false
+    },
+    {
+      "name": "org_calendar_events_v",
+      "security_invoker": "true",
+      "owner": "postgres",
+      "anon_select": true,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    },
+    {
+      "name": "org_captures_v",
+      "security_invoker": "true",
+      "owner": "postgres",
+      "anon_select": true,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    },
+    {
+      "name": "org_org_chart_nodes_v",
+      "security_invoker": "true",
+      "owner": "postgres",
+      "anon_select": true,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    },
+    {
+      "name": "org_projects_v",
+      "security_invoker": "true",
+      "owner": "postgres",
+      "anon_select": true,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    },
+    {
+      "name": "org_themes_v",
+      "security_invoker": "true",
+      "owner": "postgres",
+      "anon_select": false,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    },
+    {
+      "name": "org_topics_v",
+      "security_invoker": "true",
+      "owner": "postgres",
+      "anon_select": true,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    },
+    {
+      "name": "org_workflows_v",
+      "security_invoker": "true",
+      "owner": "postgres",
+      "anon_select": true,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    },
+    {
+      "name": "organization_members_v",
+      "security_invoker": "unset",
+      "owner": "postgres",
+      "anon_select": false,
+      "authenticated_select": true,
+      "body_tenant_predicate": true,
+      "materialized": false
+    }
+  ],
+  "anonDefinerFunctions": {
+    "callableCount": 23,
+    "triggerOnlyCount": 95,
+    "callable": [
+      {
+        "name": "can_view_contribution",
+        "args": "p_contribution_team_id uuid, p_visibility text, p_user_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "current_org_id",
+        "args": "",
+        "returns": "uuid",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "get_identity_provider_for_email",
+        "args": "p_email text",
+        "returns": "jsonb",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "get_invite_preview",
+        "args": "p_token uuid",
+        "returns": "jsonb",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "get_user_created_project_ids",
+        "args": "p_user_id uuid",
+        "returns": "uuid",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "has_note_permission",
+        "args": "p_note_id uuid, p_note_type text, p_user_id uuid, p_required_permission text",
+        "returns": "boolean",
+        "volatility": "VOLATILE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "is_active_member_of_current_org",
+        "args": "",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "is_active_org_admin_of_current_org",
+        "args": "",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "is_coverage_admin",
+        "args": "",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "is_platform_admin",
+        "args": "",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "is_portfolio_pm",
+        "args": "p_portfolio_id uuid, p_user_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "is_simulation_admin",
+        "args": "sim_id uuid, user_uuid uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "is_team_admin_for_field",
+        "args": "p_team_field_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "portfolio_in_current_org",
+        "args": "p_portfolio_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "theme_layout_access",
+        "args": "p_layout_id uuid, p_user_id uuid, p_min_permission text",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "uid",
+        "args": "",
+        "returns": "uuid",
+        "volatility": "VOLATILE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "user_has_collaborate_share",
+        "args": "p_portfolio_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "user_has_list_collaboration",
+        "args": "p_list_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "user_has_live_portfolio_share",
+        "args": "p_portfolio_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "user_has_viewer_access",
+        "args": "p_team_field_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": false
+      },
+      {
+        "name": "user_has_workflow_access",
+        "args": "workflow_id_param uuid, user_id_param uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "user_has_workflow_edit_access",
+        "args": "workflow_id_param uuid, user_id_param uuid",
+        "returns": "boolean",
+        "volatility": "VOLATILE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "user_is_portfolio_member",
+        "args": "p_portfolio_id uuid, p_user_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      }
+    ]
+  }
+}

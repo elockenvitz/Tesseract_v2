@@ -11,6 +11,21 @@ name: deploy-edge-function
 #     market-news / seed-pilot-data / yahoo-chart-proxy), re-checked at runtime; auto-archive
 #     and holdings-sftp-sync are deliberately absent (req 3).
 #
+#     fetch-url-metadata was added 2026-11-29, as part of its remediation. It had never been on
+#     this allowlist, so the only route to production was a laptop — and the consequence was not
+#     hypothetical. The repository had carried an SSRF blocklist for this function since well
+#     before 2026-11-29 and production was still running v12 from 2026-01-01, verify_jwt:false,
+#     `Access-Control-Allow-Origin: *`, with no destination validation at all. The fix existed and
+#     was never shipped, which is precisely the failure an ungated deploy path produces: nothing
+#     connects "a security fix was merged" to "production runs it".
+#
+#     It is a user-facing function (verify_jwt expected TRUE) that constructs no service_role
+#     client. The privileged thing it holds is EGRESS: it makes this project issue an HTTP request
+#     to an address the caller names. It now verifies a real signed-in user before resolving or
+#     contacting anything, validates every redirect hop, and bounds body, time and hops. See
+#     supabase/functions/authz-registry.json, and scripts/security-posture-guard.mjs, which fails
+#     when the deployed verify_jwt or the deployed provenance disagrees with that model.
+#
 #     seed-pilot-data was added 2026-11-28, for the commercial demo organization. It had
 #     never been on this allowlist, so the only way to ship it was `supabase functions
 #     deploy` from a laptop, which is the ungated path this workflow exists to replace.
@@ -67,6 +82,7 @@ on:
         options:
           - ai-chat
           - calendar-sync
+          - fetch-url-metadata
           - market-events
           - market-news
           - seed-pilot-data
@@ -89,7 +105,7 @@ jobs:
     environment: production
     env:
       PROD_REF: wfcebeagznzgeuyysbnt
-      ALLOWLIST: "ai-chat calendar-sync market-events market-news seed-pilot-data yahoo-chart-proxy"
+      ALLOWLIST: "ai-chat calendar-sync fetch-url-metadata market-events market-news seed-pilot-data yahoo-chart-proxy"
       # Inputs consumed as env vars (never ${{ }} inside run) to prevent script injection.
       IN_FUNCTION: ${{ inputs.function }}
       IN_SHA: ${{ inputs.sha }}

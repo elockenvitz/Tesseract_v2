@@ -1,0 +1,402 @@
+/**
+ * Non-vacuity proof for scripts/security-posture-guard.mjs.
+ *
+ * CLAUDE.md standing rule 3: a gate must be shown to FAIL when it should, by
+ * deliberate injection, and the documented recurring defect in this repository
+ * is a gate that asserts a threshold rather than the subject the threshold
+ * governs. So every test here follows the same shape:
+ *
+ *   1. establish a CLEAN input that the guard passes,
+ *   2. inject ONE defect of the kind the check exists to catch,
+ *   3. assert the guard now reports a finding, naming the subject,
+ *   4. where it matters, assert the clean case is still clean, so the test
+ *      cannot be passing because the guard fails on everything.
+ *
+ * The injections are the real failure shapes, measured on 2026-11-29:
+ *   A2  a function deployed with verify_jwt off while its declared class
+ *       requires a verified caller          <- fetch-url-metadata, v12
+ *   A4  a committed fix production is not running
+ *                                           <- fetch-url-metadata, 311 days
+ *   B1  a privileged, browser-reachable view with no security_invoker
+ *                                           <- organization_members_v
+ *   C1  a new anon-executable callable SECURITY DEFINER function
+ *                                           <- the class behind 23 of 118
+ *
+ * And the traps the guard must not fall into:
+ *   - an exemption that names a test which does not exist, or which exists
+ *     and asserts nothing, must NOT satisfy a reachable view,
+ *   - 95 trigger-returning functions must not be reported, because PostgreSQL
+ *     cannot execute them outside a trigger,
+ *   - the ratchet must fail on a RISE and not on the current value, which is
+ *     the "asserts a threshold rather than the subject" defect,
+ *   - a stale capture must report UNVERIFIED and not PASS.
+ */
+import { describe, it, expect } from 'vitest'
+import {
+  evaluatePosture,
+  parseDeployAllowlist,
+  sharedImportsOf,
+  UNDEPLOYED_GRACE_MS,
+} from '../security-posture-guard.mjs'
+
+const NOW = Date.parse('2026-11-29T12:00:00Z')
+const DAY = 86_400_000
+
+/** A capture and exemption pair with nothing wrong with it. */
+function clean() {
+  return {
+    capture: {
+      captured_at: new Date(NOW - DAY).toISOString(),
+      project_ref: 'wfcebeagznzgeuyysbnt',
+      edgeFunctions: [
+        {
+          slug: 'gated-fn',
+          version: 7,
+          verify_jwt: true,
+          updated_at: NOW - DAY,
+          provenance: 'ci',
+        },
+      ],
+      views: [
+        { name: 'safe_v', security_invoker: 'true', owner: 'postgres', anon_select: false, authenticated_select: true },
+      ],
+      anonDefinerFunctions: { callableCount: 1, triggerOnlyCount: 95, callable: [{ name: 'current_org_id', args: '', returns: 'uuid' }] },
+    },
+    exemptions: {
+      maxCaptureAgeDays: 10,
+      views: [],
+      edge: { gatewayPublic: [], deployedNotInRepo: [], cliProvenance: [] },
+      anonCallableDefinerFunctions: [{ name: 'current_org_id', status: 'reviewed', reason: 'no argument, NULL for anon' }],
+      $ratchet: { maxNonReviewedViewExemptions: 0, maxNonReviewedEdgeEntries: 0, maxNonReviewedAnonCallableFunctions: 0 },
+    },
+    registry: { 'gated-fn': { serviceRole: false, reviewed: true, authClass: 'user-jwt', test: 'x.test.ts' } },
+    deployAllowlist: new Set(['gated-fn']),
+    sourceCommitMs: { 'gated-fn': NOW - 2 * DAY },
+    testEvidence: () => ({ exists: true, executable: true }),
+    nowMs: NOW,
+  }
+}
+
+const run = (input) => evaluatePosture(input)
+const text = (r) => r.findings.join('\n')
+
+describe('the clean baseline', () => {
+  it('reports no findings and is not stale, so every injection below starts from green', () => {
+    const r = run(clean())
+    expect(r.findings).toEqual([])
+    expect(r.stale).toBeNull()
+  })
+})
+
+describe('check A — Edge Function deployment drift', () => {
+  it('A1 fails on a function deployed with no source and no registry entry', () => {
+    const input = clean()
+    input.capture.edgeFunctions.push({ slug: 'org-deletion-runner', version: 12, verify_jwt: true, updated_at: NOW - 200 * DAY, provenance: 'ci' })
+    const r = run(input)
+    expect(text(r)).toMatch(/\[A1\] org-deletion-runner v12 is DEPLOYED with no source/)
+  })
+
+  it('A1 accepts it only when the acknowledgement pins the SAME version, so a redeploy re-opens it', () => {
+    const input = clean()
+    input.capture.edgeFunctions.push({ slug: 'org-deletion-runner', version: 12, verify_jwt: true, updated_at: NOW - 200 * DAY, provenance: 'ci' })
+    input.exemptions.edge.deployedNotInRepo = [{ slug: 'org-deletion-runner', version: 12, status: 'needs-review', reason: 'tracked' }]
+    input.exemptions.$ratchet.maxNonReviewedEdgeEntries = 1
+    expect(run(input).findings).toEqual([])
+
+    // Same acknowledgement, a NEW build. The acknowledgement must expire.
+    input.capture.edgeFunctions[1].version = 13
+    expect(text(run(input))).toMatch(/\[A1\] org-deletion-runner v13/)
+  })
+
+  it('A2 fails when verify_jwt is off and the declared class needs a verified caller — the fetch-url-metadata shape', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].verify_jwt = false
+    const r = run(input)
+    expect(text(r)).toMatch(/\[A2\] gated-fn is deployed with verify_jwt=FALSE but its declared authClass is 'user-jwt'/)
+  })
+
+  it('A2 does not fire for a class that legitimately has no verified caller', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].verify_jwt = false
+    input.registry['gated-fn'].authClass = 'webhook'
+    expect(run(input).findings).toEqual([])
+  })
+
+  it('A2 accepts verify_jwt=false only on a REVIEWED exemption, never on a needs-review one', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].verify_jwt = false
+
+    input.exemptions.edge.gatewayPublic = [{ slug: 'gated-fn', status: 'needs-review', reason: 'probably fine' }]
+    input.exemptions.$ratchet.maxNonReviewedEdgeEntries = 1
+    expect(text(run(input))).toMatch(/\[A2\] gated-fn is deployed with verify_jwt=FALSE/)
+
+    input.exemptions.edge.gatewayPublic = [{ slug: 'gated-fn', status: 'reviewed', reason: 'a provider redirect cannot carry a JWT' }]
+    input.exemptions.$ratchet.maxNonReviewedEdgeEntries = 0
+    expect(run(input).findings).toEqual([])
+  })
+
+  it('A3 fails when an allowlisted function was deployed outside the gated workflow', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].provenance = 'cli'
+    expect(text(run(input))).toMatch(/\[A3\] gated-fn v7 was deployed OUTSIDE .*deploy-edge-function\.yml/)
+  })
+
+  it('A3 fails differently when there is no gated route at all, so the message names the real fix', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].provenance = 'cli'
+    input.deployAllowlist = new Set()
+    expect(text(run(input))).toMatch(/not on its allowlist, so there is no reviewed route to ship it/)
+  })
+
+  it('A3 treats an unreadable entrypoint as unproven rather than as ci', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].provenance = 'unknown'
+    expect(text(run(input))).toMatch(/\[A3\] gated-fn/)
+  })
+
+  it('A4 fails when the committed source leads the deployed build — the 311-day fetch-url-metadata gap', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-01-01T00:00:00Z')
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-11-09T00:00:00Z')
+    const r = run(input)
+    expect(text(r)).toMatch(/\[A4\] gated-fn: committed source is NEWER than the deployed build by ~31[0-9] day\(s\)/)
+  })
+
+  it('A4 does not fire inside the deploy window, and does fire just outside it', () => {
+    const input = clean()
+    const deployed = NOW - 30 * DAY
+    input.capture.edgeFunctions[0].updated_at = deployed
+
+    // Commit and deploy in the same session, either order: not a finding.
+    input.sourceCommitMs['gated-fn'] = deployed + UNDEPLOYED_GRACE_MS - 1000
+    expect(run(input).findings).toEqual([])
+
+    // One second past the window: a finding. This is the boundary, so the
+    // threshold is tested against the subject and not merely asserted.
+    input.sourceCommitMs['gated-fn'] = deployed + UNDEPLOYED_GRACE_MS + 1000
+    expect(text(run(input))).toMatch(/\[A4\] gated-fn/)
+  })
+
+  it('A4 counts a change to an imported _shared module as an undeployed change', () => {
+    // The guard resolves this in main(); here the contract is that a caller
+    // passing the shared module's newer commit time gets the finding, which is
+    // what main() does with sharedImportsOf().
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = NOW - 60 * DAY
+    input.sourceCommitMs['gated-fn'] = NOW - 1 * DAY // e.g. verified-user.ts moved
+    expect(text(run(input))).toMatch(/\[A4\] gated-fn/)
+  })
+
+  it('A4 stays silent when the deployed build is newer than the source, which is the normal state', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = NOW
+    input.sourceCommitMs['gated-fn'] = NOW - 10 * DAY
+    expect(run(input).findings).toEqual([])
+  })
+
+  it('A5 warns, and does not fail, for a registered function that is not deployed', () => {
+    const input = clean()
+    input.registry['holdings-api'] = { serviceRole: true, reviewed: true, authClass: 'service-role', test: 'y.test.ts' }
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    expect(r.warnings.join('\n')).toMatch(/\[A5\] holdings-api is in authz-registry\.json but is not deployed/)
+  })
+})
+
+describe('check B — view security posture', () => {
+  const definerView = (over = {}) => ({
+    name: 'organization_members_v',
+    security_invoker: 'unset',
+    owner: 'postgres',
+    anon_select: false,
+    authenticated_select: true,
+    ...over,
+  })
+
+  it('B1 fails on a privileged, browser-reachable view with no security_invoker and no exemption', () => {
+    const input = clean()
+    input.capture.views.push(definerView())
+    const r = run(input)
+    expect(text(r)).toMatch(/\[B1\] view public\.organization_members_v is owned by postgres, has no security_invoker, and is REACHABLE/)
+  })
+
+  it('B1 passes once a REVIEWED exemption names a test that exists and asserts', () => {
+    const input = clean()
+    input.capture.views.push(definerView())
+    input.exemptions.views = [{ name: 'organization_members_v', status: 'reviewed', test: 'supabase/tests/x.sql', reason: 'server-derived predicate' }]
+    expect(run(input).findings).toEqual([])
+  })
+
+  it('B1 REFUSES an exemption whose test does not exist — the trap that let public-proxy/test:null stand', () => {
+    const input = clean()
+    input.capture.views.push(definerView())
+    input.exemptions.views = [{ name: 'organization_members_v', status: 'reviewed', test: 'supabase/tests/gone.sql', reason: 'trust me' }]
+    input.testEvidence = () => ({ exists: false, executable: false })
+    expect(text(run(input))).toMatch(/exemption names 'supabase\/tests\/gone\.sql', which does not exist/)
+  })
+
+  it('B1 REFUSES an exemption whose test exists but asserts nothing', () => {
+    const input = clean()
+    input.capture.views.push(definerView())
+    input.exemptions.views = [{ name: 'organization_members_v', status: 'reviewed', test: 'supabase/tests/prose.sql', reason: 'documented' }]
+    input.testEvidence = () => ({ exists: true, executable: false })
+    expect(text(run(input))).toMatch(/contains no executable assertions/)
+  })
+
+  it('B1 REFUSES a reachable exemption that names no test at all', () => {
+    const input = clean()
+    input.capture.views.push(definerView())
+    input.exemptions.views = [{ name: 'organization_members_v', status: 'reviewed', test: null, reason: 'the predicate is right there' }]
+    expect(text(run(input))).toMatch(/but names no test\. Its predicate is then the only control and nothing observes it/)
+  })
+
+  it('B1 REFUSES a non-reviewed status, so the file cannot become a suppression list', () => {
+    const input = clean()
+    input.capture.views.push(definerView())
+    input.exemptions.views = [{ name: 'organization_members_v', status: 'needs-review', test: 'supabase/tests/x.sql', reason: 'later' }]
+    input.exemptions.$ratchet.maxNonReviewedViewExemptions = 1
+    expect(text(run(input))).toMatch(/has an exemption with status 'needs-review', which is not a review/)
+  })
+
+  it('B1 allows a test-free exemption ONLY when no browser role can reach the view', () => {
+    const input = clean()
+    input.capture.views.push(definerView({ name: 'expired_targets_needing_update', anon_select: false, authenticated_select: false }))
+    input.exemptions.views = [{ name: 'expired_targets_needing_update', status: 'reviewed', test: null, reason: 'no grant to either browser role' }]
+    expect(run(input).findings).toEqual([])
+
+    // Add the grant the exemption's reasoning depends on, and the exemption
+    // must stop applying. Reachability is recomputed, never read from the text.
+    input.capture.views[1].authenticated_select = true
+    expect(text(run(input))).toMatch(/\[B1\] view public\.expired_targets_needing_update/)
+  })
+
+  it('B1 ignores a definer view owned by an unprivileged role', () => {
+    const input = clean()
+    input.capture.views.push(definerView({ owner: 'app_reader' }))
+    expect(run(input).findings).toEqual([])
+  })
+
+  it('B2 warns when a view gains security_invoker, so a closed item stops being carried', () => {
+    const input = clean()
+    input.capture.views.push(definerView({ security_invoker: 'true' }))
+    input.exemptions.views = [{ name: 'organization_members_v', status: 'reviewed', test: 'supabase/tests/x.sql', reason: 'was definer' }]
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    expect(r.warnings.join('\n')).toMatch(/now has security_invoker=true; its exemption is obsolete/)
+  })
+})
+
+describe('check C — anon-executable callable SECURITY DEFINER functions', () => {
+  it('C1 fails on a new anon-callable definer function', () => {
+    const input = clean()
+    input.capture.anonDefinerFunctions.callable.push({ name: 'get_all_org_secrets', args: 'p_org uuid', returns: 'jsonb' })
+    const r = run(input)
+    expect(text(r)).toMatch(/\[C1\] public\.get_all_org_secrets\(p_org uuid\) is a NEW anon-executable SECURITY DEFINER function/)
+  })
+
+  it('C1 tells the reader to revoke from anon AND public, because neither implies the other here', () => {
+    const input = clean()
+    input.capture.anonDefinerFunctions.callable.push({ name: 'get_all_org_secrets', args: '', returns: 'jsonb' })
+    expect(text(run(input))).toMatch(/revoke EXECUTE from anon AND from public/)
+  })
+
+  it('C1 does NOT report trigger-returning functions, which is what makes the check readable', () => {
+    // The capture carries 95 of them and the advisor lint reports all 118.
+    // PostgreSQL refuses to execute a trigger function outside a trigger, so
+    // PostgREST cannot call them; reporting them buries the 23 that matter.
+    const input = clean()
+    input.capture.anonDefinerFunctions.triggerOnlyCount = 95
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    expect(r.counts.triggerOnly).toBe(95)
+    expect(r.counts.callable).toBe(1)
+  })
+
+  it('C1 keeps an acknowledged open item visible on every run instead of hiding it', () => {
+    const input = clean()
+    input.capture.anonDefinerFunctions.callable.push({ name: 'user_has_workflow_access', args: 'p_w uuid, p_u uuid', returns: 'boolean' })
+    input.exemptions.anonCallableDefinerFunctions.push({ name: 'user_has_workflow_access', status: 'needs-narrowing', reason: 'existence oracle' })
+    input.exemptions.$ratchet.maxNonReviewedAnonCallableFunctions = 1
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    expect(r.acknowledged.join('\n')).toMatch(/public\.user_has_workflow_access: needs-narrowing — OPEN ITEM/)
+  })
+
+  it('C2 warns when a listed function is no longer anon-callable, so closing one is visible', () => {
+    const input = clean()
+    input.exemptions.anonCallableDefinerFunctions.push({ name: 'is_portfolio_pm', status: 'needs-narrowing', reason: 'oracle' })
+    input.exemptions.$ratchet.maxNonReviewedAnonCallableFunctions = 1
+    const r = run(input)
+    expect(r.warnings.join('\n')).toMatch(/is_portfolio_pm is listed as anon-callable but the capture says it no longer is/)
+  })
+})
+
+describe('the ratchets', () => {
+  it('fail on a RISE in acknowledged-unreviewed items, not on the current value', () => {
+    const input = clean()
+    input.exemptions.anonCallableDefinerFunctions.push({ name: 'a', status: 'needs-narrowing', reason: '' })
+    input.exemptions.$ratchet.maxNonReviewedAnonCallableFunctions = 1
+    expect(run(input).findings).toEqual([]) // at the limit: allowed
+
+    input.exemptions.anonCallableDefinerFunctions.push({ name: 'b', status: 'needs-narrowing', reason: '' })
+    expect(text(run(input))).toMatch(/rose to 2, above the declared limit of 1\. The backlog may only shrink/)
+  })
+
+  it('fail when a limit is not declared at all, so an absent ratchet is not a free pass', () => {
+    const input = clean()
+    delete input.exemptions.$ratchet.maxNonReviewedEdgeEntries
+    expect(text(run(input))).toMatch(/no limit declared in \$ratchet\. An undeclared limit is not a ratchet/)
+  })
+
+  it('count every edge section, so moving an item between sections cannot launder it', () => {
+    const input = clean()
+    input.exemptions.edge.gatewayPublic = [{ slug: 'x', status: 'needs-review', reason: '' }]
+    input.exemptions.edge.cliProvenance = [{ slug: 'y', version: 1, status: 'needs-review', reason: '' }]
+    input.exemptions.edge.deployedNotInRepo = [{ slug: 'z', version: 1, status: 'needs-review', reason: '' }]
+    input.exemptions.$ratchet.maxNonReviewedEdgeEntries = 3
+    expect(run(input).counts.nonReviewedEdge).toBe(3)
+  })
+})
+
+describe('freshness', () => {
+  it('reports a stale capture, because a snapshot past its window does not speak for production', () => {
+    const input = clean()
+    input.capture.captured_at = new Date(NOW - 40 * DAY).toISOString()
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    expect(r.stale).toMatch(/the capture is 40\.0 days old \(limit 10\)/)
+  })
+
+  it('reports a capture with no usable timestamp as stale rather than fresh', () => {
+    const input = clean()
+    delete input.capture.captured_at
+    expect(run(input).stale).toMatch(/no usable captured_at/)
+  })
+
+  it('does not call a capture inside the window stale', () => {
+    const input = clean()
+    input.capture.captured_at = new Date(NOW - 9 * DAY).toISOString()
+    expect(run(input).stale).toBeNull()
+  })
+})
+
+describe('the inputs the guard parses out of the repository', () => {
+  it('reads the gated workflow allowlist', () => {
+    const yaml = 'env:\n  ALLOWLIST: "ai-chat yahoo-chart-proxy fetch-url-metadata"\n'
+    expect([...parseDeployAllowlist(yaml)]).toEqual(['ai-chat', 'yahoo-chart-proxy', 'fetch-url-metadata'])
+  })
+
+  it('treats a missing allowlist as empty rather than as everything', () => {
+    expect(parseDeployAllowlist('env: {}').size).toBe(0)
+  })
+
+  it('finds the _shared modules a function imports, which is how a shared change counts as undeployed', () => {
+    const src = [
+      "import { corsHeaders } from '../_shared/cors.ts'",
+      "import { authorizeVerifiedUser } from '../_shared/verified-user.ts'",
+      "import { x } from './local.ts'",
+      "import { y } from 'https://esm.sh/thing'",
+    ].join('\n')
+    expect(sharedImportsOf(src).sort()).toEqual(['cors.ts', 'verified-user.ts'])
+  })
+})

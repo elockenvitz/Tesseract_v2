@@ -316,10 +316,53 @@ names views as the **preferred** fix for unscoped queries and asserts "All views
 
 - **SAFE:** `security_invoker = true` on `org_workflows_v`, `org_projects_v`,
   `org_themes_v`, `org_calendar_events_v`, `org_topics_v`, `org_captures_v`,
-  `org_org_chart_nodes_v`, `organization_members_v`.
+  `org_org_chart_nodes_v`.
 - **UNSAFE:** `security_invoker` null/false **and** `owner` is a privileged role — the
   view executes with the owner's rights and **bypasses RLS on its base tables**. That
   would be a P0 the repository could not see.
+
+#### CORRECTION, 2026-11-29 — this section asserted a control that does not exist
+
+**`organization_members_v` was listed above as SAFE and it is not in that
+category.** Measured by running this very query against `wfcebeagznzgeuyysbnt`
+on 2026-11-29: `security_invoker` is **NULL** and the owner is `postgres`.
+Seven of the eight views named here carry the option; this one never did. By
+the "UNSAFE" bullet's own wording that is the P0 branch, and the pack had it on
+the wrong side for however long it has said so.
+
+Two separate lessons, and the second is the one that matters:
+
+1. **It is not a cross-tenant leak.** The view's body ends
+   `WHERE om.organization_id = current_org_id() OR is_platform_admin()`, and
+   `current_org_id()` is server-derived — `users.current_organization_id` for
+   `auth.uid()`, gated on an active unexpired membership, never a JWT claim.
+   `anon` holds no SELECT on the view. Cross-org, no-membership, suspended and
+   expired callers all read zero rows, proven in
+   `supabase/tests/organization-members-view-tenant-isolation.sql`.
+2. **The pack was describing intent, because there was no file to read.** No
+   migration creates any of these views (`grep -rl security_invoker
+   supabase/migrations` matches 0 of 371 files), so "SAFE" here was never
+   checked against the database — it was the reviewer's recollection of what
+   the views were meant to be. A verification pack whose bullets are not
+   produced by running its own queries is a second source of false assurance,
+   which is worse than no pack. **Re-run the query before trusting any bullet
+   in this section.**
+
+`security_invoker = true` was then evaluated on a disposable PostgreSQL 17
+cluster rather than argued about: it preserves every isolation property and
+breaks the feature (0 failures / 22 passes as definer, 7 failures / 15 passes
+as invoker — the suspended membership row vanishes and colleague profile fields
+blank out, because the base tables' SELECT policies are narrower than the
+view's predicate). The decision is therefore to KEEP definer rights with the
+explicit predicate, recorded in
+`supabase/migrations/20261129140000_sec_organization_members_v_authoritative.sql`,
+in a `COMMENT ON VIEW`, and as a required-test exemption in
+`docs/security/security-posture-exemptions.json`, which
+`npm run sec:posture` enforces.
+
+`expired_targets_needing_update` also has no `security_invoker`; it grants
+SELECT to neither `anon` nor `authenticated`, so it is unreachable from a
+browser role and is carried as an exemption on that basis.
 
 ---
 
