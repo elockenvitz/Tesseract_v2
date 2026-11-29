@@ -258,7 +258,18 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
     steps:
+      # fetch-depth: 0 because `sec:posture` compares each Edge Function's last
+      # SOURCE COMMIT with its deployed build's timestamp, to find a committed
+      # security fix production is not running. The default shallow clone holds
+      # exactly one commit, so `git log -1 -- <path>` returns the checkout
+      # commit's date for EVERY path and every function looks like it changed
+      # today. Measured on the first run: ten A4 findings, all dated today,
+      # where a full local clone reported three. The guard also detects the
+      # shallow case itself and reports UNVERIFIED rather than trusting this
+      # line, because this line is configuration someone can change back.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -285,6 +296,39 @@ jobs:
         if: env.SUPABASE_ACCESS_TOKEN != ''
         run: node scripts/audit/schema-baseline.mjs --ci-minimal
       - run: npm run guard:policies
+
+      # ── Security posture: deployment drift, view rights, callable grants ───
+      #
+      # Three facts that live in production and in NO file, which is why the
+      # repository could not see any of the 2026-11-29 findings:
+      #
+      #   - `verify_jwt` is DEPLOYMENT configuration. Production served
+      #     fetch-url-metadata with it off, running a build from 2026-01-01,
+      #     while the repository held a committed fix. Nothing compared the two.
+      #   - `security_invoker` appears in 0 of 371 migrations, because the
+      #     `*_v` views were created directly in production. The verification
+      #     pack asserted organization_members_v had it; the catalogue says
+      #     NULL. The pack was recalling intent, with no file to check against.
+      #   - a function's ACL is not derivable from the migration that created
+      #     it: `ALTER DEFAULT PRIVILEGES` makes every new public function
+      #     anon-executable after the fact.
+      #
+      # It belongs HERE and not in security.yml's `static` job. `static` is a
+      # pre-merge gate and reads committed files, so it answers "does this
+      # change introduce drift". This answers "is production consistent with
+      # main", which is a release question, needs the live project, and must
+      # not block a pull request for a deploy that has not happened yet. Same
+      # split, same job, same credential as guard:policies above, so it adds
+      # one step rather than a redundant release check.
+      #
+      # It fails closed: exit 1 on a finding, 2 with no capture, 3 when the
+      # capture is too old to speak for production. Red here means either a
+      # security fix is committed and not deployed, or something new is
+      # exposed. Both want a human the same day.
+      - name: Refresh security posture capture
+        if: env.SUPABASE_ACCESS_TOKEN != '' && env.SUPABASE_PROJECT_REF != ''
+        run: node scripts/capture-security-posture.mjs "$SUPABASE_PROJECT_REF"
+      - run: npm run sec:posture
 
   # ── Red main must reach a human the same day ──────────────────────────────
   #

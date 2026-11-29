@@ -1,0 +1,112 @@
+{
+  "$comment": [
+    "Reviewed exceptions for scripts/security-posture-guard.mjs, measured against",
+    "docs/audit/baselines/security-posture-capture.json on 2026-11-29.",
+    "",
+    "THIS FILE IS NOT A SUPPRESSION LIST AND MUST NOT BECOME ONE. Every entry",
+    "carries a `status`. `reviewed` means somebody established the thing is safe and",
+    "wrote down why. `needs-*` means it is a KNOWN OPEN ITEM, tracked in",
+    "docs/security/maintenance-backlog-2026-11-29.md, and the guard prints it in full",
+    "on every run and enforces a one-way ratchet: the count of non-reviewed entries",
+    "may go DOWN and never up. That is the difference between an acknowledged backlog",
+    "and a silently accepted baseline, which is the trap this whole file is designed",
+    "to avoid: the previous accepted baseline was authz-registry.json's",
+    "`fetch-url-metadata: public-proxy, reviewed: true, test: null`, and it hid an",
+    "unauthenticated open fetch proxy for ten months.",
+    "",
+    "A `reviewed` view exemption MUST name a test that exists and contains executable",
+    "assertions. A view whose only defence is a line in its own body with no test is",
+    "not exempt, it is unobserved."
+  ],
+
+  "maxCaptureAgeDays": 10,
+
+  "views": [
+    {
+      "name": "organization_members_v",
+      "status": "reviewed",
+      "test": "supabase/tests/organization-members-view-tenant-isolation.sql",
+      "migration": "supabase/migrations/20261129140000_sec_organization_members_v_authoritative.sql",
+      "reason": "Definer rights by design. The view's own predicate (organization_id = current_org_id() OR is_platform_admin()) is the tenant control, and current_org_id() is server-derived from auth.uid() plus an active unexpired membership, never a JWT claim. anon holds no SELECT. security_invoker = true was MEASURED on a disposable PostgreSQL 17 cluster on 2026-11-29 and is incompatible: 0 failures/22 passes as definer, 7 failures/15 passes as invoker. Every isolation assertion passed in both postures; what broke was the feature, because the base tables' SELECT policies are narrower than the view's predicate (organization_memberships' same-org policy requires status = active, so the suspended membership row vanishes along with the suspension columns the admin surfaces render; user_profile_extended has an own-row policy and a coverage_admin policy and NO same-org and NO platform-admin policy, so colleague profile fields blank out for members and for the ops console). Fixing that by widening three base tables' RLS would move one authorization decision into three more places to satisfy a lint, which CLAUDE.md forbids. The named test is the control and was proven non-vacuous by replacing the predicate with WHERE true: 8 assertions flipped, including every cross-org denial."
+    },
+    {
+      "name": "expired_targets_needing_update",
+      "status": "reviewed",
+      "test": null,
+      "reason": "No security_invoker and owner postgres, but it grants SELECT to NEITHER anon NOR authenticated (measured 2026-11-29), so no browser role can reach it and definer rights expose nothing. No test is required because there is no reachable path to test. If a grant is ever added this entry stops applying -- the guard re-checks reachability from the capture on every run rather than trusting this text."
+    }
+  ],
+
+  "edge": {
+    "gatewayPublic": [
+      {
+        "slug": "calendar-oauth-callback",
+        "status": "reviewed",
+        "reason": "verify_jwt must be false: this is the redirect target Google sends the user's browser to after consent, and a provider redirect cannot carry a Supabase JWT. Authorization is the OAuth state parameter and the code exchange, not a bearer token."
+      },
+      {
+        "slug": "sso-token-exchange",
+        "status": "needs-review",
+        "reason": "verify_jwt false and by its nature pre-authentication, so false is probably correct -- but there is no source for it in supabase/functions/ and therefore no reviewed auth model and no test. Tracked as a backlog item, not accepted as safe."
+      }
+    ],
+    "deployedNotInRepo": [
+      { "slug": "article-extract", "status": "needs-review", "version": 9, "reason": "Deployed 2026-08-14 with no source in supabase/functions/ and no authz-registry.json entry. docs/audit/platform-readiness-2026-08.md P1-7 records a Netlify article-extract with an isPublicHttpUrl SSRF guard; whether this Supabase function is the same code is unverified." },
+      { "slug": "calendar-oauth-callback", "status": "needs-review", "version": 12, "reason": "Deployed 2026-01-24; no source in the repository. Pairs with calendar-oauth-start, which IS in the repo and registered." },
+      { "slug": "export-jobs-runner", "status": "needs-review", "version": 13, "reason": "Deployed 2026-02-24; no source in the repository. Name implies org export jobs, i.e. tenant data. Unreviewed." },
+      { "slug": "fetch-stock-prices", "status": "needs-review", "version": 12, "reason": "Deployed 2026-02-05; no source in the repository. Superseded in the product by yahoo-chart-proxy and eodhd-market-data; a candidate for deletion rather than review." },
+      { "slug": "org-deletion-runner", "status": "needs-review", "version": 12, "reason": "Deployed 2026-02-24; no source in the repository. Name implies a destructive privileged operation across organizations. Highest priority of this group." },
+      { "slug": "sso-token-exchange", "status": "needs-review", "version": 13, "reason": "Deployed 2026-02-24; no source in the repository." }
+    ],
+    "cliProvenance": [
+      { "slug": "article-extract", "version": 9, "status": "needs-review", "reason": "Laptop-deployed. Not on the deploy-edge-function.yml allowlist, so there is no gated route to redeploy it." },
+      { "slug": "calendar-oauth-callback", "version": 12, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "calendar-oauth-start", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; in the repo and registered (user-jwt) but not on the allowlist, so the only route to ship a fix is a laptop." },
+      { "slug": "eodhd-market-data", "version": 5, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist. Not wired to a consumer and returns 503 with no allowlist configured." },
+      { "slug": "export-jobs-runner", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "fetch-stock-prices", "version": 12, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "market-events", "version": 15, "status": "needs-review", "reason": "Laptop-deployed on 2026-11-09 even though it IS on the allowlist. A gated route existed and was not used." },
+      { "slug": "market-news", "version": 18, "status": "needs-review", "reason": "Laptop-deployed on 2026-11-09 even though it IS on the allowlist." },
+      { "slug": "org-deletion-runner", "version": 12, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "seed-pilot-data", "version": 13, "status": "needs-review", "reason": "Laptop-deployed on 2026-10-19, before it was added to the allowlist on 2026-11-28. The next deploy must go through the gate, which this entry's version pin forces: a redeploy bumps the version and the acknowledgement stops applying." },
+      { "slug": "sso-token-exchange", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "workflow-automation", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; deliberately NOT on the allowlist (scheduler-only, cron-secret)." }
+    ]
+  },
+
+  "anonCallableDefinerFunctions": [
+    { "name": "current_org_id", "status": "reviewed", "reason": "Reads users.current_organization_id for auth.uid() and requires an active unexpired membership. For anon, auth.uid() is NULL, so it returns NULL and discloses nothing. Takes no argument, so there is no oracle. Also granted to tesseract_audience_writer." },
+    { "name": "is_platform_admin", "status": "reviewed", "reason": "SELECT EXISTS over platform_admins for auth.uid(). For anon, NULL uid, so false. No argument, no oracle." },
+    { "name": "is_active_member_of_current_org", "status": "reviewed", "reason": "No argument; keyed entirely on auth.uid() and current_org_id(). Returns false for anon." },
+    { "name": "is_active_org_admin_of_current_org", "status": "reviewed", "reason": "No argument; keyed on auth.uid(). Returns false for anon." },
+    { "name": "is_coverage_admin", "status": "reviewed", "reason": "No argument; keyed on auth.uid(). Returns false for anon." },
+    { "name": "uid", "status": "reviewed", "reason": "A 22-character wrapper returning auth.uid(). NULL for anon. Discloses nothing a caller does not already hold." },
+
+    { "name": "get_invite_preview", "status": "reviewed", "reason": "INTENTIONALLY anon-callable: the invite landing page must render before sign-in. Keyed on an unguessable uuid token and gated on revoked_at, status and expires_at; accepted_by_you compares auth.uid() so it cannot be used to learn who accepted. Correct by design. The separate privacy question -- it returns the invited email address to anyone holding the token, and pilot invites never expire -- is a product decision tracked in the maintenance backlog, not a defect in this grant." },
+
+    { "name": "get_identity_provider_for_email", "status": "needs-gating-before-sso", "reason": "Unauthenticated, takes an ARBITRARY email, and on a verified-domain match returns org_id, org_name, onboarding_policy and the IdP's discovery_url, client_id, provider_type and sso_only. That is a customer-name and SSO-configuration discovery endpoint keyed on an attacker-supplied value. INERT TODAY: organization_domains and organization_identity_providers both hold 0 rows (measured 2026-11-29), so every call returns {has_sso:false, reason:'no_domain_match'}. It stops being inert the day the first domain is verified. Must be rate-limited and narrowed before SSO is activated." },
+
+    { "name": "has_note_permission", "status": "needs-narrowing", "reason": "Existence oracle: accepts a note id, a note type AND a caller-supplied user_id, so an anonymous caller holding a uuid learns whether some user has a permission on it." },
+    { "name": "can_view_contribution", "status": "needs-narrowing", "reason": "Existence oracle: caller-supplied team id, visibility and user_id." },
+    { "name": "get_user_created_project_ids", "status": "needs-narrowing", "reason": "Takes a caller-supplied user_id and RETURNS IDS, not a boolean. The most disclosive of this group." },
+    { "name": "is_portfolio_pm", "status": "needs-narrowing", "reason": "Existence oracle: caller-supplied portfolio id and user_id." },
+    { "name": "is_simulation_admin", "status": "needs-narrowing", "reason": "Existence oracle: caller-supplied simulation id and user uuid." },
+    { "name": "is_team_admin_for_field", "status": "needs-narrowing", "reason": "Existence oracle on a team field id; keyed on auth.uid() internally, so it leaks the field's existence rather than another user's role." },
+    { "name": "portfolio_in_current_org", "status": "needs-narrowing", "reason": "Returns false for anon because current_org_id() is NULL, so the practical leak is nil; revoked for tidiness, not urgency." },
+    { "name": "theme_layout_access", "status": "needs-narrowing", "reason": "Existence oracle: caller-supplied layout id, user_id and minimum permission." },
+    { "name": "user_has_collaborate_share", "status": "needs-narrowing", "reason": "Existence oracle on a portfolio id; keyed on auth.uid() internally." },
+    { "name": "user_has_list_collaboration", "status": "needs-narrowing", "reason": "Existence oracle on a list id; keyed on auth.uid() internally." },
+    { "name": "user_has_live_portfolio_share", "status": "needs-narrowing", "reason": "Existence oracle on a portfolio id; keyed on auth.uid() internally." },
+    { "name": "user_has_viewer_access", "status": "needs-narrowing", "reason": "Existence oracle on a team field id; keyed on auth.uid() internally." },
+    { "name": "user_has_workflow_access", "status": "needs-narrowing", "reason": "Existence oracle: caller-supplied workflow id and user_id. Closely related to the workflow existence oracle that migration 20261106160010 was written to close, which is why this group is a regression of a KNOWN defect class rather than a new finding." },
+    { "name": "user_has_workflow_edit_access", "status": "needs-narrowing", "reason": "Existence oracle: caller-supplied workflow id and user_id. Same class as above." },
+    { "name": "user_is_portfolio_member", "status": "needs-narrowing", "reason": "Existence oracle: caller-supplied portfolio id and user_id." }
+  ],
+
+  "$ratchet": {
+    "$comment": "One-way counters. The guard fails if a measured count EXCEEDS the number here. Lower it when an item is actually closed; never raise it.",
+    "maxNonReviewedViewExemptions": 0,
+    "maxNonReviewedEdgeEntries": 19,
+    "maxNonReviewedAnonCallableFunctions": 16
+  }
+}

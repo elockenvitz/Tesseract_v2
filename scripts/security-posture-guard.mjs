@@ -1,0 +1,545 @@
+#!/usr/bin/env node
+/**
+ * Security posture guard — three checks the Nov 2026 remediation needed and
+ * nothing in this repository could previously perform.
+ *
+ *   A  EDGE DEPLOYMENT DRIFT   does the DEPLOYED configuration of each Edge
+ *                              Function match its declared authorization
+ *                              model, did the build come through the gated
+ *                              workflow, and is there a committed security fix
+ *                              that production is not running?
+ *   B  VIEW POSTURE            is there a view in `public`, owned by a
+ *                              privileged role, reachable by a browser role,
+ *                              with no `security_invoker` and no REVIEWED
+ *                              exemption that names a real test?
+ *   C  CALLABLE ANON GRANTS    has a new `anon`-executable SECURITY DEFINER
+ *                              function appeared that is actually callable?
+ *
+ * ── Why one script and not three ─────────────────────────────────────────
+ *
+ * All three read the same committed capture, and the repository's standing
+ * instruction is to keep guards lightweight and avoid redundant release
+ * checks. One process, one file read, one line in security-check.mjs tier 1.
+ *
+ * ── Why a committed capture ──────────────────────────────────────────────
+ *
+ * The three facts live in production, not in the repository: `verify_jwt` is
+ * deployment configuration, `security_invoker` appears in zero of 371
+ * migrations because the views were made directly in production, and a
+ * function's ACL is not derivable from the migration that created it. So
+ * `scripts/capture-security-posture.mjs` writes
+ * docs/audit/baselines/security-posture-capture.json and this guard reads it,
+ * exactly as the unconditional-policy guard reads ci-policy-inventory.json. A
+ * capture past `maxCaptureAgeDays` makes the guard report UNVERIFIED rather
+ * than PASS, because a stale capture does not speak for production.
+ *
+ * ── The one thing it deliberately does NOT claim ─────────────────────────
+ *
+ * `ezbr_sha256` is the hash of the BUILT BUNDLE that the platform produced. It
+ * is not a hash of `index.ts`, it is not reproducible from the repository
+ * (esm.sh resolves dependency RANGES at bundle time -- see the second outage
+ * described in `_shared/verified-user.ts`), and comparing it with any digest
+ * of the source would be a check that passes or fails for reasons unrelated to
+ * the source. So provenance is established two other ways, both honest:
+ *
+ *   - `entrypoint_path`, which records WHERE the build was made from. A deploy
+ *     through .github/workflows/deploy-edge-function.yml leaves
+ *     /home/runner/work/...; `supabase functions deploy` from a laptop leaves
+ *     /tmp/user_fn_<ref>_.... That is a real signal and not an attestation: a
+ *     laptop whose working directory were /home/runner/work would read as ci.
+ *   - TIME. If the last commit touching a function's source (or a `_shared`
+ *     module it imports) is NEWER than the deployed build's `updated_at`, then
+ *     a committed change is not running in production. That is what went wrong
+ *     with fetch-url-metadata: the SSRF fix was committed and production ran a
+ *     build from 2026-01-01 for ten months.
+ *
+ * EXIT CODES, matching scripts/security-check.mjs:
+ *   0  PASS        every check ran and found nothing new
+ *   1  FAILED      a check found a problem
+ *   2  BROKEN      an input could not be read or parsed
+ *   3  UNVERIFIED  nothing found, but the capture is too old to speak
+ */
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { resolve, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const CAPTURE = join(ROOT, 'docs', 'audit', 'baselines', 'security-posture-capture.json')
+// The exemptions are HAND-WRITTEN review decisions, so they live in
+// docs/security/ and not beside the capture in docs/audit/baselines/, whose
+// rule is that generated captures are not carried on main. Keeping them apart
+// also means the ignore negation covers the generated file only.
+const EXEMPTIONS = join(ROOT, 'docs', 'security', 'security-posture-exemptions.json')
+const REGISTRY = join(ROOT, 'supabase', 'functions', 'authz-registry.json')
+const WORKFLOW = join(ROOT, '.github', 'workflows', 'deploy-edge-function.yml')
+const FUNCTIONS_DIR = join(ROOT, 'supabase', 'functions')
+
+/** Classes whose callers must be a verified user, so verify_jwt must be on. */
+const VERIFIED_CALLER_CLASSES = new Set(['platform-admin', 'user-jwt', 'user-jwt-rls'])
+
+/** How far a source commit may lead its deployed build before it counts. */
+export const UNDEPLOYED_GRACE_MS = 48 * 60 * 60 * 1000
+
+const isReviewed = (e) => e?.status === 'reviewed'
+
+/**
+ * Pure decision core. Everything it needs is passed in, so every branch is
+ * driven from vitest without a database, a network or a git repository.
+ *
+ * @param {object} input
+ * @param {object} input.capture           the committed capture
+ * @param {object} input.exemptions        the committed exemptions
+ * @param {Record<string, any>} input.registry   authz-registry.json `functions`
+ * @param {Set<string>} input.deployAllowlist    slugs the gated workflow may deploy
+ * @param {Record<string, number>} input.sourceCommitMs  slug -> last source commit, ms
+ * @param {(p: string) => {exists: boolean, executable: boolean}} input.testEvidence
+ * @param {number} input.nowMs
+ */
+export function evaluatePosture(input) {
+  const {
+    capture,
+    exemptions,
+    registry,
+    deployAllowlist,
+    sourceCommitMs,
+    testEvidence,
+    nowMs,
+    // Checks whose INPUT was unusable, so they did not run. They make the
+    // result UNVERIFIED, never PASS: "nothing was found" and "nothing could
+    // look" must not print the same way.
+    unavailable = [],
+  } = input
+  const findings = []
+  const acknowledged = []
+  const warnings = []
+
+  const ex = exemptions ?? {}
+  const edgeEx = ex.edge ?? {}
+  const bySlug = (list, slug) => (list ?? []).filter((e) => e.slug === slug)
+
+  // ── A. EDGE DEPLOYMENT DRIFT ───────────────────────────────────────────
+  const deployed = capture.edgeFunctions ?? []
+  const deployedSlugs = new Set(deployed.map((f) => f.slug))
+
+  for (const fn of deployed) {
+    const entry = registry[fn.slug]
+
+    // A1 — deployed with no reviewed authorization model at all.
+    if (!entry) {
+      const ack = bySlug(edgeEx.deployedNotInRepo, fn.slug)
+        .find((e) => e.version === fn.version)
+      if (ack) {
+        acknowledged.push(`[A1] ${fn.slug} v${fn.version}: deployed, no source in supabase/functions/ and no registry entry — ${ack.status}`)
+      } else {
+        findings.push(
+          `[A1] ${fn.slug} v${fn.version} is DEPLOYED with no source in supabase/functions/ and no authz-registry.json entry, ` +
+          `and no acknowledgement for this version. A deployed function with no reviewed auth model is exactly what Rule 6 forbids.`,
+        )
+      }
+    } else if (entry.serviceRole !== undefined) {
+      // A2 — the gateway's own flag must not contradict the declared class.
+      if (fn.verify_jwt === false && VERIFIED_CALLER_CLASSES.has(entry.authClass)) {
+        const ack = bySlug(edgeEx.gatewayPublic, fn.slug).find(isReviewed)
+        if (ack) {
+          acknowledged.push(`[A2] ${fn.slug}: verify_jwt=false with class '${entry.authClass}' — reviewed: ${ack.reason}`)
+        } else {
+          findings.push(
+            `[A2] ${fn.slug} is deployed with verify_jwt=FALSE but its declared authClass is '${entry.authClass}', ` +
+            `which requires a verified caller. Either the deployment is wrong or the class is. ` +
+            `(verify_jwt alone is never the gate — it admits the publishable key — but it must not be OFF for this class.)`,
+          )
+        }
+      }
+    }
+
+    // A3 — provenance. Pinned to the version, so a redeploy expires the
+    // acknowledgement and forces a fresh look.
+    if (fn.provenance !== 'ci') {
+      const ack = bySlug(edgeEx.cliProvenance, fn.slug).find((e) => e.version === fn.version)
+      if (ack) {
+        acknowledged.push(`[A3] ${fn.slug} v${fn.version}: built outside the gated workflow (${fn.provenance}) — ${ack.status}`)
+      } else if (deployAllowlist.has(fn.slug)) {
+        findings.push(
+          `[A3] ${fn.slug} v${fn.version} was deployed OUTSIDE .github/workflows/deploy-edge-function.yml ` +
+          `(provenance=${fn.provenance}) even though it is on that workflow's allowlist, and no acknowledgement ` +
+          `covers this version. A gated route exists; use it.`,
+        )
+      } else {
+        findings.push(
+          `[A3] ${fn.slug} v${fn.version} was deployed outside the gated workflow (provenance=${fn.provenance}) ` +
+          `and is not on its allowlist, so there is no reviewed route to ship it. Add it to the allowlist or remove the function.`,
+        )
+      }
+    }
+
+    // A4 — a committed change that production is not running.
+    //
+    // UNDEPLOYED_GRACE_MS exists because a commit and its deploy land in
+    // either order within the same working session, and because the
+    // 2026-11-26 repository consolidation squashed 37 branches into one
+    // commit, rewriting author dates at a granularity finer than a day. A
+    // margin below two days is deploy-window noise, not an undeployed change;
+    // a margin above it is a committed change production is not running, which
+    // is what this check is for. The margin is reported, so a reader can judge
+    // a borderline case instead of trusting the threshold.
+    const srcMs = sourceCommitMs[fn.slug]
+    if (typeof srcMs === 'number' && srcMs - fn.updated_at > UNDEPLOYED_GRACE_MS) {
+      const days = Math.floor((srcMs - fn.updated_at) / 86_400_000)
+      findings.push(
+        `[A4] ${fn.slug}: committed source is NEWER than the deployed build by ~${days} day(s) ` +
+        `(source ${new Date(srcMs).toISOString().slice(0, 10)}, deployed v${fn.version} ` +
+        `${new Date(fn.updated_at).toISOString().slice(0, 10)}). An UNDEPLOYED change — if any of it is a security fix, ` +
+        `production is not running it. This is the exact shape of the 2026-11-29 fetch-url-metadata finding.`,
+      )
+    }
+  }
+
+  // A5 — registered but absent from production. A warning: not shipping is not
+  // a vulnerability, but a registry that describes nothing real rots.
+  for (const slug of Object.keys(registry)) {
+    if (!deployedSlugs.has(slug)) {
+      warnings.push(`[A5] ${slug} is in authz-registry.json but is not deployed.`)
+    }
+  }
+
+  // ── B. VIEW POSTURE ────────────────────────────────────────────────────
+  const viewEx = new Map((ex.views ?? []).map((v) => [v.name, v]))
+  const PRIVILEGED_OWNERS = new Set(['postgres', 'supabase_admin'])
+
+  for (const v of capture.views ?? []) {
+    if (v.security_invoker === 'true') continue
+    if (!PRIVILEGED_OWNERS.has(v.owner)) continue
+
+    const reachable = v.anon_select === true || v.authenticated_select === true
+    const entry = viewEx.get(v.name)
+
+    if (!entry) {
+      findings.push(
+        `[B1] view public.${v.name} is owned by ${v.owner}, has no security_invoker, and is ` +
+        `${reachable ? 'REACHABLE by a browser role' : 'not reachable by a browser role'} ` +
+        `(anon=${v.anon_select}, authenticated=${v.authenticated_select}). It runs with the owner's rights and ` +
+        `bypasses RLS on its base tables. Add security_invoker, or a REVIEWED exemption naming the test that pins ` +
+        `its in-body tenant predicate.`,
+      )
+      continue
+    }
+
+    if (!isReviewed(entry)) {
+      findings.push(`[B1] view public.${v.name} has an exemption with status '${entry.status}', which is not a review.`)
+      continue
+    }
+
+    // A reviewed exemption on a REACHABLE view must name a real test. An
+    // unreachable one (no grant to either browser role) need not: there is no
+    // path to test.
+    if (reachable) {
+      if (!entry.test) {
+        findings.push(
+          `[B1] view public.${v.name} is exempt and reachable (anon=${v.anon_select}, authenticated=${v.authenticated_select}) ` +
+          `but names no test. Its predicate is then the only control and nothing observes it.`,
+        )
+      } else {
+        const evidence = testEvidence(entry.test)
+        if (!evidence.exists) findings.push(`[B1] view public.${v.name}: exemption names '${entry.test}', which does not exist.`)
+        else if (!evidence.executable) findings.push(`[B1] view public.${v.name}: '${entry.test}' contains no executable assertions.`)
+        else acknowledged.push(`[B1] view public.${v.name}: definer rights, reviewed, pinned by ${entry.test}`)
+      }
+    } else if (reachable === false && (v.anon_select || v.authenticated_select)) {
+      // Defensive: reachability is recomputed from the capture, never trusted
+      // from the exemption text.
+      findings.push(`[B1] view public.${v.name}: exemption claims unreachable, capture says otherwise.`)
+    } else {
+      acknowledged.push(`[B1] view public.${v.name}: definer rights but unreachable by anon and authenticated — reviewed`)
+    }
+  }
+
+  // B2 — stale exemptions. Not a finding; a file that outlives its subject.
+  const viewNames = new Set((capture.views ?? []).map((v) => v.name))
+  for (const name of viewEx.keys()) {
+    if (!viewNames.has(name)) warnings.push(`[B2] view exemption for ${name} no longer matches any view in the capture.`)
+    else {
+      const v = (capture.views ?? []).find((x) => x.name === name)
+      if (v?.security_invoker === 'true') warnings.push(`[B2] view ${name} now has security_invoker=true; its exemption is obsolete and should be deleted.`)
+    }
+  }
+
+  // B3 — an anon SELECT grant on a view is rarely needed. Tracked, not fatal:
+  // with security_invoker=true plus RLS the grant yields nothing, which is why
+  // it is a tidiness item and not an exposure.
+  const anonViews = (capture.views ?? []).filter((v) => v.anon_select === true).map((v) => v.name)
+  if (anonViews.length > 0) {
+    warnings.push(`[B3] ${anonViews.length} view(s) grant SELECT to anon: ${anonViews.join(', ')}. Harmless where security_invoker=true and RLS denies, unnecessary everywhere.`)
+  }
+
+  // ── C. CALLABLE ANON GRANTS ────────────────────────────────────────────
+  //
+  // Trigger-returning functions are excluded, and that exclusion is the whole
+  // reason this check is usable: 95 of the 118 functions the advisor lint
+  // reports return `trigger`, and PostgreSQL refuses to execute a trigger
+  // function outside a trigger, so PostgREST cannot call them. Reporting them
+  // buries the 23 that matter.
+  const fnEx = new Map((ex.anonCallableDefinerFunctions ?? []).map((f) => [f.name, f]))
+  const callable = capture.anonDefinerFunctions?.callable ?? []
+
+  for (const fn of callable) {
+    const entry = fnEx.get(fn.name)
+    if (!entry) {
+      findings.push(
+        `[C1] public.${fn.name}(${fn.args}) is a NEW anon-executable SECURITY DEFINER function returning ${fn.returns}, ` +
+        `callable via /rest/v1/rpc/${fn.name}. Review it and add an entry, or revoke EXECUTE from anon AND from public ` +
+        `(neither revoke implies the other on this project).`,
+      )
+    } else if (isReviewed(entry)) {
+      acknowledged.push(`[C1] public.${fn.name}: reviewed anon-callable`)
+    } else {
+      acknowledged.push(`[C1] public.${fn.name}: ${entry.status} — OPEN ITEM`)
+    }
+  }
+
+  // C2 — stale entries, so closing one is visible rather than silent.
+  const callableNames = new Set(callable.map((f) => f.name))
+  for (const name of fnEx.keys()) {
+    if (!callableNames.has(name)) {
+      warnings.push(`[C2] ${name} is listed as anon-callable but the capture says it no longer is. Delete the entry and lower the ratchet.`)
+    }
+  }
+
+  // ── RATCHETS. The point: an acknowledged backlog may only shrink. ──────
+  const ratchet = ex.$ratchet ?? {}
+  const nonReviewedViews = (ex.views ?? []).filter((v) => !isReviewed(v)).length
+  const nonReviewedEdge =
+    (edgeEx.gatewayPublic ?? []).filter((e) => !isReviewed(e)).length +
+    (edgeEx.deployedNotInRepo ?? []).filter((e) => !isReviewed(e)).length +
+    (edgeEx.cliProvenance ?? []).filter((e) => !isReviewed(e)).length
+  const nonReviewedFns = (ex.anonCallableDefinerFunctions ?? []).filter((f) => !isReviewed(f)).length
+
+  const checkRatchet = (label, measured, max) => {
+    if (typeof max !== 'number') {
+      findings.push(`[RATCHET] ${label}: no limit declared in $ratchet. An undeclared limit is not a ratchet.`)
+    } else if (measured > max) {
+      findings.push(`[RATCHET] ${label} rose to ${measured}, above the declared limit of ${max}. The backlog may only shrink.`)
+    }
+  }
+  checkRatchet('non-reviewed view exemptions', nonReviewedViews, ratchet.maxNonReviewedViewExemptions)
+  checkRatchet('non-reviewed edge entries', nonReviewedEdge, ratchet.maxNonReviewedEdgeEntries)
+  checkRatchet('non-reviewed anon-callable functions', nonReviewedFns, ratchet.maxNonReviewedAnonCallableFunctions)
+
+  // ── FRESHNESS ──────────────────────────────────────────────────────────
+  const maxAgeDays = ex.maxCaptureAgeDays ?? 10
+  const capturedAt = Date.parse(capture.captured_at ?? '')
+  const reasons = [...unavailable]
+  if (!Number.isFinite(capturedAt)) {
+    reasons.push('the capture carries no usable captured_at')
+  } else {
+    const ageDays = (nowMs - capturedAt) / 86_400_000
+    if (ageDays > maxAgeDays) {
+      reasons.push(
+        `the capture is ${ageDays.toFixed(1)} days old (limit ${maxAgeDays}); re-run npm run sec:capture-posture`,
+      )
+    }
+  }
+  const stale = reasons.length > 0 ? reasons.join('; ') : null
+
+  return {
+    findings,
+    warnings,
+    acknowledged,
+    stale,
+    counts: {
+      nonReviewedViews,
+      nonReviewedEdge,
+      nonReviewedFns,
+      deployed: deployed.length,
+      views: (capture.views ?? []).length,
+      callable: callable.length,
+      triggerOnly: capture.anonDefinerFunctions?.triggerOnlyCount ?? 0,
+    },
+  }
+}
+
+/** Slugs .github/workflows/deploy-edge-function.yml is allowed to deploy. */
+export function parseDeployAllowlist(yaml) {
+  const m = /ALLOWLIST:\s*"([^"]*)"/.exec(yaml)
+  return new Set(m ? m[1].trim().split(/\s+/).filter(Boolean) : [])
+}
+
+/** `_shared/<x>.ts` modules a function's source imports. */
+export function sharedImportsOf(source) {
+  const out = new Set()
+  for (const m of source.matchAll(/from\s+['"]\.\.\/_shared\/([A-Za-z0-9._-]+)['"]/g)) out.add(m[1])
+  return [...out]
+}
+
+/**
+ * Is this a shallow clone, where per-path commit dates are meaningless?
+ *
+ * `actions/checkout@v4` defaults to `fetch-depth: 1`. In that clone there is
+ * exactly ONE commit, so `git log -1 --format=%ct -- <any path>` returns the
+ * checkout commit's date for every path — today's date, for everything.
+ *
+ * MEASURED: the first CI run of this guard reported A4 against ten functions,
+ * every one of them "source 2026-11-29", where the same guard on a full local
+ * clone reported three. Seven false positives. A gate that fires on everything
+ * gets muted exactly as fast as one that fires on nothing, and the reviewer
+ * would have learned to scroll past the real 331-day finding sitting among
+ * them.
+ *
+ * So A4 is not run in a shallow clone. The workflow now passes
+ * `fetch-depth: 0`, and this check exists because that is workflow
+ * configuration someone can change back — the guard must be able to tell that
+ * its own input is unusable rather than trust a YAML line. A missing signal is
+ * reported as UNVERIFIED, never as PASS and never as a finding.
+ */
+function isShallowClone() {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--is-shallow-repository'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return out === 'true'
+  } catch {
+    // No git at all: treat provenance-by-time as unavailable rather than clean.
+    return true
+  }
+}
+
+function lastCommitMs(paths) {
+  try {
+    const out = execFileSync('git', ['log', '-1', '--format=%ct', '--', ...paths], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return out ? Number(out) * 1000 : null
+  } catch {
+    return null
+  }
+}
+
+function main() {
+  for (const [label, path] of [['capture', CAPTURE], ['exemptions', EXEMPTIONS], ['registry', REGISTRY]]) {
+    if (!existsSync(path)) {
+      console.error(`BROKEN: the ${label} file is missing: ${path}`)
+      if (label === 'capture') console.error('Run: npm run sec:capture-posture -- <project-ref>')
+      process.exit(2)
+    }
+  }
+
+  let capture, exemptions, registry
+  try {
+    capture = JSON.parse(readFileSync(CAPTURE, 'utf8'))
+    exemptions = JSON.parse(readFileSync(EXEMPTIONS, 'utf8'))
+    registry = JSON.parse(readFileSync(REGISTRY, 'utf8')).functions ?? {}
+  } catch (err) {
+    console.error(`BROKEN: could not parse an input: ${err.message}`)
+    process.exit(2)
+  }
+
+  const deployAllowlist = existsSync(WORKFLOW)
+    ? parseDeployAllowlist(readFileSync(WORKFLOW, 'utf8'))
+    : new Set()
+
+  // Last commit touching each function's own source OR a _shared module it
+  // imports. A change in verified-user.ts is a change to every gate built on
+  // it, so it counts as an undeployed change for its importers.
+  //
+  // Left EMPTY in a shallow clone, which disables A4 rather than letting it
+  // report today's date for every path. See isShallowClone().
+  const shallow = isShallowClone()
+  const sourceCommitMs = {}
+  if (!shallow && existsSync(FUNCTIONS_DIR)) {
+    for (const d of readdirSync(FUNCTIONS_DIR, { withFileTypes: true })) {
+      if (!d.isDirectory() || d.name === '_shared') continue
+      const idx = join(FUNCTIONS_DIR, d.name, 'index.ts')
+      if (!existsSync(idx)) continue
+      const paths = [`supabase/functions/${d.name}`]
+      for (const shared of sharedImportsOf(readFileSync(idx, 'utf8'))) {
+        paths.push(`supabase/functions/_shared/${shared}`)
+      }
+      const ms = lastCommitMs(paths)
+      if (ms !== null) sourceCommitMs[d.name] = ms
+    }
+  }
+
+  const testEvidence = (p) => {
+    const abs = join(ROOT, p)
+    if (!existsSync(abs) || !statSync(abs).isFile()) return { exists: false, executable: false }
+    const src = readFileSync(abs, 'utf8')
+    // A .sql role-context suite is "executable" when it actually asserts:
+    // expected/observed pairs, not a file of prose. A .ts suite needs real
+    // it()/expect() calls, same rule as the edge-authz guard.
+    const executable = p.endsWith('.sql')
+      ? /expected/i.test(src) && /observed/i.test(src)
+      : /\b(it|test)\s*\(/.test(src) && /\bexpect\s*\(/.test(src)
+    return { exists: true, executable }
+  }
+
+  const result = evaluatePosture({
+    capture,
+    exemptions,
+    registry,
+    deployAllowlist,
+    sourceCommitMs,
+    testEvidence,
+    nowMs: Date.now(),
+    unavailable: shallow
+      ? [
+          'check A4 (undeployed security fixes) did not run: this is a SHALLOW git clone, ' +
+            'where every path reports the checkout commit\'s date. Use fetch-depth: 0',
+        ]
+      : [],
+  })
+
+  console.error(`security-posture-guard: capture ${capture.captured_at} (project ${capture.project_ref})`)
+  console.error(
+    `  ${result.counts.deployed} deployed function(s), ${result.counts.views} view(s), ` +
+    `${result.counts.callable} anon-callable definer function(s) ` +
+    `(+${result.counts.triggerOnly} trigger-only, excluded as not callable)`,
+  )
+  console.error('')
+
+  // Acknowledged items are printed on EVERY run, in full. A backlog nobody
+  // reads is a baseline silently accepted.
+  if (result.acknowledged.length > 0) {
+    console.error(`  Acknowledged (${result.acknowledged.length}) — open items are listed, not hidden:`)
+    for (const a of result.acknowledged) console.error(`    - ${a}`)
+    console.error('')
+  }
+  if (result.warnings.length > 0) {
+    for (const w of result.warnings) console.error(`  WARN  ${w}`)
+    console.error('')
+  }
+  if (result.findings.length > 0) {
+    for (const f of result.findings) console.error(`  ERROR ${f}`)
+    console.error('')
+  }
+
+  console.error(
+    `  ratchets: views ${result.counts.nonReviewedViews}/${exemptions.$ratchet?.maxNonReviewedViewExemptions}, ` +
+    `edge ${result.counts.nonReviewedEdge}/${exemptions.$ratchet?.maxNonReviewedEdgeEntries}, ` +
+    `functions ${result.counts.nonReviewedFns}/${exemptions.$ratchet?.maxNonReviewedAnonCallableFunctions}`,
+  )
+
+  // Printed before the verdict either way: a check that could not run is
+  // information the reader needs whether or not something else failed.
+  if (result.stale) {
+    console.error(`  UNVERIFIED  ${result.stale}`)
+  }
+
+  if (result.findings.length > 0) {
+    console.error(`\nsecurity-posture-guard FAILED — ${result.findings.length} finding(s).`)
+    if (result.stale) console.error('Note: a check could not run, so the finding list may be incomplete.')
+    process.exit(1)
+  }
+  if (result.stale) {
+    console.error(`\nsecurity-posture-guard UNVERIFIED — ${result.stale}.`)
+    console.error('Nothing was found, and nothing here speaks for production either.')
+    process.exit(3)
+  }
+  console.error(`\nsecurity-posture-guard PASS — no new drift. ${result.warnings.length} warning(s).`)
+  process.exit(0)
+}
+
+if (process.argv[1]?.endsWith('security-posture-guard.mjs')) main()

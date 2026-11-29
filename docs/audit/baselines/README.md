@@ -194,3 +194,38 @@ which is the precondition for fixing it.
 
 Regenerate after any migration that touches policies, grants or functions, and
 diff it against the previous capture before you call the migration done.
+
+---
+
+## `security-posture-capture.json` — the second committed file
+
+Added 2026-11-29. Written by `scripts/capture-security-posture.mjs`, read by
+`scripts/security-posture-guard.mjs` (`npm run sec:posture`), and **committed**,
+for the same reason `ci-policy-inventory.json` is: a gate that needs production
+credentials runs nowhere, and a gate that reads only the repository cannot see
+production. It is refreshed in `ci.yml`'s `policy-guard` job when the token is
+available, so a snapshot cannot age quietly; past `maxCaptureAgeDays` the guard
+reports UNVERIFIED rather than PASS.
+
+It answers three questions no file in this repository could:
+
+| subject | the fact | why the repo cannot know it |
+| --- | --- | --- |
+| Edge Functions | `verify_jwt`, version, `updated_at`, ci/cli provenance | deployment configuration, not source |
+| views in `public` | `security_invoker`, owner, anon/authenticated SELECT | `security_invoker` appears in 0 of 371 migrations; the `*_v` views were created in the dashboard |
+| definer functions | the NAMES `anon` may execute, split by return type | `ALTER DEFAULT PRIVILEGES` grants to `anon` after the fact, so no migration mentions it |
+
+It is deliberately narrower than the full inventory this directory's ignore
+rule exists to keep off main: no function bodies, no view definitions, no
+policy expressions, no column lists, no storage map, no row counts. The
+reviewed exceptions that accompany it are hand-written and live in
+`docs/security/security-posture-exemptions.json`, outside this directory, so
+the ignore negation covers the generated file only.
+
+**It does not compare `ezbr_sha256` with any hash of the source.** The field is
+the platform's hash of the BUILT BUNDLE; esm.sh resolves dependency ranges at
+bundle time, so it is not reproducible from the repository and a comparison
+would pass or fail for reasons unrelated to the source. Provenance comes from
+`entrypoint_path` (where the build was made) and from commit time versus deploy
+time (whether a committed change is running), both of which are honest signals
+and neither of which is an attestation.
