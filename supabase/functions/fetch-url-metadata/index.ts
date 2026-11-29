@@ -45,17 +45,26 @@
  *
  * It is narrowed to: a verified signed-in user, rate-limited per user, one
  * GET, no redirect to a blocked destination, 256 KB, 10 seconds, an HTML-ish
- * content type, and no response content returned beyond parsed meta tags. The
- * recommendation in the remediation report is to keep the feature on those
- * terms, and `URL_METADATA_ENABLED=false` turns it off as a function secret —
- * no deploy, no code change — if that judgement changes.
+ * content type, and no response content returned beyond parsed meta tags.
+ *
+ * AND IT SHIPS DISABLED. Decided 2026-11-29: because rebinding is not closed,
+ * automatic metadata fetching stays off until there is an implementation that
+ * closes it. The function responds 503 unless `URL_METADATA_ENABLED` is
+ * exactly "true", so UNSET MEANS OFF and no deploy, cleared secret or typo can
+ * quietly turn an SSRF-capable endpoint back on. The feature is a convenience:
+ * `useUrlMetadata` already falls back to a hostname title, so links keep
+ * working.
+ *
+ * The layered controls below are still live code, not decoration. They are
+ * what makes the function safe to re-enable one day, and they are what makes
+ * the 503 an honest "off" rather than a hope that nobody flips the flag.
  */
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0'
 
 import { requirePublishableKey } from '../_shared/publishable-key.ts'
 import { authorizeVerifiedUser } from '../_shared/verified-user.ts'
-import { fetchUrlMetadata, type FetchLike } from '../_shared/url-metadata.ts'
+import { fetchUrlMetadata, isMetadataFetchEnabled, type FetchLike } from '../_shared/url-metadata.ts'
 import { TokenBuckets } from '../_shared/rate-limit.ts'
 import { corsHeadersFor, parseOriginAllowlist } from '../_shared/cors-allowlist.ts'
 
@@ -107,8 +116,23 @@ serve(async (req) => {
     return json({ error: 'Method not allowed' }, 405, req)
   }
 
-  // Kill switch, checked before anything else so turning it off is total.
-  if ((Deno.env.get('URL_METADATA_ENABLED') ?? 'true').toLowerCase() === 'false') {
+  // ── KILL SWITCH, AND IT FAILS CLOSED ──────────────────────────────────
+  //
+  // The function is OFF unless URL_METADATA_ENABLED is exactly "true". Unset,
+  // empty, misspelled, "1", "yes" — all off.
+  //
+  // This is deliberately the opposite of the usual default-on feature flag.
+  // DNS rebinding is not closeable in the Deno runtime (no `lookup` hook, so a
+  // resolved address cannot be pinned to the socket), so the feature ships
+  // disabled by decision on 2026-11-29. An unset variable must therefore mean
+  // OFF: if it meant ON, a fresh deploy, a cleared secret, a new project or a
+  // typo would silently re-enable an SSRF-capable endpoint, and nothing would
+  // say so. Automatic metadata fetching is a convenience; the editor degrades
+  // to a hostname title without it.
+  //
+  // Checked before anything else so turning it off is total: no destination is
+  // parsed, no DNS query is made, no socket is opened.
+  if (!isMetadataFetchEnabled((n) => Deno.env.get(n))) {
     return json({ error: 'URL metadata fetching is disabled' }, 503, req)
   }
 

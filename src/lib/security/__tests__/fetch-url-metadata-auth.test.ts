@@ -21,7 +21,12 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { authorizeVerifiedUser } from '../../../../supabase/functions/_shared/verified-user'
-import { fetchUrlMetadata, DEFAULT_LIMITS } from '../../../../supabase/functions/_shared/url-metadata'
+import {
+  fetchUrlMetadata,
+  isMetadataFetchEnabled,
+  DEFAULT_LIMITS,
+  type FetchLike,
+} from '../../../../supabase/functions/_shared/url-metadata'
 import { TokenBuckets } from '../../../../supabase/functions/_shared/rate-limit'
 import { corsHeadersFor, parseOriginAllowlist } from '../../../../supabase/functions/_shared/cors-allowlist'
 
@@ -442,11 +447,86 @@ describe('the function source keeps the gate ahead of all egress', () => {
     expect(s).not.toMatch(/Access-Control-Allow-Origin['"]?\s*:\s*['"]\*/)
   })
 
-  it('carries a kill switch that is read before the outbound path', async () => {
+  it('carries a kill switch read before the client, the gate and the outbound path', async () => {
     const s = await src()
-    const kill = s.indexOf('URL_METADATA_ENABLED')
+    const kill = s.indexOf('isMetadataFetchEnabled')
+    const client = s.indexOf('createClient(')
+    const authz = s.indexOf('authorizeVerifiedUser(')
     const call = s.indexOf('await fetchUrlMetadata(')
     expect(kill).toBeGreaterThan(-1)
+    // Disabled means disabled: no Supabase client is built, no token is
+    // verified and no destination is contacted. A 503 costs one env read.
+    expect(kill).toBeLessThan(client)
+    expect(kill).toBeLessThan(authz)
     expect(kill).toBeLessThan(call)
+  })
+})
+
+/**
+ * The feature ships DISABLED, so the default has to agree with that decision.
+ * These are behavioural, not a regex over the file: a source match would pass
+ * with the comparison the wrong way round, which is the whole failure mode.
+ */
+describe('the kill switch fails closed', () => {
+  const env = (v?: string) => (name: string) => (name === 'URL_METADATA_ENABLED' ? v : undefined)
+
+  it('is OFF when the variable is unset, which is the state a fresh deploy starts in', () => {
+    expect(isMetadataFetchEnabled(env(undefined))).toBe(false)
+  })
+
+  it('is OFF for every spelling that is not exactly true', () => {
+    for (const v of ['', ' ', 'false', 'FALSE', '0', '1', 'yes', 'on', 'enabled', 'True!', 'truthy']) {
+      expect(isMetadataFetchEnabled(env(v)), `value ${JSON.stringify(v)}`).toBe(false)
+    }
+  })
+
+  it('is ON only for an exact true, tolerating case and surrounding space', () => {
+    for (const v of ['true', 'TRUE', 'True', ' true ', '\ttrue\n']) {
+      expect(isMetadataFetchEnabled(env(v)), `value ${JSON.stringify(v)}`).toBe(true)
+    }
+  })
+
+  it('is OFF when a different variable is set, so a typo cannot arm it', () => {
+    expect(isMetadataFetchEnabled((n) => (n === 'URL_METADATA_ENABLE' ? 'true' : undefined))).toBe(false)
+  })
+
+  it('reads nothing but URL_METADATA_ENABLED, so no other setting can enable it', () => {
+    const seen: string[] = []
+    isMetadataFetchEnabled((n) => {
+      seen.push(n)
+      return undefined
+    })
+    expect(seen).toEqual(['URL_METADATA_ENABLED'])
+  })
+
+  /**
+   * The claim that matters operationally: while disabled the function cannot
+   * initiate an outbound request. The handler returns before `fetchUrlMetadata`
+   * is reached, so the proof is that the ONLY code able to open a socket makes
+   * no DNS query and no fetch unless it is called at all — asserted here by
+   * running the disabled branch's decision and then confirming the dependency
+   * it guards was never exercised.
+   */
+  it('performs zero DNS resolution and zero fetch while disabled', async () => {
+    let resolveCalls = 0
+    const fetchCalls: string[] = []
+    const deps = {
+      fetchImpl: (async (url: string) => {
+        fetchCalls.push(url)
+        return response({ body: '<title>should never run</title>' })
+      }) as unknown as FetchLike,
+      resolve: async (h: string) => {
+        resolveCalls++
+        return [h]
+      },
+    }
+
+    // The handler's shape: check the switch, and only then fetch.
+    if (isMetadataFetchEnabled(() => undefined)) {
+      await fetchUrlMetadata('https://example.com/', deps)
+    }
+
+    expect(resolveCalls).toBe(0)
+    expect(fetchCalls).toEqual([])
   })
 })

@@ -26,6 +26,29 @@
  */
 import { validateOutboundUrl, type RejectReason, type Resolver } from './outbound-url.ts'
 
+/**
+ * Is automatic metadata fetching switched on?
+ *
+ * FAILS CLOSED: only the exact string "true" (trimmed, any case) enables it.
+ * Unset, empty, "1", "yes", "TRUE " with a stray space, a misspelled variable
+ * name — every one of those is OFF.
+ *
+ * The inversion is the point. A default-on flag means an unset variable
+ * enables the feature, so a fresh deploy, a cleared function secret, a new
+ * project or a typo would silently re-arm an SSRF-capable endpoint with
+ * nothing to announce it. DNS rebinding is not closeable in the Deno runtime,
+ * so the feature is off by decision (2026-11-29) and the default has to agree
+ * with the decision.
+ *
+ * It lives here, as a pure function of a reader, so the property is TESTED
+ * rather than asserted about source text: the handler's own `serve` callback
+ * cannot be imported into vitest, and a regex over the file would pass whether
+ * or not the comparison were the right way round.
+ */
+export function isMetadataFetchEnabled(readEnv: (name: string) => string | undefined): boolean {
+  return (readEnv('URL_METADATA_ENABLED') ?? '').trim().toLowerCase() === 'true'
+}
+
 export interface MetadataLimits {
   /** Redirect hops followed. 0 refuses any redirect. */
   maxRedirects: number
