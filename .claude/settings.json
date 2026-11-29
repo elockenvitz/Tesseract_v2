@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "permissions": {
+    "deny": [
+      "Read(./.mcp.json)",
+      "Read(./.mcp.json.local)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/*.p12)",
+      "Read(**/*.pfx)",
+      "Read(**/id_rsa)",
+      "Read(**/id_ed25519)",
+      "Read(**/.netrc)",
+      "Read(**/.npmrc)",
+      "Read(./supabase/.temp/**)",
+      "Bash(cat .mcp.json*)",
+      "Bash(cat .env*)",
+      "Bash(cat ./.mcp.json*)",
+      "Bash(cat ./.env*)",
+      "Bash(type .mcp.json*)",
+      "Bash(type .env*)",
+      "Bash(Get-Content .mcp.json*)",
+      "Bash(Get-Content .env*)",
+      "Bash(head .mcp.json*)",
+      "Bash(head .env*)",
+      "Bash(tail .mcp.json*)",
+      "Bash(tail .env*)",
+      "Bash(less .mcp.json*)",
+      "Bash(more .mcp.json*)",
+      "Bash(printenv SUPABASE_ACCESS_TOKEN*)",
+      "Bash(echo $SUPABASE_ACCESS_TOKEN*)"
+    ]
+  }
+}

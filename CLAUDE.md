@@ -113,6 +113,42 @@ Applies to `SECURITY DEFINER` RPCs and all Edge Functions.
   helper as proof of security — static checks complement, never replace,
   runtime authorization tests. **Do not** weaken a test to get green CI.
 
+### 7. A credential must never enter the transcript
+
+On 2026-11-28 the Supabase management token was printed into a session by a
+`cat .mcp.json`. The token was account-wide, so the whole transcript became
+credential-bearing and the token had to be rotated. The lesson is not "be
+careful with that one file" — it is that **a secret read is a secret
+disclosed**, because the transcript is stored, summarized, and pasted.
+
+So:
+
+- **Never open a secret-bearing file.** `.mcp.json`, `.env` and its
+  variants, `*.pem`, `*.key`, `*.p12`, `id_rsa`, `.netrc`, `.npmrc`. This
+  covers every route: `Read`, `cat`, `head`, `type`, `Get-Content`,
+  `grep` with context, and a `node -e` that prints the value. Reading one
+  "just to see the structure" is the exact mistake that happened.
+- **If a config must change, change it without reading the secret.**
+  Inspect it with a script that masks every value, then write the new file
+  from known-safe content. If a tool insists on a prior read, that is a
+  signal to use a masking script, not a reason to read the file.
+- **Prefer `${VAR}` to a literal.** `.mcp.json` supports `${VAR}` for
+  `command`, `args`, `env`, `url` and `headers`. A config holding a
+  placeholder can be read safely and diffed; one holding a literal cannot.
+  An unset variable leaves the literal `${VAR}` plus a warning in `/mcp`,
+  which fails visibly rather than silently reusing a stale secret.
+- **Never echo a secret environment variable**, and never pass one as a
+  command-line argument — arguments are visible to other processes and are
+  captured in logs.
+- **A credential on disk in a sibling worktree is still a live
+  credential.** The Supabase token is account-wide, so every worktree's
+  `.mcp.json` matters. `npm run guard:mcp-readonly` scans all of them and
+  prints only key *names*, never values. Keep it that way.
+- **The permission `deny` rules in `.claude/settings.json` are a speed
+  bump, not a boundary.** They block the obvious spellings. A different
+  path spelling, a pipe, or an interpreter still gets through. The real
+  protection is that the secret is not in the file at all.
+
 ---
 
 ## Known defect classes — check for these
