@@ -134,6 +134,54 @@ async function query({ token, ref }, sql) {
  */
 const H = expr => `left(encode(sha256(convert_to(coalesce(${expr},''),'UTF8')),'hex'),16)`
 
+/**
+ * The privileges `role` holds on the table `c`, comma-joined and alphabetical.
+ *
+ * ── Why not `information_schema.role_table_grants` ────────────────────────
+ *
+ * It used to be, and on 2026-11-29 that silently returned EMPTY for every one
+ * of 239 tables. Not a production change: those views are specified to show
+ * only grants where the current user is the grantor, the grantee, or a member
+ * of a grantee role. The capture had been running under a role that was a
+ * member of `anon` and `authenticated`; after the Supabase token was rotated to
+ * a project-scoped read-only credential it connects as
+ * `supabase_read_only_user`, which is a member of neither, so every row
+ * vanished.
+ *
+ * The pre-push hook caught it and blocked, which is the gate working. Had the
+ * rewritten capture been committed, the static security gate would have read
+ * "anon holds no privilege on anything" — the exact opposite of the truth, and
+ * a gate that cannot see the thing it governs.
+ *
+ * ── Why not `has_table_privilege` alone ──────────────────────────────────
+ *
+ * Because it answers false when the privilege is held only at COLUMN level,
+ * and on this project many are. Measured: `has_table_privilege('authenticated',
+ * 'public.assets', 'SELECT')` is FALSE while the app reads `assets` on every
+ * page, because the grant is per-column (the restricted-columns posture that
+ * src/lib/security/__tests__/assets-restricted-columns.test.ts governs).
+ * Table-level alone would under-report in the direction of "looks safer than
+ * it is", which is the worse direction.
+ *
+ * So: table-level OR any-column for the four privileges that have a column
+ * form, and table-level only for DELETE, TRUNCATE and TRIGGER, which have
+ * none. Both functions take a role NAME and need no membership, so the answer
+ * does not depend on who captured it.
+ *
+ * Verified against the previous committed inventory: this reproduces
+ * "DELETE,INSERT,SELECT,UPDATE" where that was recorded, and reports a
+ * genuinely narrower set where column-level revokes exist (`assets` is "" for
+ * anon; `organization_memberships` is "SELECT" for anon). Those are
+ * corrections, not drift.
+ */
+const GRANTS = role => `
+    (select coalesce(string_agg(p, ',' order by p), '')
+       from unnest(array['DELETE','INSERT','REFERENCES','SELECT','TRIGGER','TRUNCATE','UPDATE']) p
+      where case when p in ('SELECT','INSERT','UPDATE','REFERENCES')
+                 then has_table_privilege('${role}', c.oid, p)
+                   or has_any_column_privilege('${role}', c.oid, p)
+                 else has_table_privilege('${role}', c.oid, p) end)`
+
 const Q = {
   meta: `select current_setting('server_version') as server_version`,
 
@@ -143,12 +191,8 @@ const Q = {
            c.relforcerowsecurity as rls_forced,
            (select count(*)::int from pg_policies p
               where p.schemaname='public' and p.tablename=c.relname) as policies,
-           (select coalesce(string_agg(distinct privilege_type, ',' order by privilege_type),'')
-              from information_schema.role_table_grants g
-             where g.table_schema='public' and g.table_name=c.relname and g.grantee='anon') as anon,
-           (select coalesce(string_agg(distinct privilege_type, ',' order by privilege_type),'')
-              from information_schema.role_table_grants g
-             where g.table_schema='public' and g.table_name=c.relname and g.grantee='authenticated') as auth
+           ${GRANTS('anon')} as anon,
+           ${GRANTS('authenticated')} as auth
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname='public' and c.relkind in ('r','p')
     order by c.relname`,

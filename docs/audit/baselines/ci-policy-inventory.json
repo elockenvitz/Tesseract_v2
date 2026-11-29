@@ -1,6 +1,6 @@
 {
   "schema_version": 4,
-  "captured_at": "2026-11-26T13:51:21.007Z",
+  "captured_at": "2026-11-29T14:50:05.621Z",
   "ci_minimal": true,
   "counts": {
     "tables": 296,
@@ -445,7 +445,7 @@
       "rls_forced": false,
       "policies": 4,
       "anon": "",
-      "auth": "DELETE"
+      "auth": "DELETE,INSERT,SELECT,UPDATE"
     },
     {
       "name": "attention_user_state",
@@ -1165,7 +1165,7 @@
       "rls_forced": false,
       "policies": 2,
       "anon": "",
-      "auth": ""
+      "auth": "SELECT"
     },
     {
       "name": "organization_memberships",
@@ -2253,7 +2253,7 @@
       "rls_forced": false,
       "policies": 6,
       "anon": "SELECT",
-      "auth": "SELECT"
+      "auth": "INSERT,SELECT,UPDATE"
     },
     {
       "name": "workflow_access_requests",
