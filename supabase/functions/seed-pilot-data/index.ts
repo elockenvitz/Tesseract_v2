@@ -141,7 +141,14 @@ const SAMPLE_ACCEPTED_TRADE = {
   action: 'add',
   sizing_input: '+0.5',
   acceptance_note: 'Adding 50bps on Azure re-acceleration thesis. Will revisit after Q2 earnings.',
-  source: 'trade_lab',
+  /* 'trade_lab' is NOT an accepted value. Measured 2026-11-29:
+   *   accepted_trades_source_check
+   *     CHECK (source = ANY (ARRAY['inbox','simulation','adhoc']))
+   * 'simulation' is the right one: this trade is committed out of the Trade
+   * Lab, which is the simulation surface. accepted_trades.source is the
+   * canonical per-trade provenance field, so it has to be a value the Trade
+   * Book can actually read back. */
+  source: 'simulation',
 }
 
 // ============================================================================
@@ -348,66 +355,106 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
     }), { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   }
 
-  // ── 1. Create demo auth users ─────────────────────────────────
-
-  const pmUser = await admin.auth.admin.createUser({
-    password: seatPassword,
-    email: `${DEMO_PM.email_prefix}-${orgShort}@demo.tesseract.app`,
-    email_confirm: true,
-    user_metadata: {
-      full_name: DEMO_PM.name,
-      is_demo_user: true,
-      demo_org_id: organization_id,
-    },
-    app_metadata: {
-      is_demo_user: true,
-      demo_org_id: organization_id,
-      demo_role: 'pm',
-    },
-  })
-
-  if (pmUser.error) throw new Error(`Failed to create PM user: ${pmUser.error.message}`)
-  const pmId = pmUser.data.user.id
-
-  const analystUser = await admin.auth.admin.createUser({
-    password: seatPassword,
-    email: `${DEMO_ANALYST.email_prefix}-${orgShort}@demo.tesseract.app`,
-    email_confirm: true,
-    user_metadata: {
-      full_name: DEMO_ANALYST.name,
-      is_demo_user: true,
-      demo_org_id: organization_id,
-    },
-    app_metadata: {
-      is_demo_user: true,
-      demo_org_id: organization_id,
-      demo_role: 'analyst',
-    },
-  })
-
-  if (analystUser.error) throw new Error(`Failed to create Analyst user: ${analystUser.error.message}`)
-  const analystId = analystUser.data.user.id
-
-  // The leadership seat exists only for the allowlisted demo org.
-  let cioId: string | null = null
-  if (wantsResearch) {
-    const cioUser = await admin.auth.admin.createUser({
-      password: seatPassword,
-      email: `${DEMO_CIO.email_prefix}-${orgShort}@demo.tesseract.app`,
-      email_confirm: true,
+  /* ── 1. Create demo auth users, RESUMABLY ────────────────────────────
+   *
+   * Measured 2026-11-29: a run created all three seats and then failed
+   * further down, on a CHECK constraint while seeding trade ideas. An Edge
+   * Function is not a transaction, so the seats survived the failure, and
+   * the next run died immediately -- createUser on an existing address is
+   * an error, and the old code threw on it. That left provisioning wedged:
+   * it could neither finish nor start again, and the only ways out were to
+   * hand-delete production auth users or to edit the function.
+   *
+   * So a seat is now ensured rather than created. An address that already
+   * carries is_demo_user for THIS organization is adopted, and its metadata
+   * and password are reset to the values this run intends, so adopting a
+   * seat from a half-finished run cannot leave stale claims behind. The
+   * recording guard reads exactly those claims, and the whole point of
+   * provisioning is that they are right.
+   *
+   * It refuses to adopt an address that is NOT a demo seat of this
+   * organization. That is the case where a collision means something has
+   * gone wrong -- a real account, or another tenant's seat -- and taking it
+   * over would reset a live user's password. */
+  const ensureSeat = async (
+    email: string,
+    fullName: string,
+    demoRole: 'pm' | 'analyst' | 'cio',
+  ): Promise<string> => {
+    const metadata = {
       user_metadata: {
-        full_name: DEMO_CIO.name,
+        full_name: fullName,
         is_demo_user: true,
         demo_org_id: organization_id,
       },
       app_metadata: {
         is_demo_user: true,
         demo_org_id: organization_id,
-        demo_role: 'cio',
+        demo_role: demoRole,
       },
+    }
+
+    const created = await admin.auth.admin.createUser({
+      password: seatPassword,
+      email,
+      email_confirm: true,
+      ...metadata,
     })
-    if (cioUser.error) throw new Error(`Failed to create CIO user: ${cioUser.error.message}`)
-    cioId = cioUser.data.user.id
+
+    if (!created.error) return created.data.user.id
+
+    // Not a collision: a real failure, and it should still stop the run.
+    const { data: listed, error: listErr } = await admin.auth.admin.listUsers()
+    if (listErr) {
+      throw new Error(
+        `Failed to create ${demoRole} seat (${created.error.message}) and could not `
+        + `list users to check for an existing one: ${listErr.message}`,
+      )
+    }
+
+    const existing = listed?.users?.find(
+      (u) => u.email?.toLowerCase() === email.toLowerCase(),
+    )
+    if (!existing) {
+      throw new Error(`Failed to create ${demoRole} seat: ${created.error.message}`)
+    }
+
+    // Adopt ONLY a demo seat of this organization.
+    const isSeatOfThisOrg = existing.app_metadata?.is_demo_user === true
+      && existing.app_metadata?.demo_org_id === organization_id
+    if (!isSeatOfThisOrg) {
+      throw new Error(
+        `Refusing to take over ${email}: it exists but is not a demo seat of `
+        + `organization ${organization_id}. Resolve the collision by hand.`,
+      )
+    }
+
+    const updated = await admin.auth.admin.updateUserById(existing.id, {
+      password: seatPassword,
+      email_confirm: true,
+      ...metadata,
+    })
+    if (updated.error) {
+      throw new Error(
+        `Adopted the existing ${demoRole} seat but could not reset it: ${updated.error.message}`,
+      )
+    }
+    return existing.id
+  }
+
+  const pmId = await ensureSeat(
+    `${DEMO_PM.email_prefix}-${orgShort}@demo.tesseract.app`, DEMO_PM.name, 'pm',
+  )
+  const analystId = await ensureSeat(
+    `${DEMO_ANALYST.email_prefix}-${orgShort}@demo.tesseract.app`, DEMO_ANALYST.name, 'analyst',
+  )
+
+  // The leadership seat exists only for the allowlisted demo org.
+  let cioId: string | null = null
+  if (wantsResearch) {
+    cioId = await ensureSeat(
+      `${DEMO_CIO.email_prefix}-${orgShort}@demo.tesseract.app`, DEMO_CIO.name, 'cio',
+    )
   }
 
   // ── 2. Set current_organization_id on users table ─────────────
@@ -420,37 +467,69 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
 
   // ── 3. Add to organization_memberships ────────────────────────
 
-  await admin.from('organization_memberships').insert([
-    {
-      organization_id,
-      user_id: pmId,
-      role: 'pm',
-      status: 'active',
-      is_org_admin: false,
-    },
-    {
-      organization_id,
-      user_id: analystId,
-      role: 'analyst',
-      status: 'active',
-      is_org_admin: false,
-    },
-    ...(cioId ? [{
-      organization_id,
-      user_id: cioId,
-      role: 'cio',
-      status: 'active',
-      is_org_admin: false,
-    }] : []),
-  ])
+  /* upsert, not insert: a resumed run re-adds the same seats, and
+   * organization_memberships is UNIQUE (organization_id, user_id). A plain
+   * insert made the second run die here. */
+  /* role is 'member' for all three seats, NOT 'pm'/'analyst'/'cio'.
+   * Measured 2026-11-29:
+   *   organization_memberships_role_check
+   *     CHECK (role = ANY (ARRAY['admin','member','ops','compliance','coverage_admin']))
+   * so 'pm', 'analyst' and 'cio' were ALL rejected and this step could never
+   * have succeeded. Organization role is about administrative authority --
+   * the whole production fleet uses only 'admin' and 'member' -- while the
+   * INVESTMENT role is carried by portfolio_team.role and by the demo_role
+   * claim. No seat here is given organization-administrative authority.
+   *
+   * (Those seat claims identify WHICH demo seat a user is, for the recording
+   * guard. They are never read as authorization; authority comes from
+   * is_platform_admin() and from org membership, and a test in
+   * src/lib/security/__tests__/seed-pilot-data-auth.test.ts enforces that.) */
+  const { error: orgMemberErr } = await admin
+    .from('organization_memberships')
+    .upsert([
+      {
+        organization_id,
+        user_id: pmId,
+        role: 'member',
+        status: 'active',
+        is_org_admin: false,
+      },
+      {
+        organization_id,
+        user_id: analystId,
+        role: 'member',
+        status: 'active',
+        is_org_admin: false,
+      },
+      ...(cioId ? [{
+        organization_id,
+        user_id: cioId,
+        role: 'member',
+        status: 'active',
+        is_org_admin: false,
+      }] : []),
+    ], { onConflict: 'organization_id,user_id' })
+
+  if (orgMemberErr) {
+    throw new Error(`Failed to add demo seats to the organization: ${orgMemberErr.message}`)
+  }
 
   // ── 4. Add to portfolio_team ──────────────────────────────────
 
-  await admin.from('portfolio_team').insert([
+  /* portfolio_team has NO unique constraint on (portfolio_id, user_id)
+   * (measured 2026-11-29: only portfolio_team_pkey on id), so a resumed run
+   * would add a SECOND row per seat and the team panel would show the same
+   * person twice. Clear this portfolio's seat rows first, then insert. Only
+   * the three demo seat ids are touched, never a real member's row. */
+  const seatIds = [pmId, analystId, ...(cioId ? [cioId] : [])]
+  await admin.from('portfolio_team').delete().eq('portfolio_id', portfolio_id).in('user_id', seatIds)
+
+  const { error: teamErr } = await admin.from('portfolio_team').insert([
     { portfolio_id, user_id: pmId, role: 'pm' },
     { portfolio_id, user_id: analystId, role: 'analyst' },
     ...(cioId ? [{ portfolio_id, user_id: cioId, role: 'cio' }] : []),
   ])
+  if (teamErr) throw new Error(`Failed to add demo seats to the portfolio team: ${teamErr.message}`)
 
   // ── 5. Set user_capabilities ──────────────────────────────────
 
@@ -537,6 +616,16 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
 
   // ── 7. Seed trade ideas (trade_queue_items) ───────────────────
 
+  /* Clear this portfolio's demo-authored ideas first, so a resumed run
+   * replaces them instead of stacking a second copy. Scoped to the three
+   * seat ids and this portfolio, so a real member's idea is never touched.
+   * The research seeder already does the equivalent via deleteResearchRows;
+   * trade ideas are seeded here and had no such step. */
+  await admin.from('trade_queue_items')
+    .delete()
+    .eq('portfolio_id', portfolio_id)
+    .in('created_by', seatIds)
+
   const tradeIdeaRows = resolvedTradeIdeas.map(idea => ({
     portfolio_id,
     asset_id: assetMap.get(idea.symbol)!,
@@ -547,7 +636,14 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
     thesis_text: idea.rationale,
     urgency: idea.urgency,
     created_by: idea.authorRole === 'pm' ? pmId : analystId,
-    sharing_visibility: 'portfolio',
+    /* 'portfolio' is NOT an accepted value and never was. Measured against
+     * production 2026-11-29, trade_queue_items_visibility_check allows only
+     * private / team / public, so every run of this seeder died here:
+     *   new row for relation "trade_queue_items" violates check constraint
+     *   "trade_queue_items_visibility_check"
+     * 'team' is the intended meaning -- an idea the investment team can see,
+     * not one private to its author. */
+    sharing_visibility: 'team',
     visibility_tier: 'active',
     origin_type: 'manual',
   }))
