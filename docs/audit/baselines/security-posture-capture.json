@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-11-29T14:06:19.115Z",
+  "captured_at": "2026-11-29T16:01:43.382Z",
   "project_ref": "wfcebeagznzgeuyysbnt",
   "captured_by": "scripts/capture-security-posture.mjs",
   "edgeFunctions": [
