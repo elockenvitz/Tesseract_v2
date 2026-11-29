@@ -141,7 +141,14 @@ const SAMPLE_ACCEPTED_TRADE = {
   action: 'add',
   sizing_input: '+0.5',
   acceptance_note: 'Adding 50bps on Azure re-acceleration thesis. Will revisit after Q2 earnings.',
-  source: 'trade_lab',
+  /* 'trade_lab' is NOT an accepted value. Measured 2026-11-29:
+   *   accepted_trades_source_check
+   *     CHECK (source = ANY (ARRAY['inbox','simulation','adhoc']))
+   * 'simulation' is the right one: this trade is committed out of the Trade
+   * Lab, which is the simulation surface. accepted_trades.source is the
+   * canonical per-trade provenance field, so it has to be a value the Trade
+   * Book can actually read back. */
+  source: 'simulation',
 }
 
 // ============================================================================
@@ -463,27 +470,41 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
   /* upsert, not insert: a resumed run re-adds the same seats, and
    * organization_memberships is UNIQUE (organization_id, user_id). A plain
    * insert made the second run die here. */
+  /* role is 'member' for all three seats, NOT 'pm'/'analyst'/'cio'.
+   * Measured 2026-11-29:
+   *   organization_memberships_role_check
+   *     CHECK (role = ANY (ARRAY['admin','member','ops','compliance','coverage_admin']))
+   * so 'pm', 'analyst' and 'cio' were ALL rejected and this step could never
+   * have succeeded. Organization role is about administrative authority --
+   * the whole production fleet uses only 'admin' and 'member' -- while the
+   * INVESTMENT role is carried by portfolio_team.role and by the demo_role
+   * claim. No seat here is given organization-administrative authority.
+   *
+   * (Those seat claims identify WHICH demo seat a user is, for the recording
+   * guard. They are never read as authorization; authority comes from
+   * is_platform_admin() and from org membership, and a test in
+   * src/lib/security/__tests__/seed-pilot-data-auth.test.ts enforces that.) */
   const { error: orgMemberErr } = await admin
     .from('organization_memberships')
     .upsert([
       {
         organization_id,
         user_id: pmId,
-        role: 'pm',
+        role: 'member',
         status: 'active',
         is_org_admin: false,
       },
       {
         organization_id,
         user_id: analystId,
-        role: 'analyst',
+        role: 'member',
         status: 'active',
         is_org_admin: false,
       },
       ...(cioId ? [{
         organization_id,
         user_id: cioId,
-        role: 'cio',
+        role: 'member',
         status: 'active',
         is_org_admin: false,
       }] : []),
