@@ -17,6 +17,8 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { requirePublishableKey } from '../_shared/publishable-key.ts'
 import { authorizeSeedRequest } from './authorize.ts'
+import { DEMO_ORGANIZATION_NAME, authorizeDemoResearchSeeding } from './demo-org.ts'
+import { deleteResearchRows, seedResearch } from './seed-research.ts'
 
 // ============================================================================
 // CORS
@@ -41,6 +43,24 @@ const DEMO_ANALYST = {
   name: 'David Mitchell',
   email_prefix: 'demo-analyst',
   role: 'analyst' as const,
+}
+
+/**
+ * A third seat, for the investment-leadership walkthrough.
+ *
+ * Created ONLY when research seeding is requested for an allowlisted
+ * demo organization. Real pilot onboarding still gets exactly the two
+ * users it got before, because adding a third would change what every
+ * genuine pilot client sees.
+ *
+ * `organization_memberships.role` is free text and the existing seeder
+ * already writes 'pm' and 'analyst' into it, so 'cio' needs no new role
+ * architecture and widens no permission.
+ */
+const DEMO_CIO = {
+  name: 'Margaret Chen',
+  email_prefix: 'demo-cio',
+  role: 'cio' as const,
 }
 
 // ============================================================================
@@ -201,13 +221,62 @@ serve(async (req: Request) => {
 // ============================================================================
 
 async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeof createClient>) {
-  const { organization_id, portfolio_id } = body as { organization_id?: string; portfolio_id?: string }
+  const { organization_id, portfolio_id, include_research } = body as {
+    organization_id?: string
+    portfolio_id?: string
+    include_research?: boolean
+  }
 
   if (!organization_id || !portfolio_id) {
     return new Response(JSON.stringify({ error: 'organization_id and portfolio_id required' }), {
       status: 400,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })
+  }
+
+  // ── Demo-organization gate, BEFORE anything is created ──────────────
+  // Only reached when the caller asks for research content. Without the
+  // flag the request behaves exactly as it did before this change, which
+  // is what keeps real pilot onboarding working.
+  //
+  // This runs before the first createUser so that a request naming the
+  // wrong organization has zero side effects, the same ordering rule the
+  // platform-admin gate above follows.
+  const wantsResearch = include_research === true
+  if (wantsResearch) {
+    const gate = authorizeDemoResearchSeeding(organization_id)
+    if (!gate.ok) {
+      return new Response(JSON.stringify({ error: gate.reason }), {
+        status: gate.status,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    // Second signal, not the authorization. The id already authorized the
+    // request; this catches an allowlist entry that has drifted off the
+    // organization it was added for, for instance after a rename or a
+    // mistyped id that happens to exist.
+    const { data: org } = await admin
+      .from('organizations')
+      .select('name')
+      .eq('id', organization_id)
+      .maybeSingle()
+
+    if (!org) {
+      return new Response(JSON.stringify({ error: 'organization_not_found' }), {
+        status: 404,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+    if (org.name !== DEMO_ORGANIZATION_NAME) {
+      return new Response(JSON.stringify({
+        error: 'allowlisted_organization_name_mismatch',
+        detail: `Allowlisted id resolves to "${org.name}", expected "${DEMO_ORGANIZATION_NAME}". Refusing to seed.`,
+      }), {
+        status: 409,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
   }
 
   // Check if demo users already exist for this org
@@ -275,10 +344,34 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
   if (analystUser.error) throw new Error(`Failed to create Analyst user: ${analystUser.error.message}`)
   const analystId = analystUser.data.user.id
 
+  // The leadership seat exists only for the allowlisted demo org.
+  let cioId: string | null = null
+  if (wantsResearch) {
+    const cioUser = await admin.auth.admin.createUser({
+      email: `${DEMO_CIO.email_prefix}-${orgShort}@demo.tesseract.app`,
+      email_confirm: true,
+      user_metadata: {
+        full_name: DEMO_CIO.name,
+        is_demo_user: true,
+        demo_org_id: organization_id,
+      },
+      app_metadata: {
+        is_demo_user: true,
+        demo_org_id: organization_id,
+        demo_role: 'cio',
+      },
+    })
+    if (cioUser.error) throw new Error(`Failed to create CIO user: ${cioUser.error.message}`)
+    cioId = cioUser.data.user.id
+  }
+
   // ── 2. Set current_organization_id on users table ─────────────
 
   await admin.from('users').update({ current_organization_id: organization_id }).eq('id', pmId)
   await admin.from('users').update({ current_organization_id: organization_id }).eq('id', analystId)
+  if (cioId) {
+    await admin.from('users').update({ current_organization_id: organization_id }).eq('id', cioId)
+  }
 
   // ── 3. Add to organization_memberships ────────────────────────
 
@@ -297,6 +390,13 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
       status: 'active',
       is_org_admin: false,
     },
+    ...(cioId ? [{
+      organization_id,
+      user_id: cioId,
+      role: 'cio',
+      status: 'active',
+      is_org_admin: false,
+    }] : []),
   ])
 
   // ── 4. Add to portfolio_team ──────────────────────────────────
@@ -304,6 +404,7 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
   await admin.from('portfolio_team').insert([
     { portfolio_id, user_id: pmId, role: 'pm' },
     { portfolio_id, user_id: analystId, role: 'analyst' },
+    ...(cioId ? [{ portfolio_id, user_id: cioId, role: 'cio' }] : []),
   ])
 
   // ── 5. Set user_capabilities ──────────────────────────────────
@@ -343,6 +444,31 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
       is_portfolio_admin: false,
       is_org_admin: false,
     },
+    /*
+      Leadership seat. Oversight, not execution: it can see and export
+      the record but cannot create, move or approve trade plans, and
+      cannot send to desk. Execution stays with the portfolio manager,
+      which is the product's existing rule rather than a demo concession.
+      No capability here is wider than one the two existing seats
+      already hold.
+    */
+    ...(cioId ? [{
+      user_id: cioId,
+      portfolio_id,
+      can_create_trade_ideas: false,
+      can_move_trade_ideas: false,
+      can_delete_trade_ideas: false,
+      can_restore_trade_ideas: false,
+      can_create_shared_views: true,
+      can_manage_portfolio_working_set: false,
+      can_create_trade_plans: false,
+      can_send_to_desk: false,
+      can_approve_trade_plans: false,
+      can_view_archived_activity: true,
+      can_export_activity: true,
+      is_portfolio_admin: false,
+      is_org_admin: false,
+    }] : []),
   ])
 
   // ── 6. Resolve asset IDs from symbols ─────────────────────────
@@ -528,6 +654,31 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
     acceptedTradeId = at.id
   }
 
+  // ── 11. Seed the research side (allowlisted demo org only) ────
+
+  let research = null
+  if (wantsResearch && cioId) {
+    /*
+      Reviews attach to the idea rows just inserted, because
+      decision_reviews carries one TYPED subject per row rather than a
+      free-text reference. Mapping asset -> idea here means the review
+      points at a real record a demo viewer can open, which is the whole
+      claim the product makes about its own record keeping.
+    */
+    const ideasByAssetId = new Map<string, string>(
+      (insertedIdeas || []).map((i: { id: string; asset_id: string }) => [i.asset_id, i.id]),
+    )
+
+    research = await seedResearch(
+      admin,
+      organization_id,
+      portfolio_id,
+      { analyst: analystId, pm: pmId, cio: cioId },
+      { analyst: DEMO_ANALYST.name, pm: DEMO_PM.name, cio: DEMO_CIO.name },
+      ideasByAssetId,
+    )
+  }
+
   // ── Done ──────────────────────────────────────────────────────
 
   return new Response(JSON.stringify({
@@ -535,12 +686,14 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
     demo_users: {
       pm: { id: pmId, name: DEMO_PM.name },
       analyst: { id: analystId, name: DEMO_ANALYST.name },
+      ...(cioId ? { cio: { id: cioId, name: DEMO_CIO.name } } : {}),
     },
     seeded: {
       trade_ideas: insertedIdeas?.length || 0,
       lab_variant: variantId ? 1 : 0,
       decision_requests: decisionRequestId ? 1 : 0,
       accepted_trades: acceptedTradeId ? 1 : 0,
+      ...(research ? { research } : {}),
     },
     processedAt: new Date().toISOString(),
   }), {
@@ -582,6 +735,20 @@ async function handleCleanup(body: Record<string, unknown>, admin: ReturnType<ty
   // accepted_trade_comments, decision_requests, accepted_trades,
   // lab_variants, simulation_trades, trade_queue_items,
   // user_capabilities, portfolio_team, organization_memberships
+
+  /*
+    Research rows first, because price_target_outcomes references
+    price_targets and decision_reviews references trade_queue_items,
+    which the block below removes.
+
+    deleteResearchRows matches on organization_id AND demo authorship,
+    both required. The organization_id here is the caller-supplied one,
+    but it has already been narrowed twice: demoUsers were selected by
+    app_metadata.demo_org_id === organization_id, so if no demo user
+    carries that stamp this function returned 0 above and never reaches
+    this line. A non-demo organization therefore has no reachable rows.
+  */
+  await deleteResearchRows(admin, organization_id, demoUserIds)
 
   await admin.from('accepted_trade_comments').delete().in('created_by', demoUserIds)
   await admin.from('decision_requests').delete().in('requested_by', demoUserIds)
