@@ -258,7 +258,18 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
     steps:
+      # fetch-depth: 0 because `sec:posture` compares each Edge Function's last
+      # SOURCE COMMIT with its deployed build's timestamp, to find a committed
+      # security fix production is not running. The default shallow clone holds
+      # exactly one commit, so `git log -1 -- <path>` returns the checkout
+      # commit's date for EVERY path and every function looks like it changed
+      # today. Measured on the first run: ten A4 findings, all dated today,
+      # where a full local clone reported three. The guard also detects the
+      # shallow case itself and reports UNVERIFIED rather than trusting this
+      # line, because this line is configuration someone can change back.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22

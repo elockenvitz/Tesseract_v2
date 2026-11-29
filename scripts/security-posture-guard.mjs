@@ -97,7 +97,19 @@ const isReviewed = (e) => e?.status === 'reviewed'
  * @param {number} input.nowMs
  */
 export function evaluatePosture(input) {
-  const { capture, exemptions, registry, deployAllowlist, sourceCommitMs, testEvidence, nowMs } = input
+  const {
+    capture,
+    exemptions,
+    registry,
+    deployAllowlist,
+    sourceCommitMs,
+    testEvidence,
+    nowMs,
+    // Checks whose INPUT was unusable, so they did not run. They make the
+    // result UNVERIFIED, never PASS: "nothing was found" and "nothing could
+    // look" must not print the same way.
+    unavailable = [],
+  } = input
   const findings = []
   const acknowledged = []
   const warnings = []
@@ -316,15 +328,18 @@ export function evaluatePosture(input) {
   // ── FRESHNESS ──────────────────────────────────────────────────────────
   const maxAgeDays = ex.maxCaptureAgeDays ?? 10
   const capturedAt = Date.parse(capture.captured_at ?? '')
-  let stale = null
+  const reasons = [...unavailable]
   if (!Number.isFinite(capturedAt)) {
-    stale = 'the capture carries no usable captured_at'
+    reasons.push('the capture carries no usable captured_at')
   } else {
     const ageDays = (nowMs - capturedAt) / 86_400_000
     if (ageDays > maxAgeDays) {
-      stale = `the capture is ${ageDays.toFixed(1)} days old (limit ${maxAgeDays}); re-run npm run sec:capture-posture`
+      reasons.push(
+        `the capture is ${ageDays.toFixed(1)} days old (limit ${maxAgeDays}); re-run npm run sec:capture-posture`,
+      )
     }
   }
+  const stale = reasons.length > 0 ? reasons.join('; ') : null
 
   return {
     findings,
@@ -354,6 +369,40 @@ export function sharedImportsOf(source) {
   const out = new Set()
   for (const m of source.matchAll(/from\s+['"]\.\.\/_shared\/([A-Za-z0-9._-]+)['"]/g)) out.add(m[1])
   return [...out]
+}
+
+/**
+ * Is this a shallow clone, where per-path commit dates are meaningless?
+ *
+ * `actions/checkout@v4` defaults to `fetch-depth: 1`. In that clone there is
+ * exactly ONE commit, so `git log -1 --format=%ct -- <any path>` returns the
+ * checkout commit's date for every path — today's date, for everything.
+ *
+ * MEASURED: the first CI run of this guard reported A4 against ten functions,
+ * every one of them "source 2026-11-29", where the same guard on a full local
+ * clone reported three. Seven false positives. A gate that fires on everything
+ * gets muted exactly as fast as one that fires on nothing, and the reviewer
+ * would have learned to scroll past the real 331-day finding sitting among
+ * them.
+ *
+ * So A4 is not run in a shallow clone. The workflow now passes
+ * `fetch-depth: 0`, and this check exists because that is workflow
+ * configuration someone can change back — the guard must be able to tell that
+ * its own input is unusable rather than trust a YAML line. A missing signal is
+ * reported as UNVERIFIED, never as PASS and never as a finding.
+ */
+function isShallowClone() {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--is-shallow-repository'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return out === 'true'
+  } catch {
+    // No git at all: treat provenance-by-time as unavailable rather than clean.
+    return true
+  }
 }
 
 function lastCommitMs(paths) {
@@ -395,8 +444,12 @@ function main() {
   // Last commit touching each function's own source OR a _shared module it
   // imports. A change in verified-user.ts is a change to every gate built on
   // it, so it counts as an undeployed change for its importers.
+  //
+  // Left EMPTY in a shallow clone, which disables A4 rather than letting it
+  // report today's date for every path. See isShallowClone().
+  const shallow = isShallowClone()
   const sourceCommitMs = {}
-  if (existsSync(FUNCTIONS_DIR)) {
+  if (!shallow && existsSync(FUNCTIONS_DIR)) {
     for (const d of readdirSync(FUNCTIONS_DIR, { withFileTypes: true })) {
       if (!d.isDirectory() || d.name === '_shared') continue
       const idx = join(FUNCTIONS_DIR, d.name, 'index.ts')
@@ -431,6 +484,12 @@ function main() {
     sourceCommitMs,
     testEvidence,
     nowMs: Date.now(),
+    unavailable: shallow
+      ? [
+          'check A4 (undeployed security fixes) did not run: this is a SHALLOW git clone, ' +
+            'where every path reports the checkout commit\'s date. Use fetch-depth: 0',
+        ]
+      : [],
   })
 
   console.error(`security-posture-guard: capture ${capture.captured_at} (project ${capture.project_ref})`)
@@ -463,8 +522,15 @@ function main() {
     `functions ${result.counts.nonReviewedFns}/${exemptions.$ratchet?.maxNonReviewedAnonCallableFunctions}`,
   )
 
+  // Printed before the verdict either way: a check that could not run is
+  // information the reader needs whether or not something else failed.
+  if (result.stale) {
+    console.error(`  UNVERIFIED  ${result.stale}`)
+  }
+
   if (result.findings.length > 0) {
     console.error(`\nsecurity-posture-guard FAILED — ${result.findings.length} finding(s).`)
+    if (result.stale) console.error('Note: a check could not run, so the finding list may be incomplete.')
     process.exit(1)
   }
   if (result.stale) {

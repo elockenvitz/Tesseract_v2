@@ -358,6 +358,51 @@ describe('the ratchets', () => {
   })
 })
 
+/**
+ * A4 compares a source commit date with a deploy date, so it is only as good
+ * as the git history it can see. The first CI run of this guard reported ten
+ * A4 findings, every one of them dated that day, because actions/checkout
+ * defaults to a ONE-COMMIT clone and `git log -1 -- <path>` then returns the
+ * checkout commit for every path. A gate that fires on everything is muted as
+ * fast as one that fires on nothing.
+ */
+describe('a check whose input is unusable reports UNVERIFIED, not PASS', () => {
+  it('says so, and does not pass, when a check could not run', () => {
+    const input = clean()
+    input.unavailable = ['check A4 did not run: shallow clone']
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    expect(r.stale).toMatch(/check A4 did not run: shallow clone/)
+  })
+
+  it('reports BOTH an unavailable check and a real finding, so neither hides the other', () => {
+    const input = clean()
+    input.unavailable = ['check A4 did not run: shallow clone']
+    input.capture.edgeFunctions[0].verify_jwt = false
+    const r = run(input)
+    expect(text(r)).toMatch(/\[A2\] gated-fn/)
+    expect(r.stale).toMatch(/shallow clone/)
+  })
+
+  it('combines an unavailable check with a stale capture rather than dropping one', () => {
+    const input = clean()
+    input.unavailable = ['check A4 did not run: shallow clone']
+    input.capture.captured_at = new Date(NOW - 40 * DAY).toISOString()
+    const r = run(input)
+    expect(r.stale).toMatch(/shallow clone/)
+    expect(r.stale).toMatch(/40\.0 days old/)
+  })
+
+  it('with empty sourceCommitMs, A4 produces nothing — the shape a shallow clone yields', () => {
+    const input = clean()
+    input.sourceCommitMs = {}
+    // The deployed build is a year behind the (unavailable) source.
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-01-01T00:00:00Z')
+    const r = run(input)
+    expect(r.findings.filter((f) => f.includes('[A4]'))).toEqual([])
+  })
+})
+
 describe('freshness', () => {
   it('reports a stale capture, because a snapshot past its window does not speak for production', () => {
     const input = clean()
