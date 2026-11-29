@@ -8,8 +8,23 @@ name: deploy-edge-function
 #  2. Reuses the EXISTING secrets.SUPABASE_ACCESS_TOKEN; passed only as a masked job env var, never
 #     echoed, and `supabase functions deploy` does not print it (req 2, 9).
 #  3. `function` is a fixed choice allowlist (ai-chat / calendar-sync / market-events /
-#     market-news / yahoo-chart-proxy), re-checked at runtime; auto-archive and
-#     holdings-sftp-sync are deliberately absent (req 3).
+#     market-news / seed-pilot-data / yahoo-chart-proxy), re-checked at runtime; auto-archive
+#     and holdings-sftp-sync are deliberately absent (req 3).
+#
+#     seed-pilot-data was added 2026-11-28, for the commercial demo organization. It had
+#     never been on this allowlist, so the only way to ship it was `supabase functions
+#     deploy` from a laptop, which is the ungated path this workflow exists to replace.
+#
+#     It is the most privileged function on the list and belongs here for that reason. It
+#     runs under service_role, it creates Supabase Auth users, and it writes bulk content
+#     into whichever organization the caller names. Two gates stand in front of it: the
+#     platform-admin check in authorize.ts covers the whole function, and a second,
+#     narrower source-constant allowlist in demo-org.ts covers the demo research content
+#     (see supabase/functions/authz-registry.json). The second gate is a SOURCE CONSTANT
+#     precisely so that changing which organization can receive demo content requires a
+#     commit, a review and a deploy through this job, rather than an environment variable
+#     anyone with dashboard access could repoint. That design only holds if this is the
+#     deployment path, which is why laptop deployment of it had to stop.
 #
 #     ai-chat was added 2026-11-14, for the ACT AI 2.4 release. It had never been on this
 #     allowlist, which meant the only way to ship it was `supabase functions deploy` from a
@@ -54,6 +69,7 @@ on:
           - calendar-sync
           - market-events
           - market-news
+          - seed-pilot-data
           - yahoo-chart-proxy
       sha:
         description: Full 40-char commit SHA to deploy (must be merged to main)
@@ -73,7 +89,7 @@ jobs:
     environment: production
     env:
       PROD_REF: wfcebeagznzgeuyysbnt
-      ALLOWLIST: "ai-chat calendar-sync market-events market-news yahoo-chart-proxy"
+      ALLOWLIST: "ai-chat calendar-sync market-events market-news seed-pilot-data yahoo-chart-proxy"
       # Inputs consumed as env vars (never ${{ }} inside run) to prevent script injection.
       IN_FUNCTION: ${{ inputs.function }}
       IN_SHA: ${{ inputs.sha }}

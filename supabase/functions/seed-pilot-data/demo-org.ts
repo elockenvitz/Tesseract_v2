@@ -1,0 +1,94 @@
+/**
+ * Which organization may receive the commercial demo research content.
+ *
+ * ── Why this is a separate gate from authorizeSeedRequest ─────────────
+ *
+ * seed-pilot-data is called by ClientOnboardingWizard for REAL pilot
+ * clients. Restricting the whole function to an allowlist would break
+ * pilot onboarding for every genuine customer, so the allowlist here
+ * gates only the research-seeding extension: coverage, notes, price
+ * targets, outcomes, reviews and workflows.
+ *
+ * Existing pilot behavior is reached by exactly the same request shape as
+ * before and is not affected by anything in this module.
+ *
+ * ── Why a source constant rather than an environment variable ─────────
+ *
+ * The brief asks for an explicit, immutable allowlist, and an env var is
+ * not immutable: anyone with dashboard access can repoint it, and the
+ * change leaves no reviewable trace. A constant in version control means
+ * retargeting the bulk content at a different tenant requires a commit, a
+ * review and a deploy.
+ *
+ * The consequence is a deliberate two-phase provisioning: create the
+ * organization, put its id here, deploy, then seed. The empty-by-default
+ * state is the safe state, because an unconfigured allowlist seeds
+ * nothing rather than seeding anything.
+ *
+ * ── Why the display name is not used ──────────────────────────────────
+ *
+ * `organizations.name` is mutable and not unique. Two organizations can
+ * be called "Tesseract Demo", and one can be renamed to match. The id is
+ * the only stable identity. The name below is a comment for humans, and
+ * the seeder additionally CONFIRMS the name matches as a second signal,
+ * but the id is what authorizes.
+ */
+
+/**
+ * Organization ids permitted to receive demo research content.
+ *
+ * EMPTY UNTIL THE DEMO ORGANIZATION IS PROVISIONED. Leave it empty until
+ * `bootstrap_organization` has actually run and returned an id, then add
+ * that id with the organization's name in the comment.
+ *
+ * Never add a customer organization to this list. The content is openly
+ * synthetic and marked hypothetical; seeding it into a real tenant would
+ * put invented research alongside that firm's own work.
+ */
+export const DEMO_ORGANIZATION_IDS: readonly string[] = [
+  // 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx', // Tesseract Demo
+]
+
+/** Human-readable name expected on an allowlisted org, checked as a second signal. */
+export const DEMO_ORGANIZATION_NAME = 'Tesseract Demo'
+
+export type DemoGateFailure =
+  | 'research_seeding_not_configured'
+  | 'organization_not_demo'
+
+export type DemoGateResult =
+  | { ok: true }
+  | { ok: false; status: 403 | 503; reason: DemoGateFailure }
+
+/**
+ * May this organization receive demo research content?
+ *
+ * Pure, so it is exercised directly from vitest rather than inferred from
+ * the handler's behavior. Fails closed in both directions: an
+ * unconfigured allowlist permits nothing, and a configured allowlist
+ * permits only exact id matches.
+ *
+ * Case-sensitivity: ids are compared after lowercasing, because Postgres
+ * renders uuids lowercase but a hand-copied id may not be, and a
+ * near-miss should not silently seed nothing while reporting success.
+ */
+export function authorizeDemoResearchSeeding(
+  organizationId: string,
+  allowlist: readonly string[] = DEMO_ORGANIZATION_IDS,
+): DemoGateResult {
+  if (allowlist.length === 0) {
+    // 503 rather than 403: the request may be legitimate, but the server
+    // is not configured to honour it yet. A 403 would read as "you are
+    // not allowed", which sends the operator looking in the wrong place.
+    return { ok: false, status: 503, reason: 'research_seeding_not_configured' }
+  }
+
+  const target = organizationId.toLowerCase()
+  const permitted = allowlist.some(id => id.toLowerCase() === target)
+
+  if (!permitted) {
+    return { ok: false, status: 403, reason: 'organization_not_demo' }
+  }
+
+  return { ok: true }
+}
