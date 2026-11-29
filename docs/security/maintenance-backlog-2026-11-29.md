@@ -3,7 +3,7 @@
 Everything here is **tracked, not fixed.** It was separated out of the
 2026-11-29 remediation on purpose: that change closed an unauthenticated open
 fetch proxy and put the `organization_members_v` posture under version control,
-and bundling fifteen unrelated items into it would have made the whole thing
+and bundling sixteen unrelated items into it would have made the whole thing
 unreviewable.
 
 **None of these is a commercial-readiness blocker.** Two become blockers the
@@ -236,7 +236,34 @@ shared project control). Confirm nothing machine-local or credential-bearing
 follows it in: `.mcp.json` is gitignored and must stay that way, and the
 pre-push hook's `guard:mcp-readonly` is what enforces the read-only posture.
 
-### 15. Unknown `decision_reviews` subject types
+### 15. The deploy workflow resolves its toolchain as `latest`, unauthenticated
+
+`.github/workflows/deploy-edge-function.yml` uses `supabase/setup-cli@v1` with
+`version: latest`. Two problems, one of which already cost a deploy.
+
+**It is a single point of failure outside our control.** On 2026-11-29 the
+first `fetch-url-metadata` deploy attempt failed at that step with
+`Failed to resolve latest Supabase CLI release: rate limit exceeded` — the
+action queries the GitHub releases API unauthenticated and the quota was
+exhausted. The deploy step was skipped, so nothing shipped and production was
+untouched; it failed closed, which is the right direction. But it consumed a
+production environment approval, and the retry needed another one, because
+GitHub requires re-approval on a re-run of a gated job.
+
+**`latest` also means the toolchain that touches production can change without
+a review.** Every other input to that workflow is pinned: the function is
+drawn from an allowlist, the SHA must be a full 40 characters and an ancestor
+of `origin/main`, and the project ref must be typed out. The CLI that performs
+the deploy is the one unpinned input, and it is the component with the
+credential.
+
+Fix: pin an exact version (`version: 2.101.0`, the version that performed the
+v13 and v14 deploys), and pass `GITHUB_TOKEN` so the lookup is authenticated
+if `latest` is ever wanted again. Low risk and small, but it is a change to the
+gated deployment workflow, so it belongs in its own reviewable commit rather
+than bundled into a release it would have blocked.
+
+### 16. Unknown `decision_reviews` subject types
 
 Rows whose subject type is not one of the known values. A data-quality
 question in the decision ontology, not a security one; listed because it
