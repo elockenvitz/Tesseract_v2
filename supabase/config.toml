@@ -1,0 +1,63 @@
+# Supabase CLI project configuration.
+#
+# ── Why this file exists, and why it is this small ───────────────────────────
+#
+# Created 2026-11-29 for ONE reason: to turn `verify_jwt` back ON for
+# `fetch-url-metadata`. There is no other supported way to do it.
+#
+# `supabase functions deploy` offers only `--no-verify-jwt` (negative), and on
+# a REDEPLOY of an existing function it PRESERVES whatever the function already
+# had rather than applying a default. `fetch-url-metadata` was created in
+# January 2026 with `verify_jwt: false`, so the 2026-11-29 gated deploy shipped
+# the hardened code as v13 and left the gateway check off — measured, not
+# assumed. Per the Supabase docs, per-function `verify_jwt` is set in this file
+# and applied at deploy time, so this is the sanctioned route.
+#
+# It also makes the setting REVIEWABLE. Before this file, `verify_jwt` existed
+# only as deployment state: no file in the repository recorded it, nothing in a
+# pull request showed it, and production ran with it off for ten months while
+# docs/audit/platform-readiness-2026-08.md said it should be on. A setting that
+# lives only in the platform is a setting nobody reviews.
+#
+# Deliberately minimal. This project has no local Supabase stack (there is no
+# Docker here; the isolated validation cluster is a plain local PostgreSQL),
+# `supabase db push` is forbidden by CLAUDE.md, and migrations are applied by
+# hand with human approval. So this file configures functions and nothing else.
+# Adding `[db]`, `[auth]` or `[api]` sections here would describe a local stack
+# that does not exist and invite someone to believe it reflects production.
+#
+# A function NOT listed below keeps the platform default (verify_jwt on) and is
+# unaffected by this file.
+
+project_id = "wfcebeagznzgeuyysbnt"
+
+# ── fetch-url-metadata ───────────────────────────────────────────────────────
+#
+# verify_jwt = true, which is the platform-level check that runs BEFORE the
+# function's code. It rejects a request whose Authorization header is missing,
+# malformed, or not a valid user JWT.
+#
+# It is NOT the whole gate, and it was never meant to be read as one. The
+# function's own gate is `_shared/verified-user.ts` → authorizeVerifiedUser(),
+# which calls getUser(token) and is what establishes WHICH user is calling —
+# something the platform check does not tell the handler. Two layers:
+#
+#   verify_jwt            the platform rejects a caller with no valid user JWT
+#   authorizeVerifiedUser the handler verifies the token and derives the user
+#
+# One correction worth recording, because the opposite claim appeared in this
+# repository's own review notes until 2026-11-29: the platform check does NOT
+# accept an API key. `sb_publishable_...` and `sb_secret_...` are not JWTs, so a
+# caller sending one as `Authorization: Bearer ...` fails the check before the
+# handler runs. The old claim ("verify_jwt admits the publishable key that
+# ships in the browser bundle, so it is not a real gate") was true of the
+# LEGACY anon key, which was a JWT. It is not true of the current key format.
+# verify_jwt is therefore worth more than it was credited with, and turning it
+# on is a real narrowing rather than a formality.
+#
+# The function additionally ships DISABLED: it answers 503 unless
+# URL_METADATA_ENABLED is exactly "true", because DNS rebinding is not
+# closeable in the Deno runtime. See supabase/functions/fetch-url-metadata/
+# index.ts and supabase/functions/authz-registry.json.
+[functions.fetch-url-metadata]
+verify_jwt = true

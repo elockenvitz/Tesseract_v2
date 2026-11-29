@@ -147,7 +147,10 @@ export function evaluatePosture(input) {
           findings.push(
             `[A2] ${fn.slug} is deployed with verify_jwt=FALSE but its declared authClass is '${entry.authClass}', ` +
             `which requires a verified caller. Either the deployment is wrong or the class is. ` +
-            `(verify_jwt alone is never the gate — it admits the publishable key — but it must not be OFF for this class.)`,
+            `(verify_jwt is a PLATFORM check that runs before the handler and rejects a caller with no valid user ` +
+            `JWT; API keys are not JWTs and fail it. It is not the whole gate — the handler still has to derive ` +
+            `WHICH user is calling — but it must not be OFF for this class. A redeploy PRESERVES this flag, so ` +
+            `shipping new code does not turn it on; set it in supabase/config.toml.)`,
           )
         }
       }
