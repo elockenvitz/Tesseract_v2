@@ -180,6 +180,35 @@ as $$
 $$;
 
 -- ─────────────────────────────────────────────────────────────────────
+-- Credential liveness (service_role only)
+-- ─────────────────────────────────────────────────────────────────────
+
+create or replace function public.record_platform_ai_success()
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  -- Stamped after a platform-funded call actually succeeds, which is
+  -- the ONLY honest evidence that a working key is deployed. Without
+  -- it the Ops page could only report "a model is chosen", and an
+  -- operator would read that as "the credential works".
+  --
+  -- Rate-limited to once an hour INSIDE the statement rather than in
+  -- the caller: at one write per request this would be a hot row on
+  -- a single-row table, and every AI request in the platform would
+  -- serialise behind its lock. The predicate means the common case
+  -- matches zero rows and takes no lock at all.
+  update public.platform_ai_config
+     set credential_last_success_at = now()
+   where credential_last_success_at is null
+      or credential_last_success_at < now() - interval '1 hour';
+$$;
+
+revoke all on function public.record_platform_ai_success() from public, anon, authenticated;
+grant execute on function public.record_platform_ai_success() to service_role;
+
+-- ─────────────────────────────────────────────────────────────────────
 -- Ops writes (authenticated, platform admins only)
 -- ─────────────────────────────────────────────────────────────────────
 

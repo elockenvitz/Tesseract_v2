@@ -3,7 +3,7 @@
  */
 
 import { NavLink } from 'react-router-dom'
-import { LayoutDashboard, Building2, Database, LifeBuoy, Settings, BarChart3, Sparkles, LineChart } from 'lucide-react'
+import { LayoutDashboard, Building2, Database, LifeBuoy, Settings, BarChart3, Sparkles, LineChart, KeyRound } from 'lucide-react'
 import { clsx } from 'clsx'
 
 const NAV_ITEMS = [
@@ -12,6 +12,9 @@ const NAV_ITEMS = [
   { to: '/ops/holdings', label: 'Holdings', icon: Database },
   { to: '/ops/metrics', label: 'Metrics', icon: BarChart3 },
   { to: '/ops/ai-usage', label: 'AI Usage', icon: Sparkles },
+  // Separate from AI Usage on purpose: that page reports what was
+  // spent, this one decides who may spend.
+  { to: '/ops/ai-management', label: 'AI Management', icon: KeyRound },
   // Temporary EODHD validation surface. Remove with the route in OpsLayout.
   { to: '/ops/market-data', label: 'Market Data', icon: LineChart },
   { to: '/ops/support', label: 'Support', icon: LifeBuoy },

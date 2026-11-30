@@ -801,6 +801,21 @@ Deno.serve(async (req) => {
     );
     await settleBudget(adminClient, budgetReservation, actualCost);
 
+    // Evidence that the platform credential actually works, as
+    // opposed to being configured. Rate-limited to once an hour
+    // inside the SQL, so this is almost always a zero-row update.
+    // Not awaited and never fatal: the user already has their answer,
+    // and a failed liveness stamp is a stale timestamp on an ops
+    // page, not a failed request.
+    if (aiConfig.mode === "platform") {
+      adminClient.rpc("record_platform_ai_success").then(
+        (r: { error: { message: string } | null }) => {
+          if (r?.error) console.error("ai-chat: record_platform_ai_success:", r.error.message);
+        },
+        (e: Error) => console.error("ai-chat: record_platform_ai_success threw:", e.message),
+      );
+    }
+
     timings.total = Date.now() - t0;
     timings.output_chars = result.response.length;
     timings.tool_iterations = result.tool_calls?.length ?? 0;
