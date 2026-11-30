@@ -624,6 +624,14 @@ Deno.serve(async (req) => {
             }
           };
 
+          /*
+           * What this streamed request actually cost, for settlement
+           * in the `finally` below. It stays 0 unless the provider
+           * call completes, so a stream that errors or is abandoned
+           * settles at zero and returns its whole reservation.
+           */
+          let streamActualCost = 0;
+
           send("meta", {
             model: effectiveModel,
             verbosity,
@@ -667,11 +675,17 @@ Deno.serve(async (req) => {
             }
 
             const primaryTag = tags[0] || null;
-            logUsage(
+            streamActualCost = computeCost(
+              aiConfig.provider as AIProvider, effectiveModel, result.tokens,
+            );
+            // Awaited, like the JSON path. Fire-and-forget here meant a
+            // request whose usage row failed to write was never counted
+            // against any limit.
+            await logUsage(
               supabase, user.id, attribution, { ...aiConfig, model: effectiveModel },
               primaryTag ? { type: primaryTag.type, id: primaryTag.id } : null,
               purpose, startTime, result.tokens,
-            ).catch(console.error);
+            );
 
             timings.total = Date.now() - t0;
             timings.output_chars = result.response.length;
@@ -706,6 +720,32 @@ Deno.serve(async (req) => {
             // already arrived and derives no actions from it.
             send("error", { message: errMsg || "The AI request failed.", recoverable: false });
           } finally {
+            /*
+             * Settlement for the STREAMING path.
+             *
+             * This branch returns its Response at the end of the
+             * `wantsStream` block, so it never reaches the settle call
+             * on the JSON path. Without this, every streamed request
+             * reserved budget and released none: an organization's
+             * allowance would drain at the worst-case ESTIMATE no
+             * matter what the requests actually cost, and ACT AI
+             * streams by default in the places people use it most.
+             *
+             * `finally` rather than the success path, because it is
+             * the only exit all three cases share: a completed
+             * stream, a provider error, and a reader that went away
+             * mid-stream. An abandoned stream settles at 0 and gives
+             * the whole reservation back.
+             */
+            await settleBudget(adminClient, budgetReservation, streamActualCost);
+            if (aiConfig.mode === "platform" && streamActualCost > 0) {
+              adminClient.rpc("record_platform_ai_success").then(
+                (r: { error: { message: string } | null }) => {
+                  if (r?.error) console.error("ai-chat: record_platform_ai_success:", r.error.message);
+                },
+                (e: Error) => console.error("ai-chat: record_platform_ai_success threw:", e.message),
+              );
+            }
             try { controller.close(); } catch { /* already closed */ }
           }
         },

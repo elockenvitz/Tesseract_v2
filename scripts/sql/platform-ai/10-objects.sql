@@ -93,13 +93,22 @@ create table if not exists public.audit_events (
   actor_role text,
   actor_email text,
   actor_name text,
-  entity_type text,
-  entity_id uuid,
+  -- NOT NULL, and the two CHECKs below, are transcribed from the LIVE
+  -- catalog (2026-11-30), not from a migration file. They were missing
+  -- from this harness, and their absence let three RPC audit INSERTs
+  -- pass here that would every one of them have RAISED in production
+  -- -- taking the enclosing transaction with them, so no organization
+  -- could ever have been activated. The note at the top of this file
+  -- anticipated the shape of this bug and still did not catch it,
+  -- because it assumed a constraint would be ADDED later rather than
+  -- already being there and simply not copied.
+  entity_type text not null,
+  entity_id uuid not null,
   entity_display_name text,
   parent_entity_type text,
   parent_entity_id uuid,
-  action_type text,
-  action_category text,
+  action_type text not null,
+  action_category text not null,
   from_state jsonb,
   to_state jsonb,
   changed_fields text[],
@@ -108,10 +117,29 @@ create table if not exists public.audit_events (
   asset_symbol text,
   org_id uuid,
   team_id uuid,
-  checksum text,
+  checksum text not null,
   portfolio_id uuid,
-  asset_id uuid
+  asset_id uuid,
+  constraint valid_action_category check (action_category = any (array[
+    'lifecycle', 'state_change', 'field_edit', 'relationship',
+    'access', 'system', 'content_change', 'research_layout'
+  ])),
+  -- The PRE-migration list, exactly as production has it. The
+  -- migration under test is what extends it, so a suite run against
+  -- an un-migrated database must reject the new entity types.
+  constraint valid_entity_type check (entity_type = any (array[
+    'trade_idea', 'pair_trade', 'order', 'execution', 'asset', 'coverage',
+    'portfolio', 'simulation', 'user', 'team', 'comment', 'attachment',
+    'audit_explorer', 'lab_variant', 'trade_lab_view', 'layout_template',
+    'organization', 'morph_session', 'process_run', 'process_requirement'
+  ]))
 );
+
+-- `digest` is in the `extensions` schema in production, not `public`.
+-- The RPCs schema-qualify it for that reason; if this harness put it
+-- in public, the qualified call would fail here and pass there.
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
 
 -- ─── platform_ai_config (pre-migration shape) ────────────────────────
 --

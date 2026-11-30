@@ -236,4 +236,36 @@ grant select on public.organization_ai_budget_counters to authenticated;
 grant select on public.organization_ai_entitlements    to service_role;
 grant select on public.organization_ai_budget_counters to service_role;
 
+-- ───────────────────────────────────────────────────────────────────
+-- audit_events accepts the two new entity types
+-- ───────────────────────────────────────────────────────────────────
+--
+-- `audit_events.entity_type` carries a CHECK constraint enumerating
+-- every entity the audit log knows about. The Ops RPCs below write
+-- entitlement and platform-config changes there, and without this the
+-- INSERT fails the constraint -- which would mean an administrator
+-- could never activate an organization at all.
+--
+-- This is the exact class of defect an isolated harness hides: the
+-- harness transcribes a SUBSET of production, and a constraint it
+-- omits is a constraint the test cannot fail on. Verified against the
+-- live catalog on 2026-11-30: the two CHECKs and the NOT NULL on
+-- `checksum` are all present in production and all absent from the
+-- harness.
+--
+-- Additive only: every value previously accepted is still accepted,
+-- so no existing writer changes behaviour. The table holds ~3.2k rows,
+-- so re-validation is immediate.
+alter table public.audit_events drop constraint if exists valid_entity_type;
+alter table public.audit_events add constraint valid_entity_type check (
+  entity_type = any (array[
+    'trade_idea', 'pair_trade', 'order', 'execution', 'asset', 'coverage',
+    'portfolio', 'simulation', 'user', 'team', 'comment', 'attachment',
+    'audit_explorer', 'lab_variant', 'trade_lab_view', 'layout_template',
+    'organization', 'morph_session', 'process_run', 'process_requirement',
+    -- added by this migration
+    'platform_ai_config', 'organization_ai_entitlement'
+  ])
+);
+
 commit;

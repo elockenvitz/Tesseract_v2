@@ -109,18 +109,69 @@ export function resolvePlatformAccess(args: {
  * never "nothing permitted". The opposite reading would turn a null
  * column into a total outage.
  */
+/**
+ * Models that are gone from the provider. A request naming one of
+ * these does not degrade, it 404s, so an organization switched on
+ * against one fails on its very first message and it looks like a
+ * broken product rather than a stale setting.
+ *
+ * This list exists because the live `platform_ai_config` row held
+ * `claude-3-5-sonnet-20241022` on 2026-11-30, verified read-only. The
+ * migration corrects that row, but a one-time UPDATE is a data fix,
+ * not a guarantee: it only fires on that exact string, it cannot help
+ * if the value is changed again, and it does not constrain the window
+ * between the function deploying and the migration being applied.
+ */
+const RETIRED_MODELS = new Set([
+  'claude-3-5-sonnet-20241022',
+  'claude-3-5-sonnet-20240620',
+  'claude-3-opus-20240229',
+  'claude-3-sonnet-20240229',
+  'claude-3-haiku-20240307',
+])
+
+/**
+ * The model used when the configured default is itself unusable.
+ * Current, mid-priced, and present in the function's pricing table,
+ * so a fallback cannot silently produce a mis-estimated reservation.
+ */
+const SAFE_PLATFORM_MODEL = 'claude-sonnet-5-5'
+
 export function choosePlatformModel(args: {
   requestedModel?: string | null
   platformDefault: string
   entitlementAllowlist?: string[] | null
   platformAllowlist?: string[] | null
 }): string {
-  const { requestedModel, platformDefault, entitlementAllowlist, platformAllowlist } = args
+  const { requestedModel, entitlementAllowlist, platformAllowlist } = args
   const allowed = (entitlementAllowlist && entitlementAllowlist.length > 0)
     ? entitlementAllowlist
     : (platformAllowlist && platformAllowlist.length > 0 ? platformAllowlist : null)
 
+  /*
+   * The configured default is DATA, and data can be wrong. Earlier
+   * this function returned it unchecked on both of its fallback
+   * paths, so a bad value in one column meant every platform-funded
+   * request in the system failed -- including requests from users who
+   * had expressed no preference at all and so never went near the
+   * allowlist branch below.
+   *
+   * Validate it the same way a user's request is validated, and fall
+   * back to a known-good model when it does not hold up. An allowlist
+   * that is absent cannot judge membership, so the explicit retired
+   * list is what catches a bad default in that case; after the
+   * migration `platform_model_allowlist` is NOT NULL, so the
+   * membership test is the one that normally applies.
+   */
+  const configuredDefault = args.platformDefault
+  const defaultIsUsable =
+    Boolean(configuredDefault)
+    && !RETIRED_MODELS.has(configuredDefault)
+    && (!allowed || allowed.includes(configuredDefault))
+  const platformDefault = defaultIsUsable ? configuredDefault : SAFE_PLATFORM_MODEL
+
   if (!requestedModel) return platformDefault
+  if (RETIRED_MODELS.has(requestedModel)) return platformDefault
   if (!allowed) return requestedModel
   if (allowed.includes(requestedModel)) return requestedModel
   return platformDefault

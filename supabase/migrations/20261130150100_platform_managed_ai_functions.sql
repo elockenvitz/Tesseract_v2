@@ -279,16 +279,40 @@ begin
   -- Reuse the existing audit table rather than inventing a second
   -- one. Every administrative change to who may spend platform money
   -- lands here with the actor, the org and both states.
+  /*
+   * `action_category` is CHECK-constrained to a fixed vocabulary that
+   * does NOT include 'admin', and `checksum` is NOT NULL with no
+   * default. Both were verified against the live catalog on
+   * 2026-11-30. Getting either wrong does not degrade the audit trail
+   * -- it raises, and because this INSERT is in the same transaction
+   * as the entitlement write, the activation itself fails. An
+   * administrator could not switch any organization on.
+   *
+   * The checksum mirrors `record_process_event`, the canonical writer:
+   * a sha256 over the identifying fields, so a row cannot be edited
+   * afterwards without detection. `digest` lives in the `extensions`
+   * schema and this function pins search_path to public, so it must be
+   * schema-qualified or it resolves to nothing.
+   */
   insert into public.audit_events (
     actor_id, actor_type, entity_type, entity_id, entity_display_name,
-    action_type, action_category, from_state, to_state, org_id, metadata
+    action_type, action_category, from_state, to_state, org_id, metadata,
+    checksum
   ) values (
     v_actor, 'user', 'organization_ai_entitlement', p_org_id,
     (select name from public.organizations where id = p_org_id),
     case when coalesce(p_enabled, false) then 'platform_ai.activated'
          else 'platform_ai.deactivated' end,
-    'admin', v_before, to_jsonb(v_row), p_org_id,
-    jsonb_build_object('source', 'ops_portal')
+    'state_change', v_before, to_jsonb(v_row), p_org_id,
+    jsonb_build_object('source', 'ops_portal'),
+    encode(extensions.digest(convert_to(jsonb_build_object(
+      'occurred_at', now(), 'actor_id', v_actor, 'actor_type', 'user',
+      'entity_type', 'organization_ai_entitlement', 'entity_id', p_org_id,
+      'action_type', case when coalesce(p_enabled, false)
+                          then 'platform_ai.activated'
+                          else 'platform_ai.deactivated' end,
+      'from_state', v_before, 'to_state', to_jsonb(v_row), 'org_id', p_org_id
+    )::text, 'UTF8'), 'sha256'), 'hex')
   );
 
   return v_row;
@@ -340,12 +364,26 @@ begin
 
   insert into public.audit_events (
     actor_id, actor_type, entity_type, entity_id,
-    action_type, action_category, from_state, to_state, metadata
+    action_type, action_category, from_state, to_state, metadata,
+    checksum
   ) values (
     v_actor, 'user', 'platform_ai_config', v_row.id,
-    'platform_ai.config_changed', 'admin', v_before, to_jsonb(v_row),
-    jsonb_build_object('source', 'ops_portal')
+    'platform_ai.config_changed', 'state_change', v_before, to_jsonb(v_row),
+    jsonb_build_object('source', 'ops_portal'),
+    encode(extensions.digest(convert_to(jsonb_build_object(
+      'occurred_at', now(), 'actor_id', v_actor, 'actor_type', 'user',
+      'entity_type', 'platform_ai_config', 'entity_id', v_row.id,
+      'action_type', 'platform_ai.config_changed',
+      'from_state', v_before, 'to_state', to_jsonb(v_row), 'org_id', null
+    )::text, 'UTF8'), 'sha256'), 'hex')
   );
+  /*
+   * org_id is deliberately left NULL: this is a PLATFORM-level change
+   * belonging to no organization. The SELECT policy is
+   * `org_id = current_org_id() OR is_platform_admin()`, so a
+   * null-org row is still readable -- by platform admins only, which
+   * is exactly the right audience for it.
+   */
 
   return v_row;
 end;
@@ -377,11 +415,17 @@ begin
 
   insert into public.audit_events (
     actor_id, actor_type, entity_type, entity_id,
-    action_type, action_category, metadata
+    action_type, action_category, metadata, checksum
   ) values (
     v_actor, 'user', 'platform_ai_config', v_row.id,
-    'platform_ai.credential_rotated', 'admin',
-    jsonb_build_object('source', 'ops_portal')
+    'platform_ai.credential_rotated', 'system',
+    jsonb_build_object('source', 'ops_portal'),
+    encode(extensions.digest(convert_to(jsonb_build_object(
+      'occurred_at', now(), 'actor_id', v_actor, 'actor_type', 'user',
+      'entity_type', 'platform_ai_config', 'entity_id', v_row.id,
+      'action_type', 'platform_ai.credential_rotated',
+      'from_state', null, 'to_state', null, 'org_id', null
+    )::text, 'UTF8'), 'sha256'), 'hex')
   );
 
   return v_row;

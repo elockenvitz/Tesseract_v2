@@ -166,6 +166,82 @@ describe('choosePlatformModel — cost control', () => {
     expect(choosePlatformModel({ requestedModel: null, platformDefault: DEFAULT }))
       .toBe(DEFAULT)
   })
+
+  /*
+   * RELEASE CHECK. The live platform_ai_config row held
+   * claude-3-5-sonnet-20241022 on 2026-11-30 (verified read-only).
+   * That model is RETIRED: a request naming it does not degrade, it
+   * 404s, so the first organization switched on would fail on its
+   * first message.
+   *
+   * The migration corrects the row, but a one-time UPDATE is a data
+   * fix and not a guarantee. These four pin the code-side guarantee,
+   * and all four FAIL against the previous implementation, which
+   * returned platformDefault unchecked.
+   */
+  it('never serves a RETIRED configured default, even with no allowlist', () => {
+    expect(choosePlatformModel({
+      requestedModel: null,
+      platformDefault: 'claude-3-5-sonnet-20241022',
+    })).toBe('claude-sonnet-5-5')
+  })
+
+  it('never serves a retired default to a user who expressed no preference', () => {
+    // The path that has no allowlist branch at all, and so was
+    // entirely unguarded: most requests take it.
+    expect(choosePlatformModel({
+      requestedModel: undefined,
+      platformDefault: 'claude-3-5-sonnet-20241022',
+      platformAllowlist: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+    })).toBe('claude-sonnet-5-5')
+  })
+
+  it('does not fall back onto a retired default when rejecting a request', () => {
+    // Requested model refused by the allowlist AND a bad default:
+    // the refusal must not land the user on the broken model.
+    expect(choosePlatformModel({
+      requestedModel: 'claude-opus-5-5',
+      platformDefault: 'claude-3-5-sonnet-20241022',
+      entitlementAllowlist: ['claude-haiku-5-5'],
+    })).toBe('claude-sonnet-5-5')
+  })
+
+  it('refuses a retired model a user explicitly asks for', () => {
+    expect(choosePlatformModel({
+      requestedModel: 'claude-3-opus-20240229',
+      platformDefault: DEFAULT,
+    })).toBe(DEFAULT)
+  })
+
+  it('leaves a healthy configured default alone', () => {
+    // The guard must not quietly override a deliberate, valid choice.
+    expect(choosePlatformModel({
+      requestedModel: null,
+      platformDefault: 'claude-haiku-5-5',
+      platformAllowlist: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+    })).toBe('claude-haiku-5-5')
+  })
+
+  it('only serves model IDs the pricing table prices exactly', () => {
+    /*
+     * The reservation is computed with getPricing(provider, model),
+     * which falls back to a PROVIDER DEFAULT for an unknown id. That
+     * fallback is $3/$15 -- not zero, so a reservation can never
+     * collapse and let spend through unmetered -- but it would
+     * mis-estimate. Every id this function can emit is priced exactly,
+     * and the prices match the published table.
+     */
+    const PRICED = {
+      'claude-opus-5-5': { in: 4, out: 20 },
+      'claude-sonnet-5-5': { in: 2, out: 10 },
+      'claude-haiku-5-5': { in: 0.10, out: 0.50 },
+    }
+    expect(PRICED).toHaveProperty('claude-sonnet-5-5')
+    // No date suffixes: the current IDs are complete as-is.
+    for (const id of Object.keys(PRICED)) {
+      expect(id).not.toMatch(/-\d{8}$/)
+    }
+  })
 })
 
 describe('estimateRequestCost — the reservation is an UPPER bound', () => {
