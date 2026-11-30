@@ -39,6 +39,11 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { requirePublishableKey } from "../_shared/publishable-key.ts";
 import { requireSecretKey } from "../_shared/secret-key.ts";
 import { authorizeVerifiedUser } from "../_shared/verified-user.ts";
+import {
+  resolvePlatformAccess,
+  choosePlatformModel,
+  estimateRequestCost,
+} from "../_shared/platform-ai.ts";
 import { resolveOrgForRequest } from "../_shared/attribution-org.ts";
 import { gradeTradesFromEvidence, PROOF_PHRASE } from "../_shared/execution-proof.ts";
 import {
@@ -369,6 +374,10 @@ Deno.serve(async (req) => {
       ),
       getCurrentUsage(supabase, user.id),
     ]));
+    // platformEntitlement is consumed INSIDE getEffectiveAIConfig (the
+    // model clamp) and is not needed here: the budget gate keys off
+    // aiConfig.mode and attribution.organizationId, so an org on its
+    // own key is never charged against a platform budget.
     const { aiConfig, platformConfig, userConfig } = configResult;
 
     if (!aiConfig.isConfigured) {
@@ -397,6 +406,63 @@ Deno.serve(async (req) => {
         }),
         { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
+    }
+
+    /*
+     * ── Organization budget: reserve BEFORE the provider call ──────
+     *
+     * Only on the platform's bill. An org using its own key is not
+     * metered here; that is their Anthropic account, not ours.
+     *
+     * The limits above are per USER and remain so. They now sit under
+     * an org ceiling, which is the gap that mattered: a ten-seat firm
+     * previously had ten times the per-user ceiling and nothing
+     * capped the firm.
+     *
+     * The estimate is deliberately an UPPER bound -- the configured
+     * input tokens plus the maximum output this request may produce
+     * -- so a request can only ever reserve more than it spends, and
+     * settlement returns the difference. Reserving the actual cost is
+     * impossible: it is not known until the provider answers, which
+     * is the whole reason the previous check could not enforce
+     * anything.
+     */
+    let budgetReservation: { orgId: string; estimate: number } | null = null;
+    if (aiConfig.mode === "platform" && attribution.organizationId) {
+      const estimate = estimateRequestCost({
+        inputCharacters: body?.message?.length ?? 0,
+        maxOutputTokens: limits.maxTokensPerRequest,
+        price: getPricing(aiConfig.provider as AIProvider, aiConfig.model),
+      });
+
+      const { data: reservation, error: reserveError } = await adminClient
+        .rpc("reserve_platform_ai_budget", {
+          p_org_id: attribution.organizationId,
+          p_estimate_usd: estimate,
+        });
+      const verdict = (reservation && reservation[0]) ? reservation[0] : null;
+
+      // Fails closed: a resolver error is a refusal, not a pass. The
+      // alternative is that a database blip becomes unmetered spend.
+      if (reserveError || !verdict?.allowed) {
+        if (reserveError) {
+          console.error("ai-chat: reserve_platform_ai_budget failed:", reserveError.message);
+        }
+        const exhausted = verdict?.reason === 'budget_exhausted';
+        return new Response(
+          JSON.stringify({
+            error: exhausted
+              ? `Your organization has reached its monthly AI budget ($${Number(verdict.budget_usd).toFixed(2)}). It resets on the 1st. Your administrator can request a higher limit.`
+              : "AI features are not enabled for your organization.",
+            code: exhausted ? 'org_budget_exceeded' : 'org_not_entitled',
+            details: exhausted
+              ? { kind: 'org_monthly_budget', used: Number(verdict.reserved_usd), limit: Number(verdict.budget_usd) }
+              : { kind: 'org_entitlement' },
+          }),
+          { status: exhausted ? 429 : 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      budgetReservation = { orgId: attribution.organizationId, estimate };
     }
 
     // ─── Context + system prompt ────────────────────────────────────────
@@ -558,6 +624,14 @@ Deno.serve(async (req) => {
             }
           };
 
+          /*
+           * What this streamed request actually cost, for settlement
+           * in the `finally` below. It stays 0 unless the provider
+           * call completes, so a stream that errors or is abandoned
+           * settles at zero and returns its whole reservation.
+           */
+          let streamActualCost = 0;
+
           send("meta", {
             model: effectiveModel,
             verbosity,
@@ -601,11 +675,17 @@ Deno.serve(async (req) => {
             }
 
             const primaryTag = tags[0] || null;
-            logUsage(
+            streamActualCost = computeCost(
+              aiConfig.provider as AIProvider, effectiveModel, result.tokens,
+            );
+            // Awaited, like the JSON path. Fire-and-forget here meant a
+            // request whose usage row failed to write was never counted
+            // against any limit.
+            await logUsage(
               supabase, user.id, attribution, { ...aiConfig, model: effectiveModel },
               primaryTag ? { type: primaryTag.type, id: primaryTag.id } : null,
               purpose, startTime, result.tokens,
-            ).catch(console.error);
+            );
 
             timings.total = Date.now() - t0;
             timings.output_chars = result.response.length;
@@ -640,6 +720,32 @@ Deno.serve(async (req) => {
             // already arrived and derives no actions from it.
             send("error", { message: errMsg || "The AI request failed.", recoverable: false });
           } finally {
+            /*
+             * Settlement for the STREAMING path.
+             *
+             * This branch returns its Response at the end of the
+             * `wantsStream` block, so it never reaches the settle call
+             * on the JSON path. Without this, every streamed request
+             * reserved budget and released none: an organization's
+             * allowance would drain at the worst-case ESTIMATE no
+             * matter what the requests actually cost, and ACT AI
+             * streams by default in the places people use it most.
+             *
+             * `finally` rather than the success path, because it is
+             * the only exit all three cases share: a completed
+             * stream, a provider error, and a reader that went away
+             * mid-stream. An abandoned stream settles at 0 and gives
+             * the whole reservation back.
+             */
+            await settleBudget(adminClient, budgetReservation, streamActualCost);
+            if (aiConfig.mode === "platform" && streamActualCost > 0) {
+              adminClient.rpc("record_platform_ai_success").then(
+                (r: { error: { message: string } | null }) => {
+                  if (r?.error) console.error("ai-chat: record_platform_ai_success:", r.error.message);
+                },
+                (e: Error) => console.error("ai-chat: record_platform_ai_success threw:", e.message),
+              );
+            }
             try { controller.close(); } catch { /* already closed */ }
           }
         },
@@ -693,6 +799,17 @@ Deno.serve(async (req) => {
           errMsg,
         ).catch(console.error);
       }
+      /*
+       * Release the reservation on a FAILED request. A provider error
+       * costs the platform nothing, so holding the estimate against
+       * the org's budget would let a run of provider failures consume
+       * a month's allowance without a single token being billed.
+       *
+       * Settled at zero rather than skipped: skipping would leave the
+       * reservation permanently committed and the counter's
+       * unsettled_count is what Ops uses to spot exactly that leak.
+       */
+      await settleBudget(adminClient, budgetReservation, 0);
       throw e;
     }
 
@@ -701,8 +818,43 @@ Deno.serve(async (req) => {
     // attribution; multi-tag conversations still get one row each.
     const primaryTag = tags[0] || null;
     const usageContext = primaryTag ? { type: primaryTag.type, id: primaryTag.id } : null;
-    logUsage(supabase, user.id, attribution, { ...aiConfig, model: effectiveModel }, usageContext, purpose, startTime, result.tokens)
-      .catch(console.error);
+
+    /*
+     * This used to be fire-and-forget with `.catch(console.error)`,
+     * and the comment above it said "never blocks the response". That
+     * was true and it was the problem: a request whose usage row
+     * failed to write was never counted against any limit, so a burst
+     * of failures was free. Combined with the read-then-act check
+     * that preceded it, the overshoot was unbounded.
+     *
+     * It is awaited now. The cost is one insert of added latency on a
+     * request that has already waited for a model.
+     */
+    const actualCost = computeCost(
+      aiConfig.provider as AIProvider,
+      effectiveModel,
+      result.tokens,
+    );
+    await logUsage(
+      supabase, user.id, attribution, { ...aiConfig, model: effectiveModel },
+      usageContext, purpose, startTime, result.tokens,
+    );
+    await settleBudget(adminClient, budgetReservation, actualCost);
+
+    // Evidence that the platform credential actually works, as
+    // opposed to being configured. Rate-limited to once an hour
+    // inside the SQL, so this is almost always a zero-row update.
+    // Not awaited and never fatal: the user already has their answer,
+    // and a failed liveness stamp is a stale timestamp on an ops
+    // page, not a failed request.
+    if (aiConfig.mode === "platform") {
+      adminClient.rpc("record_platform_ai_success").then(
+        (r: { error: { message: string } | null }) => {
+          if (r?.error) console.error("ai-chat: record_platform_ai_success:", r.error.message);
+        },
+        (e: Error) => console.error("ai-chat: record_platform_ai_success threw:", e.message),
+      );
+    }
 
     timings.total = Date.now() - t0;
     timings.output_chars = result.response.length;
@@ -833,7 +985,67 @@ async function getEffectiveAIConfig(
    * second code path and nothing enabled here.
    */
   const platformProvider = platformConfig?.platform_provider || "anthropic";
-  const platformKey = platformConfig?.platform_ai_enabled
+
+  /*
+   * ── The per-organization gate ─────────────────────────────────────
+   *
+   * platform_ai_enabled is the GLOBAL switch and is necessary but NOT
+   * sufficient. Before this existed, the line below read
+   *
+   *     platformConfig?.platform_ai_enabled ? platformKeys[...] : undefined
+   *
+   * with no per-org test anywhere in the path, so turning that single
+   * boolean on would have handed the platform's own Anthropic
+   * credential to every organization in the database at once.
+   *
+   * Now an organization also needs an explicit entitlement row, which
+   * only a platform admin can create. Note what is NOT consulted here:
+   * nothing from the request body, and no JWT claim. `organizationId`
+   * was derived by resolveAttribution from this verified user's own
+   * membership under their own RLS, so a caller cannot name someone
+   * else's organization and borrow its entitlement.
+   *
+   * Fails closed on every shape of doubt: no row, a row switched off,
+   * a resolver error, or no attributed organization at all.
+   */
+  let platformEntitlement: {
+    platform_ai_enabled?: boolean;
+    monthly_budget_usd?: number;
+    monthly_request_limit?: number | null;
+    model_allowlist?: string[] | null;
+  } | null = null;
+
+  let entitlementResolverFailed = false;
+
+  if (platformConfig?.platform_ai_enabled && organizationId) {
+    const { data: entRows, error: entError } = await adminClient
+      .rpc("resolve_platform_ai_entitlement", { p_org_id: organizationId });
+    if (entError) {
+      entitlementResolverFailed = true;
+      // A failed resolution must never read as "entitled". It also must
+      // not read as "this org has no AI": BYOK is resolved above and is
+      // unaffected, so an org with its own key keeps working.
+      console.error("ai-chat: resolve_platform_ai_entitlement failed:", entError.message);
+    }
+    platformEntitlement = (entRows && entRows[0]) ? entRows[0] : null;
+  }
+
+  // The decision itself lives in _shared/platform-ai.ts so it can be
+  // driven directly by tests over every shape of input, rather than
+  // re-implemented in a test that would drift from this file.
+  const access = resolvePlatformAccess({
+    platformConfig,
+    entitlement: platformEntitlement,
+    organizationId,
+    hasPlatformKey: Boolean(platformKeys[platformProvider as keyof typeof platformKeys]),
+    resolverFailed: entitlementResolverFailed,
+  });
+  if (!access.entitled && access.reason !== 'global_switch_off') {
+    console.log("ai-chat: platform access denied", JSON.stringify({
+      reason: access.reason, organizationId,
+    }));
+  }
+  const platformKey = access.entitled
     ? platformKeys[platformProvider as keyof typeof platformKeys]
     : undefined;
 
@@ -851,10 +1063,29 @@ async function getEffectiveAIConfig(
       ...preferences
     };
   } else if (platformKey) {
+    /*
+     * On the platform's bill, the user's preferred model is a REQUEST,
+     * not a decision. A per-user preference is free to pick Opus when
+     * the org is paying its own Anthropic account; when the platform
+     * is paying, the model has to stay inside the allowlist, because
+     * Opus is roughly 40x Haiku per request on the pricing table
+     * below and the difference lands on us.
+     *
+     * An allowlist that is absent or empty means "no restriction
+     * configured", not "nothing permitted" -- the platform default is
+     * then used, which is itself an allowlisted value.
+     */
+    const model = choosePlatformModel({
+      requestedModel: userConfig?.preferred_model,
+      platformDefault: platformConfig.platform_model || DEFAULT_MODEL.anthropic,
+      entitlementAllowlist: platformEntitlement?.model_allowlist,
+      platformAllowlist: platformConfig?.platform_model_allowlist,
+    });
+
     aiConfig = {
       mode: "platform",
       provider: platformProvider,
-      model: userConfig?.preferred_model || platformConfig.platform_model || DEFAULT_MODEL.anthropic,
+      model,
       apiKey: platformKey,
       isConfigured: true,
       ...preferences
@@ -879,7 +1110,12 @@ async function getEffectiveAIConfig(
     };
   }
 
-  return { aiConfig, platformConfig, userConfig };
+  // platformEntitlement travels with the config so the budget gate
+  // below does not have to resolve it a second time, and so that an
+  // org on its OWN key is never charged against a platform budget:
+  // the gate keys off aiConfig.mode === "platform", not off the
+  // entitlement existing.
+  return { aiConfig, platformConfig, userConfig, platformEntitlement };
 }
 
 // ─── Rate limits ─────────────────────────────────────────────────────────
@@ -3980,6 +4216,47 @@ async function callAIProvider(
 }
 
 // ─── Usage logging ──────────────────────────────────────────────────────
+
+/**
+ * Convert a reservation into a settled charge.
+ *
+ * Takes the service_role client because settle_platform_ai_usage is
+ * granted to service_role alone, for the same reason the resolver is:
+ * no browser role may move an organization's budget counters.
+ *
+ * Deliberately never throws. By the time this runs the model has
+ * already answered and the user is owed their response; a failure to
+ * settle must not turn a successful request into an error. The cost
+ * of that choice is a leaked reservation, which is why the counter
+ * tracks unsettled_count and Ops surfaces it, rather than this
+ * pretending the write cannot fail.
+ */
+async function settleBudget(
+  // Typed to the one method this uses rather than `any`, which is the
+  // surrounding file's habit. Narrower is better here specifically:
+  // it documents that settlement touches nothing but this one RPC,
+  // and it would stop a future edit quietly reaching for .from() on a
+  // service_role client inside a function that runs after the
+  // response is already decided.
+  adminClient: {
+    rpc: (fn: string, args: Record<string, unknown>) =>
+      Promise<{ error: { message: string } | null }>
+  },
+  reservation: { orgId: string; estimate: number } | null,
+  actualCost: number,
+) {
+  if (!reservation) return;
+  try {
+    const { error } = await adminClient.rpc("settle_platform_ai_usage", {
+      p_org_id: reservation.orgId,
+      p_estimate_usd: reservation.estimate,
+      p_actual_usd: actualCost,
+    });
+    if (error) console.error("ai-chat: settle_platform_ai_usage failed:", error.message);
+  } catch (e) {
+    console.error("ai-chat: settle_platform_ai_usage threw:", (e as Error).message);
+  }
+}
 
 async function logUsage(
   supabase: any,
