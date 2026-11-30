@@ -340,6 +340,24 @@ BEGIN
     CASE WHEN v_bool = false AND v_cnt = 2 THEN 'PASS' ELSE 'FAIL' END,
     format('deactivated=%s; BYOK columns still present: %s of 2', NOT v_bool, v_cnt));
 
+  -- ══ 19. The request ceiling is enforced INDEPENDENTLY ════════════
+  -- Its own organization, with a budget large enough that it cannot
+  -- be the thing doing the refusing. Sharing org A would have let the
+  -- budget cap mask a request ceiling that does nothing, which is the
+  -- failure mode this whole changeset is about.
+  PERFORM public.ops_set_org_ai_entitlement(v_org_b, true, 1000.00, 2, 'request-capped');
+  PERFORM public.reserve_platform_ai_budget(v_org_b, 0.01);
+  PERFORM public.reserve_platform_ai_budget(v_org_b, 0.01);
+  SELECT * INTO v_res FROM public.reserve_platform_ai_budget(v_org_b, 0.01);
+  SELECT request_count INTO v_cnt FROM public.organization_ai_budget_counters
+   WHERE organization_id = v_org_b
+     AND period_month = (date_trunc('month', (now() at time zone 'utc')))::date;
+  INSERT INTO _plat_results VALUES (19,
+    CASE WHEN v_res.allowed = false AND v_res.reason = 'request_limit_reached' AND v_cnt = 2
+         THEN 'PASS' ELSE 'FAIL' END,
+    format('3rd request on a 2-request ceiling ($1000 budget): allowed=%s reason=%s count=%s',
+           v_res.allowed, v_res.reason, v_cnt));
+
 END $$;
 
 SELECT n, result, detail FROM _plat_results ORDER BY n;

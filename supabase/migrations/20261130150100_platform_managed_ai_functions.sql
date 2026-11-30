@@ -29,10 +29,10 @@ begin;
 
 create or replace function public.resolve_platform_ai_entitlement(p_org_id uuid)
 returns table (
-  platform_ai_enabled boolean,
-  monthly_budget_usd  numeric,
-  daily_request_limit integer,
-  model_allowlist     text[]
+  platform_ai_enabled   boolean,
+  monthly_budget_usd    numeric,
+  monthly_request_limit integer,
+  model_allowlist       text[]
 )
 language sql
 security definer
@@ -44,7 +44,7 @@ as $$
   select
     e.platform_ai_enabled,
     coalesce(e.monthly_budget_usd, c.default_org_monthly_budget_usd),
-    e.daily_request_limit,
+    e.monthly_request_limit,
     coalesce(e.model_allowlist, c.platform_model_allowlist)
   from public.organization_ai_entitlements e
   cross join public.platform_ai_config c
@@ -71,11 +71,12 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_enabled boolean;
-  v_budget  numeric;
-  v_period  date := (date_trunc('month', (now() at time zone 'utc')))::date;
-  v_new     numeric;
-  v_current numeric;
+  v_enabled   boolean;
+  v_budget    numeric;
+  v_req_limit integer;
+  v_period    date := (date_trunc('month', (now() at time zone 'utc')))::date;
+  v_new       numeric;
+  v_current   numeric;
 begin
   if p_estimate_usd is null or p_estimate_usd < 0 then
     return query select false, 'invalid_estimate'::text, 0::numeric, 0::numeric;
@@ -83,8 +84,9 @@ begin
   end if;
 
   select e.platform_ai_enabled,
-         coalesce(e.monthly_budget_usd, c.default_org_monthly_budget_usd)
-    into v_enabled, v_budget
+         coalesce(e.monthly_budget_usd, c.default_org_monthly_budget_usd),
+         e.monthly_request_limit
+    into v_enabled, v_budget, v_req_limit
     from public.organization_ai_entitlements e
     cross join public.platform_ai_config c
    where e.organization_id = p_org_id;
@@ -123,14 +125,23 @@ begin
    where c.organization_id = p_org_id
      and c.period_month    = v_period
      and c.reserved_usd + p_estimate_usd <= v_budget
+     -- The request ceiling rides on the SAME statement as the money
+     -- ceiling, so it is atomic for free. A second statement would
+     -- have reintroduced exactly the read-then-act race this function
+     -- exists to remove.
+     and (v_req_limit is null or c.request_count < v_req_limit)
   returning c.reserved_usd into v_new;
 
   if v_new is null then
-    select b.reserved_usd into v_current
+    select b.reserved_usd, b.request_count into v_current, v_req_limit
       from public.organization_ai_budget_counters b
      where b.organization_id = p_org_id and b.period_month = v_period;
-    return query select false, 'budget_exhausted'::text,
-                        coalesce(v_current, 0::numeric), v_budget;
+    -- Name which ceiling was hit. "Denied" with no reason is what
+    -- makes an entitlement problem take a day to diagnose.
+    return query select false,
+      case when coalesce(v_current, 0) + p_estimate_usd > v_budget
+           then 'budget_exhausted' else 'request_limit_reached' end::text,
+      coalesce(v_current, 0::numeric), v_budget;
     return;
   end if;
 
@@ -176,7 +187,7 @@ create or replace function public.ops_set_org_ai_entitlement(
   p_org_id              uuid,
   p_enabled             boolean,
   p_monthly_budget_usd  numeric default null,
-  p_daily_request_limit integer default null,
+  p_monthly_request_limit integer default null,
   p_notes               text    default null
 )
 returns public.organization_ai_entitlements
@@ -207,11 +218,11 @@ begin
 
   insert into public.organization_ai_entitlements as t (
     organization_id, platform_ai_enabled, monthly_budget_usd,
-    daily_request_limit, notes,
+    monthly_request_limit, notes,
     activated_at, activated_by, deactivated_at, deactivated_by
   ) values (
     p_org_id, coalesce(p_enabled, false), p_monthly_budget_usd,
-    p_daily_request_limit, p_notes,
+    p_monthly_request_limit, p_notes,
     case when p_enabled then now() end,
     case when p_enabled then v_actor end,
     case when not coalesce(p_enabled, false) then now() end,
@@ -220,7 +231,7 @@ begin
   on conflict (organization_id) do update set
     platform_ai_enabled = coalesce(p_enabled, false),
     monthly_budget_usd  = p_monthly_budget_usd,
-    daily_request_limit = p_daily_request_limit,
+    monthly_request_limit = p_monthly_request_limit,
     notes               = coalesce(p_notes, t.notes),
     -- Keep the ORIGINAL activation stamp when re-saving an already
     -- active entitlement, so "active since" stays true across a budget
@@ -354,7 +365,7 @@ returns table (
   organization_name   text,
   platform_ai_enabled boolean,
   monthly_budget_usd  numeric,
-  daily_request_limit integer,
+  monthly_request_limit integer,
   activated_at        timestamptz,
   notes               text,
   reserved_usd        numeric,
@@ -381,7 +392,7 @@ begin
     o.name,
     coalesce(e.platform_ai_enabled, false),
     coalesce(e.monthly_budget_usd, c.default_org_monthly_budget_usd),
-    e.daily_request_limit,
+    e.monthly_request_limit,
     e.activated_at,
     e.notes,
     coalesce(b.reserved_usd, 0::numeric),

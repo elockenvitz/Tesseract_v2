@@ -98,8 +98,17 @@ create table if not exists public.organization_ai_entitlements (
   -- different from null.
   monthly_budget_usd numeric(10,2)
     check (monthly_budget_usd is null or monthly_budget_usd >= 0),
-  daily_request_limit integer
-    check (daily_request_limit is null or daily_request_limit >= 0),
+  -- Deliberately MONTHLY rather than daily, and deliberately not a
+  -- separate counter: it is enforced by the same atomic statement
+  -- that enforces the budget, against the request_count this table
+  -- already maintains. A daily limit would need its own counter and
+  -- its own reset, and would have been a second thing to get wrong.
+  --
+  -- The rule applied throughout: a control that is stored but not
+  -- enforced is worse than no control, because the Ops screen then
+  -- reports a limit that does not limit anything.
+  monthly_request_limit integer
+    check (monthly_request_limit is null or monthly_request_limit >= 0),
 
   -- Restricting which models an org may use is a cost control: Opus is
   -- roughly 40x Haiku per request on the function's own pricing table.
