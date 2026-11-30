@@ -190,6 +190,33 @@ if (ref === PROD_REF) {
     // run can show the member and the admin both getting 42501 while
     // service_role succeeds.
     'ai-byok-key-vault',
+    // Platform-funded AI entitlement. Here for the same reason as
+    // ai-byok-key-vault: the four resolve/reserve/settle functions have
+    // no auth.uid() check BY DESIGN, because service_role carries no
+    // user identity and the EXECUTE grant is the authorization. Static
+    // analysis cannot tell that from a hole. Only a role-context run
+    // shows a plain member AND an organization's own admin both getting
+    // 42501 from ops_set_org_ai_entitlement while service_role resolves.
+    //
+    // It was added in PR #369 and registered in NOTHING, so it ran only
+    // when someone ran it by hand. That is how a suite rots.
+    'platform-ai-entitlement',
+    // WHERE-less UPDATE regression. The Ops "Record rotation" button
+    // failed in production with "UPDATE requires a WHERE clause",
+    // because the `authenticator` role PostgREST connects as preloads
+    // the `safeupdate` library. SECURITY DEFINER does not exempt a
+    // statement-level hook: the function runs as its owner but in the
+    // CALLER's session.
+    //
+    // Note what this suite can and cannot do. `safeupdate` is not
+    // installable in the isolated harness, so it asserts the RULE the
+    // library enforces, read off pg_get_functiondef with comments
+    // stripped, plus behavioural checks that the new WHERE matches
+    // exactly one row. Measured: against the pre-fix functions its
+    // shape assertions fail and name both functions, while its
+    // BEHAVIOURAL assertions still pass -- which is the proof that no
+    // behavioural test alone could have caught this.
+    'platform-ai-safeupdate',
   ]) {
     if (run('node', ['scripts/security-suite.mjs', suite, ref], { SUPABASE_ACCESS_TOKEN: mgmtToken })) failed++
   }
