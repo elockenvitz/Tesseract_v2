@@ -464,7 +464,7 @@ export function OpsAIManagementPage() {
                         type="number" min="0" step="1" value={draftBudget}
                         onChange={(e) => setDraftBudget(e.target.value)}
                         placeholder={String(config?.default_org_monthly_budget_usd ?? 50)}
-                        className="w-32 px-2.5 py-1.5 rounded-lg border border-gray-300 text-sm bg-white text-gray-900 dark:bg-gray-900 dark:border-gray-600 dark:text-white"
+                        className="w-full sm:w-32 px-2.5 py-1.5 rounded-lg border border-gray-300 text-sm bg-white text-gray-900 dark:bg-gray-900 dark:border-gray-600 dark:text-white"
                       />
                     </div>
                     <div>
@@ -475,7 +475,7 @@ export function OpsAIManagementPage() {
                         type="number" min="0" step="1" value={draftRequests}
                         onChange={(e) => setDraftRequests(e.target.value)}
                         placeholder="unlimited"
-                        className="w-32 px-2.5 py-1.5 rounded-lg border border-gray-300 text-sm bg-white text-gray-900 dark:bg-gray-900 dark:border-gray-600 dark:text-white"
+                        className="w-full sm:w-32 px-2.5 py-1.5 rounded-lg border border-gray-300 text-sm bg-white text-gray-900 dark:bg-gray-900 dark:border-gray-600 dark:text-white"
                       />
                     </div>
                     <div className="flex-1 min-w-[12rem]">
