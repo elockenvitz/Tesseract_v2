@@ -72,7 +72,13 @@ const SUMMARIZED_THINKING = [
 /** One SSE event, shaped as the API sends it. */
 interface SseEvent {
   type: string
-  index?: number
+  /**
+   * Required, not optional. Every `content_block_*` event the API sends
+   * carries an index, and the assemblers below key their block maps on it —
+   * so typing it as optional only moved the problem into eleven
+   * `number | undefined` errors at the Map calls.
+   */
+  index: number
   content_block?: AnthropicBlock
   delta?: Record<string, unknown>
 }
@@ -88,9 +94,9 @@ function assemble(events: SseEvent[]) {
   const emitted: string[] = []
 
   for (const ev of events) {
-    if (ev.type === 'content_block_start') {
+    if (ev.type === 'content_block_start' && ev.content_block) {
       blocks.set(ev.index, { ...ev.content_block })
-      if (ev.content_block?.type === 'tool_use') partial.set(ev.index, '')
+      if (ev.content_block.type === 'tool_use') partial.set(ev.index, '')
     } else if (ev.type === 'content_block_delta') {
       const block = blocks.get(ev.index)
       if (!block) continue
@@ -360,7 +366,7 @@ describe('the gate observes its own failure mode', () => {
   function assembleWithOldHandler(events: SseEvent[]) {
     const blocks = new Map<number, AnthropicBlock>()
     for (const ev of events) {
-      if (ev.type === 'content_block_start') blocks.set(ev.index, { ...ev.content_block })
+      if (ev.type === 'content_block_start' && ev.content_block) blocks.set(ev.index, { ...ev.content_block })
       else if (ev.type === 'content_block_delta') {
         const b = blocks.get(ev.index)
         if (b) oldApplyDelta(b, ev.delta)
