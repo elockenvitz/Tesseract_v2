@@ -173,10 +173,46 @@ export interface SizingPriceInput {
   adjustment?: Adjustment
 }
 
+/**
+ * How far past the freshness policy a dated price has to be before it stops
+ * being merely "old" and becomes unfit to commit money against (C-1).
+ *
+ * ── Why a second threshold instead of tightening the first ───────────────
+ *
+ * `DAILY_CLOSE_POLICY.maxAgeMs` is 5 days, and measured against production
+ * the book's median current mark is 186 days old, with 1,098 of 1,204
+ * positions marked more than 30 days ago. Refusing everything past the
+ * policy would refuse acceptance in eleven of twelve organizations --
+ * including the only one with real trade history. The author of
+ * `accept-sizing` predicted exactly that in the comment above its
+ * `allow_stale_basis` flag, and the measurement proved the prediction.
+ *
+ * A single threshold is therefore either a warning nobody acts on or an
+ * outage. Two thresholds let the deliberate book-basis rule survive --
+ * `target = current + delta` only closes when both sides are in the same
+ * money -- while still drawing a line somewhere a price has stopped being
+ * evidence of anything.
+ *
+ * THE VALUE IS A PLACEHOLDER PENDING A DECISION. 30 days is set here because
+ * it is the point past which 91% of the book sits, which makes it the
+ * smallest threshold that is not simply "all of it". It is one constant in
+ * one place so that changing it is a one-line review.
+ */
+export const SEVERE_STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+
 export type PriceVerdictCode =
   | 'ok'
   /** Dated and sourced, but older than the policy. Usable only when gated. */
   | 'stale'
+  /**
+   * Dated and sourced, but so far past the policy that it is no longer
+   * evidence of what the instrument is worth. Usable only where the caller
+   * passes `allowSeverelyStaleBasis` -- which `allowStaleBasis` does NOT
+   * imply. That separation is the whole of C-1: the unconditional
+   * `allow_stale_basis: true` at the commitment sites stops covering this
+   * case without any of those sites having to change their existing flag.
+   */
+  | 'severely_stale'
   /**
    * A book mark, whose age cannot be established at all. Usable only when
    * gated, and ALWAYS gated. See `assessSizingPrice`.
@@ -224,8 +260,34 @@ export interface AssessOptions {
    * price is the money the approved weight was expressed in; Trade Lab's
    * execute path does not, because there the old number is just the newest
    * one the pipeline managed to store.
+   *
+   * It does NOT admit a SEVERELY stale price. See `allowSeverelyStaleBasis`.
    */
   allowStaleBasis?: boolean
+  /**
+   * Accept a dated, sourced price that is past `SEVERE_STALE_AFTER_MS`.
+   *
+   * Deliberately a SEPARATE flag rather than a wider reading of
+   * `allowStaleBasis`, and deliberately defaulted closed. Both commitment
+   * paths -- `accept-sizing` and `acceptFromInboxToAcceptedTrade` -- set
+   * `allow_stale_basis: true` unconditionally, and that flag is how a
+   * September mark sized an October approval at 228.50 while the instrument
+   * closed at 332.89. NARROWING WHAT THAT EXISTING FLAG COVERS, rather than
+   * asking those call sites to opt out of something, is what makes the unsafe
+   * case close even at a call site nobody revisits.
+   *
+   * Set it only where an old dated close is the legitimate subject rather
+   * than a failure to refresh: `createCorrectionTrade` records history that
+   * genuinely happened at an old price, so it sets this and must keep
+   * working.
+   */
+  allowSeverelyStaleBasis?: boolean
+  /**
+   * The threshold `severely_stale` is judged against. Defaults to
+   * `SEVERE_STALE_AFTER_MS`; a parameter only so a test can pin it rather
+   * than build dates around a constant it would then have to track.
+   */
+  severeStaleAfterMs?: number
 }
 
 const toNumber = (v: number | string | null | undefined): number | null => {
@@ -258,7 +320,13 @@ export function assessSizingPrice(
   input: SizingPriceInput | null | undefined,
   options: AssessOptions = {},
 ): SizingPriceVerdict {
-  const { policy = DAILY_CLOSE_POLICY, now = Date.now(), allowStaleBasis = false } = options
+  const {
+    policy = DAILY_CLOSE_POLICY,
+    now = Date.now(),
+    allowStaleBasis = false,
+    allowSeverelyStaleBasis = false,
+    severeStaleAfterMs = SEVERE_STALE_AFTER_MS,
+  } = options
 
   const base = {
     usable: false,
@@ -396,7 +464,38 @@ export function assessSizingPrice(
   )
 
   if (verdict.state === 'stale') {
-    const reason = `the price is ${verdict.ageDays} day${verdict.ageDays === 1 ? '' : 's'} old (as of ${asOf})`
+    const ageMs = now - asOfMs
+    const days = `${verdict.ageDays} day${verdict.ageDays === 1 ? '' : 's'}`
+
+    /*
+     * ── C-1: severely stale is a different answer, not a louder one ───────
+     *
+     * Past this threshold the number has stopped being evidence. Committing
+     * against it does not produce a slightly wrong trade, it produces a
+     * confidently wrong one: the measured case sized 743 shares where the
+     * real close gives ~510, and moved $169,776 of cash instead of $247,337.
+     *
+     * `allowStaleBasis` does NOT reach here. That is the point -- both
+     * commitment sites pass it unconditionally, so anything it covers is
+     * covered silently forever.
+     */
+    if (ageMs > severeStaleAfterMs) {
+      const reason =
+        `the price is ${days} old (as of ${asOf}), which is too old to size a `
+        + 'commitment against -- it is no longer evidence of what this is worth'
+      return {
+        usable: allowSeverelyStaleBasis,
+        gated: allowSeverelyStaleBasis,
+        code: 'severely_stale',
+        reason,
+        asOf,
+        ageDays: verdict.ageDays,
+        basis,
+        price: allowSeverelyStaleBasis ? price : null,
+      }
+    }
+
+    const reason = `the price is ${days} old (as of ${asOf})`
     return {
       usable: allowStaleBasis,
       gated: allowStaleBasis,

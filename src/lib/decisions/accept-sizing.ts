@@ -370,6 +370,25 @@ export function computeAcceptSizing(
      */
     price_enforcement: 'enforce',
     allow_stale_basis: true,
+    /*
+     * C-1. `allow_severely_stale_basis` is deliberately absent, and the
+     * absence is the correction.
+     *
+     * The paragraph above argues correctly that a dated mark weeks old is
+     * the deliberate basis and refusing it would block every approval on a
+     * book that has not been re-marked. That argument holds for weeks. It
+     * does not hold for the measured case it describes: a September mark
+     * sizing an October approval at 228.50 while the instrument closed at
+     * 332.89 is not "the money the weight was expressed in", it is a number
+     * that stopped tracking the instrument months earlier. Recording it was
+     * an improvement on silence; it is not a safeguard, because the trade
+     * still books.
+     *
+     * So the line moves from "record everything" to "record the stale,
+     * refuse the severely stale", with the threshold in one named constant
+     * (SEVERE_STALE_AFTER_MS) rather than spread across call sites. A
+     * refusal here names the age, the as-of and the recovery action.
+     */
   }
 
   const result = normalizeSizing(ctx)

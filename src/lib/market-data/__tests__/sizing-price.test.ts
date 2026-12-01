@@ -121,25 +121,53 @@ describe('a dated, sourced price', () => {
 })
 
 describe('a dated price that is too old', () => {
+  /*
+   * C-1 split this into two tiers, so these cases now name which one they are
+   * in. OUTAGE_CLOSE is 37 days old, past SEVERE_STALE_AFTER_MS, and is
+   * therefore no longer admitted by `allowStaleBasis` alone. MODERATE_CLOSE
+   * was added to keep covering the tier `allowStaleBasis` does still admit --
+   * without it this file would stop exercising the deliberate book-basis rule
+   * entirely, which is the half of the behaviour C-1 had to preserve.
+   */
   const OUTAGE_CLOSE = { price: 330.32, asOf: '2026-10-01', basis: 'stored_close' as const }
+  const MODERATE_CLOSE = { price: 330.32, asOf: '2026-10-28', basis: 'stored_close' as const }
 
   it('refuses it by default, and says how old it is', () => {
     const v = assessSizingPrice(OUTAGE_CLOSE, { now: NOW })
     expect(v.usable).toBe(false)
-    expect(v.code).toBe('stale')
+    expect(v.code).toBe('severely_stale')
     expect(v.ageDays).toBe(37)
-    expect(v.reason).toBe('the price is 37 days old (as of 2026-10-01)')
+    expect(v.reason).toContain('the price is 37 days old (as of 2026-10-01)')
     // No price comes back on a refusal. A caller that ignores `usable` and
     // reads `price` still gets nothing to size with.
     expect(v.price).toBeNull()
   })
 
-  it('accepts it only when the caller explicitly allows a stale basis, and marks it gated', () => {
+  it('refuses a severely stale price even when a stale basis is allowed', () => {
+    // This IS C-1. Before it, `allowStaleBasis: true` made this usable and
+    // the trade booked against a 37-day-old number.
     const v = assessSizingPrice(OUTAGE_CLOSE, { now: NOW, allowStaleBasis: true })
+    expect(v.usable).toBe(false)
+    expect(v.code).toBe('severely_stale')
+    expect(v.price).toBeNull()
+  })
+
+  it('accepts a moderately stale price when the caller allows it, and marks it gated', () => {
+    const v = assessSizingPrice(MODERATE_CLOSE, { now: NOW, allowStaleBasis: true })
+    expect(v.usable).toBe(true)
+    expect(v.gated).toBe(true)
+    expect(v.code).toBe('stale')
+    expect(v.price).toBe(330.32)
+    expect(v.reason).toContain('10 days old')
+  })
+
+  it('accepts the severely stale price only under the separate explicit flag', () => {
+    const v = assessSizingPrice(OUTAGE_CLOSE, {
+      now: NOW, allowStaleBasis: true, allowSeverelyStaleBasis: true,
+    })
     expect(v.usable).toBe(true)
     expect(v.gated).toBe(true)
     expect(v.price).toBe(330.32)
-    expect(v.reason).toContain('37 days old')
   })
 
   it('gates the 2026-10-05 book mark rather than silently sizing against it', () => {

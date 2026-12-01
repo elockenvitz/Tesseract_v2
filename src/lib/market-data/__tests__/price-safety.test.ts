@@ -96,8 +96,12 @@ describe('previous close is not silently a current quote', () => {
    * invisible: it ages, and the age is what the verdict is computed from.
    */
   it('judges a stale close as stale rather than current', () => {
+    // C-1 split staleness into two tiers. This fixture lands in the SEVERE
+    // tier. The property under test is unchanged -- an old close is not a
+    // current one -- so the assertion accepts either tier rather than
+    // pinning whichever one this date happens to fall in.
     const v = assessSizingPrice({ ...good, asOf: '2026-10-01' }, opts)
-    expect(v.code).toBe('stale')
+    expect(v.code).toMatch(/^(stale|severely_stale)$/)
     expect(v.usable).toBe(false)
     expect(v.ageDays).toBeGreaterThan(0)
   })
@@ -150,12 +154,26 @@ describe('a fallback basis is only used when the caller explicitly allows it', (
   })
 
   it('accepts it when gated, and records that it was gated', () => {
+    // 2026-10-01 is now severely stale (C-1), which `allowStaleBasis` no
+    // longer admits. The behaviour this test is about -- a gated basis is
+    // accepted AND recorded as gated -- is exercised with a date inside the
+    // moderate tier, so the test keeps its subject rather than its date.
     const v = assessSizingPrice(
-      { ...good, asOf: '2026-10-01' },
+      { ...good, asOf: '2026-11-01' },
       { ...opts, allowStaleBasis: true },
     )
     expect(v.usable).toBe(true)
     expect(v.gated).toBe(true)
+    expect(v.code).toBe('stale')
+  })
+
+  it('does NOT accept a severely stale close under that same gate (C-1)', () => {
+    const v = assessSizingPrice(
+      { ...good, asOf: '2026-10-01' },
+      { ...opts, allowStaleBasis: true },
+    )
+    expect(v.usable).toBe(false)
+    expect(v.code).toBe('severely_stale')
   })
 
   it('always gates a book mark, whose age cannot be established', () => {
