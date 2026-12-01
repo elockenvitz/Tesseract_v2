@@ -43,15 +43,30 @@ import {
  * So this is the canonical declaration, and `sizing-price.ts` must import it
  * from here rather than redeclare it.
  *
- * MERGE ORDER MATTERS: #381 is not merged. Whichever of the two lands second
- * must delete its own copy and import this one. The morning report lists this
- * as a required follow-up rather than leaving it to be rediscovered, and an
- * earlier draft of this file imported the #381 constant and silently got
- * `undefined` -- which made every purpose skip the severe tier and failed
- * five tests. The failure mode is real and quiet.
+ * CONSOLIDATED (C-1, #381): `sizing-price.ts` re-exports this binding and no
+ * longer declares its own. An earlier draft of THIS file imported the
+ * constant from there, before C-1 merged, and silently got `undefined` --
+ * which made every purpose skip the severe tier and accept a 400-day price
+ * to size a commitment. Five tests failed and said so. The direction is now
+ * fixed: policy is declared here and consumed there, never the reverse.
  *
- * The 30-day value is a PLACEHOLDER awaiting the user's decision; it is not
- * derived from anything measured.
+ * ── Why 30 days, and why it is still provisional ─────────────────────────
+ *
+ * `DAILY_CLOSE_POLICY.maxAgeMs` is 5 days, and measured against production
+ * the book's median current mark is 186 days old, with 1,098 of 1,204
+ * positions marked more than 30 days ago. Refusing everything past the
+ * freshness policy would refuse acceptance in eleven of twelve
+ * organizations, including the only one with real trade history -- which is
+ * why there are two tiers rather than one stricter tier.
+ *
+ * 30 days is the point past which 91% of the book sits, which makes it the
+ * smallest threshold that is not simply "all of it". That measures the
+ * CORPUS, not the age at which a price stops being evidence of value, so the
+ * value remains a PLACEHOLDER pending the user's decision.
+ *
+ * It is a classification boundary, not a licence. 30 days is NOT an
+ * acceptable actionable pricing age: everything inside it is still judged by
+ * the ordinary freshness policy, and `sizing` refuses outright past it.
  */
 export const SEVERE_STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -125,12 +140,10 @@ export interface PurposePolicy {
 }
 
 /**
- * ── On the severe threshold being shared with C-1 ─────────────────────────
- *
- * `SEVERE_STALE_AFTER_MS` is imported rather than redeclared. Two constants
- * meaning "too old to commit against" is precisely the kind of quiet
- * disagreement this module exists to prevent, and C-1 already owns that
- * number with the production measurement attached to it.
+ * Every purpose that can move money reads the SAME `SEVERE_STALE_AFTER_MS`
+ * declared above, and C-1's sizing path reads it from here too. That is the
+ * point of the table: the severe tier is one number with one owner, so a
+ * change to it cannot land for sizing and miss valuation.
  */
 const POLICIES: Record<PricePurpose, PurposePolicy> = {
   informational: {
