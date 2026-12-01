@@ -65,6 +65,13 @@ export interface NormalizationContext {
   price_enforcement?: 'advisory' | 'enforce'
   /** Passed through to `assessSizingPrice`. See `AssessOptions`. */
   allow_stale_basis?: boolean
+  /**
+   * Passed through to `assessSizingPrice`. Defaults CLOSED, and is NOT
+   * implied by `allow_stale_basis` -- see `AssessOptions` and C-1. Only a
+   * path whose subject genuinely is an old dated price, such as
+   * `createCorrectionTrade`, sets it.
+   */
+  allow_severely_stale_basis?: boolean
 }
 
 // =============================================================================
@@ -318,7 +325,10 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
    */
   const priceVerdict = assessSizingPrice(
     { price: price.price, asOf: price.as_of ?? null, basis: price.basis ?? null },
-    { allowStaleBasis: ctx.allow_stale_basis ?? false },
+    {
+      allowStaleBasis: ctx.allow_stale_basis ?? false,
+      allowSeverelyStaleBasis: ctx.allow_severely_stale_basis ?? false,
+    },
   )
 
   const priceValue = price.price
