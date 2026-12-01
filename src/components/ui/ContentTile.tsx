@@ -2,6 +2,7 @@ import React from 'react'
 import { Calendar, BarChart3, Activity, TrendingUp, FileText, DollarSign, Users, Clock } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
+import { useAssetPortfolioHoldings } from '../../hooks/useAssetPortfolioHoldings'
 import { Card } from './Card'
 import { Badge } from './Badge'
 
@@ -166,43 +167,25 @@ function LastReviewTile({ assetId, configuration, isPreview }: { assetId?: strin
   )
 }
 
+/**
+ * Which books hold this name, and how much — the current position in each.
+ *
+ * This tile used to carry its own copy of the read: every snapshot row for
+ * the asset, ordered by date, rendered one card PER ROW. Against production
+ * on 30 Nov 2026 that drew Global Equity Core twice for AAPL, at 21,701
+ * shares and at 8,138, as two concurrent positions in one book. The `index`
+ * in the old React key was the tell -- a key needs an index only when the
+ * identity it is built from repeats.
+ *
+ * `useAssetPortfolioHoldings` is now that read, shared with
+ * `OutdatedStageView`, which had a byte-identical copy under the same cache
+ * key. The reasoning and the production figures are documented there.
+ */
 function PortfolioHoldingsTile({ assetId, configuration, isPreview }: { assetId?: string; configuration: any; isPreview?: boolean }) {
-  // Query for portfolio holdings
-  const { data: holdings, isLoading: holdingsLoading } = useQuery({
-    queryKey: ['asset-portfolio-holdings', assetId],
-    queryFn: async () => {
-      if (!assetId) return []
-
-      const { data, error } = await supabase
-        .from('portfolio_holdings')
-        .select(`
-          *,
-          portfolios:portfolio_id (
-            name
-          )
-        `)
-        .eq('asset_id', assetId)
-        .order('date', { ascending: false })
-
-      if (error) throw error
-
-      // Process data to calculate weights and active weights
-      const processedHoldings = data?.map(holding => ({
-        portfolio_id: holding.portfolio_id,
-        portfolio_name: holding.portfolios?.name || 'Unknown Portfolio',
-        shares: Number(holding.shares || 0),
-        price: Number(holding.price || 0),
-        cost: Number(holding.cost || 0),
-        weight: 0, // Would need total portfolio value to calculate
-        benchmark_weight: 0, // Would need benchmark data
-        active_weight: 0, // Calculated as weight - benchmark_weight
-        last_updated: holding.updated_at
-      })) || []
-
-      return processedHoldings
-    },
-    enabled: !!assetId && !isPreview
-  })
+  // One shared reader, so this tile and OutdatedStageView cannot disagree
+  // about the same asset's positions while sharing one cache key.
+  const { data: holdings, isLoading: holdingsLoading } =
+    useAssetPortfolioHoldings(assetId, !isPreview)
 
   const formatCurrency = (value: number) => {
     return new Intl.NumberFormat('en-US', {
@@ -252,9 +235,18 @@ function PortfolioHoldingsTile({ assetId, configuration, isPreview }: { assetId?
 
   if (holdings && holdings.length > 0) {
     return (
-      <div className="space-y-3">
-        {holdings.map((holding, index) => (
-          <div key={`${holding.portfolio_id}-${index}`} className="border border-gray-200 rounded-lg p-3 dark:border-gray-700">
+      <div className="space-y-3" data-testid="portfolio-holdings-tile">
+        {/* Keyed on (book, asset) with no index. The rows are now one per
+            book, so the identity is unique -- and if it ever stops being
+            unique, React says so instead of the tile silently drawing a
+            position twice. */}
+        {holdings.map(holding => (
+          <div
+            key={`${holding.portfolio_id}-${assetId}`}
+            data-slot="holdings-tile-book"
+            data-portfolio-id={holding.portfolio_id}
+            className="border border-gray-200 rounded-lg p-3 dark:border-gray-700"
+          >
             <div className="flex items-center justify-between mb-2">
               <span className="font-medium text-gray-900 dark:text-white">{holding.portfolio_name}</span>
               <Badge variant="secondary" size="sm">
@@ -268,11 +260,16 @@ function PortfolioHoldingsTile({ assetId, configuration, isPreview }: { assetId?
               </div>
               <div>
                 <span className="text-gray-500 dark:text-gray-400">Avg Cost</span>
-                <p className="font-medium">{formatCurrency(holding.cost / holding.shares || 0)}</p>
+                {/* Per share, as stored. `cost / shares` divided a per-share
+                    figure by the share count and rendered $276.49 as $0. */}
+                <p className="font-medium">{formatCurrency(holding.cost || 0)}</p>
               </div>
             </div>
             <div className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-              Last updated: {formatDate(holding.last_updated)}
+              {/* The snapshot date, which is what this position is AS OF.
+                  `updated_at` is when the row was written, which for a
+                  carried-forward mark is not the same thing. */}
+              Position as of: {holding.as_of ? formatDate(holding.as_of) : formatDate(holding.last_updated)}
             </div>
           </div>
         ))}

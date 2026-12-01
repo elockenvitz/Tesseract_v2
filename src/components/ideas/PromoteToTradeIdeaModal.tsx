@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { supabase } from '../../lib/supabase'
+import { currentHoldings } from '../../lib/portfolio/currentHoldings'
 import { INITIAL_STAGE } from '../../lib/ideas/stage-model'
 import { useAuth } from '../../hooks/useAuth'
 import { usePromoteToTradeIdea, type PromoteAction } from '../../hooks/usePromoteToTradeIdea'
@@ -161,13 +162,28 @@ export function PromoteToTradeIdeaModal({
     queryKey: ['portfolios-holding-asset-promote', selectedAsset?.id],
     queryFn: async () => {
       if (!selectedAsset?.id) return []
+      /*
+       * ── `shares > 0` on ANY date is not "holds it now" ──────────────────
+       *
+       * `portfolio_holdings` is a series of dated snapshots, so testing
+       * `shares > 0` server-side asks whether a book EVER held the name, not
+       * whether it holds it. A book that held it on the 29th and sold to zero
+       * on the 30th still came back, and the portfolio picker renders that as
+       * "holds asset" beside the book.
+       *
+       * So the test moves AFTER the reduction: newest row per book, then ask
+       * whether THAT row carries shares. `shares` and `date` join the select
+       * because the reduction and the test each need one.
+       */
       const { data, error } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id')
+        .select('portfolio_id, asset_id, shares, date')
         .eq('asset_id', selectedAsset.id)
-        .gt('shares', 0)
+        .order('date', { ascending: false, nullsFirst: false })
       if (error) throw error
-      return data?.map(h => h.portfolio_id) || []
+      return currentHoldings(data ?? [], 'portfolio-asset')
+        .filter(h => Number(h.shares || 0) > 0)
+        .map(h => h.portfolio_id)
     },
     enabled: !!selectedAsset?.id && isOpen,
   })

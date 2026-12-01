@@ -10,6 +10,7 @@ import { AddTeamMemberModal } from '../portfolios/AddTeamMemberModal'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { TabStateManager } from '../../lib/tabStateManager'
 import { useOrganization } from '../../contexts/OrganizationContext'
+import { currentHoldings } from '../../lib/portfolio/currentHoldings'
 import { fetchAssetOverlays, applyAssetOverlay } from '../../lib/research/asset-overlay'
 import { logOrgActivity } from '../../lib/org-activity-log'
 import { getUserDisplayName } from '../portfolio/tabs/portfolio-tab-types'
@@ -163,11 +164,13 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
       // position is the newest row for each asset; the older ones are history.
       // Summing the raw result counted every past snapshot as a live position,
       // which showed a portfolio uploaded twice at double its real NAV.
-      const currentByAsset = new Map<string, any>()
-      for (const row of data || []) {
-        if (!currentByAsset.has(row.asset_id)) currentByAsset.set(row.asset_id, row)
-      }
-      const rows = [...currentByAsset.values()]
+      //
+      // This was an inline Map keeping the first row per asset — correct, and
+      // a fourth hand-rolled copy of the rule. `currentHoldings` IS that
+      // reduction, it has its own suite, and the Dashboard surfaces already
+      // call it. Scope is 'asset' because the query above is
+      // `.eq('portfolio_id', ...)`: every row belongs to one book.
+      const rows = currentHoldings(data ?? [], 'asset') as any[]
 
       // Re-attach the proprietary half from the org-scoped models, so the
       // children keep reading `h.assets?.process_stage`, `?.priority`,

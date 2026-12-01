@@ -2,6 +2,7 @@ import React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Calendar, TrendingUp, BarChart3, Activity } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
+import { useAssetPortfolioHoldings } from '../../hooks/useAssetPortfolioHoldings'
 import { Card } from './Card'
 import { Badge } from './Badge'
 
@@ -10,17 +11,10 @@ interface OutdatedStageViewProps {
   assetSymbol: string
 }
 
-interface PortfolioHolding {
-  portfolio_id: string
-  portfolio_name: string
-  shares: number
-  price: number
-  cost: number
-  weight: number
-  benchmark_weight?: number
-  active_weight?: number
-  last_updated: string
-}
+/* The holdings row type now lives with the reader that produces it:
+   `AssetPortfolioHolding` in `hooks/useAssetPortfolioHoldings`. Two
+   components declaring their own copy of one row shape is how the two
+   readers drifted apart in the first place. */
 
 interface PortfolioTrade {
   portfolio_id: string
@@ -34,39 +28,17 @@ interface PortfolioTrade {
 }
 
 export function OutdatedStageView({ assetId, assetSymbol }: OutdatedStageViewProps) {
-  // Query for portfolio holdings
-  const { data: holdings, isLoading: holdingsLoading } = useQuery({
-    queryKey: ['asset-portfolio-holdings', assetId],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from('portfolio_holdings')
-        .select(`
-          *,
-          portfolios:portfolio_id (
-            name
-          )
-        `)
-        .eq('asset_id', assetId)
-        .order('date', { ascending: false })
-
-      if (error) throw error
-
-      // Process data to calculate weights and active weights
-      const processedHoldings: PortfolioHolding[] = data?.map(holding => ({
-        portfolio_id: holding.portfolio_id,
-        portfolio_name: holding.portfolios?.name || 'Unknown Portfolio',
-        shares: Number(holding.shares || 0),
-        price: Number(holding.price || 0),
-        cost: Number(holding.cost || 0),
-        weight: 0, // Would need total portfolio value to calculate
-        benchmark_weight: 0, // Would need benchmark data
-        active_weight: 0, // Calculated as weight - benchmark_weight
-        last_updated: holding.updated_at
-      })) || []
-
-      return processedHoldings
-    }
-  })
+  /*
+   * The same reader as the `portfolio_holdings` content tile, which until now
+   * was a byte-identical COPY of this one: same select, same per-row map,
+   * same `cost / shares`, and the same React Query key
+   * `['asset-portfolio-holdings', assetId]`. Two query functions under one
+   * key is a cache-contract violation on its own, and both copies rendered
+   * one card per SNAPSHOT ROW rather than one per book -- see
+   * `useAssetPortfolioHoldings` for the production figures.
+   */
+  const { data: holdings, isLoading: holdingsLoading } =
+    useAssetPortfolioHoldings(assetId)
 
   // Query for last research review
   const { data: lastReview } = useQuery({
@@ -188,8 +160,11 @@ export function OutdatedStageView({ assetId, assetSymbol }: OutdatedStageViewPro
           </div>
         ) : holdings && holdings.length > 0 ? (
           <div className="space-y-3">
-            {holdings.map((holding, index) => (
-              <div key={`${holding.portfolio_id}-${index}`} className="border border-gray-200 rounded-lg p-3 dark:border-gray-700">
+            {/* Keyed on the book with no index: the rows are one per book
+                now, so the identity is unique — and if it stops being
+                unique React says so instead of drawing a position twice. */}
+            {holdings.map(holding => (
+              <div key={`${holding.portfolio_id}-${assetId}`} data-slot="holdings-tile-book" className="border border-gray-200 rounded-lg p-3 dark:border-gray-700">
                 <div className="flex items-center justify-between mb-2">
                   <span className="font-medium text-gray-900 dark:text-white">{holding.portfolio_name}</span>
                   <Badge variant="secondary" size="sm">
@@ -203,7 +178,10 @@ export function OutdatedStageView({ assetId, assetSymbol }: OutdatedStageViewPro
                   </div>
                   <div>
                     <span className="text-gray-500 dark:text-gray-400">Avg Cost</span>
-                    <p className="font-medium">{formatCurrency(holding.cost / holding.shares || 0)}</p>
+                    {/* Per share, as stored. `cost / shares` divided a
+                        per-share figure by the share count and rendered
+                        $276.49 as $0. */}
+                    <p className="font-medium">{formatCurrency(holding.cost || 0)}</p>
                   </div>
                   <div>
                     <span className="text-gray-500 dark:text-gray-400">Portfolio Weight</span>
