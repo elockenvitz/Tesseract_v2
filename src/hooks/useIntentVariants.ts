@@ -10,6 +10,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from './useAuth'
 import { useToast } from '../components/common/Toast'
 import * as variantService from '../lib/services/intent-variant-service'
+import { DEFAULT_ROUNDING_CONFIG } from '../types/trading'
 import type {
   ActionContext,
   UISource,
@@ -464,11 +465,10 @@ export function useRoundingConfig(options: UseRoundingConfigOptions = {}) {
     queryFn: () =>
       portfolioId
         ? variantService.getRoundingConfig(portfolioId, assetId)
-        : Promise.resolve({
-            lot_size: 1,
-            min_lot_behavior: 'round' as const,
-            round_direction: 'nearest' as const,
-          }),
+        // One default, shared with `getRoundingConfig` and every sizing call
+        // site. This said 'nearest' while the rest of the product said
+        // 'toward_zero'; see the note in `getRoundingConfig`.
+        : Promise.resolve({ ...DEFAULT_ROUNDING_CONFIG, min_lot_behavior: 'round' as const }),
     enabled: !!portfolioId,
   })
 
@@ -497,11 +497,7 @@ export function useRoundingConfig(options: UseRoundingConfigOptions = {}) {
   })
 
   return {
-    config: configQuery.data ?? {
-      lot_size: 1,
-      min_lot_behavior: 'round' as const,
-      round_direction: 'nearest' as const,
-    },
+    config: configQuery.data ?? { ...DEFAULT_ROUNDING_CONFIG, min_lot_behavior: 'round' as const },
     isLoading: configQuery.isLoading,
     setConfig: setConfigM.mutate,
     setConfigAsync: setConfigM.mutateAsync,

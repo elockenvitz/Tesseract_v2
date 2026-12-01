@@ -150,11 +150,26 @@ describe('hasDirectionConflict', () => {
 // =============================================================================
 
 describe('applyLotRounding', () => {
-  it('should not round when lot_size is 1', () => {
+  /*
+   * This test used to read "should not round when lot_size is 1" and assert
+   * 124 from 123.7, which is not "not rounding" -- it is rounding to nearest,
+   * and it was asserting the defect. `lot_size: 1` means the tradeable unit is
+   * one share, so 123.7 has to be rounded; the only question is which way, and
+   * the answer is the configured direction, which defaults to `toward_zero`.
+   *
+   * Not weakened: the assertion is stricter now, because it pins BOTH
+   * directions rather than whichever one the implementation happened to use.
+   * See `rounding-policy.test.ts` for the full policy suite.
+   */
+  it('rounds to whole shares in the configured direction when lot_size is 1', () => {
     const config: RoundingConfig = { lot_size: 1, min_lot_behavior: 'round' }
     const [rounded, warning] = applyLotRounding(123.7, config)
-    expect(rounded).toBe(124)
+    expect(rounded).toBe(123) // default round_direction is 'toward_zero'
     expect(warning).toBe(false)
+
+    expect(applyLotRounding(123.7, { ...config, round_direction: 'nearest' })[0]).toBe(124)
+    expect(applyLotRounding(123.7, { ...config, round_direction: 'up' })[0]).toBe(124)
+    expect(applyLotRounding(123.7, { ...config, round_direction: 'toward_zero' })[0]).toBe(123)
   })
 
   it('should round to nearest lot (100)', () => {

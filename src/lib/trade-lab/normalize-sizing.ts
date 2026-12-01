@@ -22,6 +22,9 @@ import type {
   AssetPrice,
   SizingValidationError,
   ConflictTrigger,
+  SizingConstraints,
+  SizingConstraintCode,
+  ConstraintBinding,
 } from '../../types/trading'
 
 // =============================================================================
@@ -72,6 +75,158 @@ export interface NormalizationContext {
    * `createCorrectionTrade`, sets it.
    */
   allow_severely_stale_basis?: boolean
+  /**
+   * Hard ceilings this trade may not pass. Absent means unconstrained, which
+   * is what every existing call site gets -- a target is not a ceiling and
+   * nothing is clamped unless a caller says so.
+   *
+   * See `SizingConstraints` for why these are separate from the target.
+   */
+  constraints?: SizingConstraints | null
+}
+
+// =============================================================================
+// HARD CONSTRAINTS
+// =============================================================================
+
+/** A single ceiling expressed as a maximum signed delta in shares. */
+interface Ceiling {
+  code: SizingConstraintCode
+  limit: number
+  maxDelta: number
+  describe: (limit: number) => string
+}
+
+/**
+ * Clamp a rounded delta so no hard ceiling is passed.
+ *
+ * Runs AFTER rounding, and re-rounds toward zero rather than in the
+ * configured direction. Both of those are deliberate:
+ *
+ *  - After, because rounding is what pushes a quantity over a boundary. A
+ *    clamp applied before rounding can be undone by the rounding itself,
+ *    which is the classic way a "hard" limit turns out to be breachable by a
+ *    fraction of a lot.
+ *  - Toward zero, because the whole point of a ceiling is that it is not
+ *    exceeded. Re-rounding `up` into a limit would defeat it, and the
+ *    direction the operator configured governs how a TARGET is met, not
+ *    whether a LIMIT holds.
+ *
+ * Only exposure-increasing trades are constrained by the weight, notional and
+ * cash ceilings: a ceiling on exposure cannot be breached by reducing
+ * exposure, and a sale does not consume cash. `max_shares` constrains the
+ * resulting position size in either direction.
+ *
+ * A full exit is never clamped. Selling out of a position cannot breach a
+ * ceiling, and refusing part of an authorized liquidation to satisfy one
+ * would leave exactly the residual this change exists to prevent.
+ */
+function applyHardConstraints(args: {
+  deltaShares: number
+  currentShares: number
+  currentWeight: number
+  price: number
+  portfolioTotalValue: number
+  constraints: SizingConstraints | null | undefined
+  config: RoundingConfig
+  isFullExit: boolean
+}): { deltaShares: number; binding: ConstraintBinding | null } {
+  const {
+    deltaShares,
+    currentShares,
+    currentWeight,
+    price,
+    portfolioTotalValue,
+    constraints,
+    config,
+    isFullExit,
+  } = args
+
+  if (!constraints || isFullExit || deltaShares === 0 || !(price > 0)) {
+    return { deltaShares, binding: null }
+  }
+
+  const increasing = deltaShares > 0
+  const ceilings: Ceiling[] = []
+
+  if (increasing && portfolioTotalValue > 0 && typeof constraints.max_weight_pct === 'number') {
+    const headroomPct = constraints.max_weight_pct - currentWeight
+    ceilings.push({
+      code: 'max_weight_pct',
+      limit: constraints.max_weight_pct,
+      maxDelta: (headroomPct / 100) * portfolioTotalValue / price,
+      describe: (l) => `a maximum weight of ${l}%`,
+    })
+  }
+
+  if (increasing && typeof constraints.max_notional === 'number') {
+    ceilings.push({
+      code: 'max_notional',
+      limit: constraints.max_notional,
+      maxDelta: constraints.max_notional / price,
+      describe: (l) => `a maximum commitment of ${l.toLocaleString()}`,
+    })
+  }
+
+  if (increasing && typeof constraints.available_cash === 'number') {
+    ceilings.push({
+      code: 'available_cash',
+      limit: constraints.available_cash,
+      maxDelta: constraints.available_cash / price,
+      describe: (l) => `${l.toLocaleString()} of available cash`,
+    })
+  }
+
+  if (typeof constraints.max_shares === 'number') {
+    // Bounds the RESULTING absolute position, so it cuts a purchase at
+    // `max_shares - currentShares` and a sale at the point the short side
+    // would pass the same magnitude.
+    ceilings.push({
+      code: 'max_shares',
+      limit: constraints.max_shares,
+      maxDelta: increasing
+        ? constraints.max_shares - currentShares
+        : -constraints.max_shares - currentShares,
+      describe: (l) => `a maximum of ${l.toLocaleString()} shares`,
+    })
+  }
+
+  // The binding ceiling is the one that permits the least exposure change.
+  let tightest: Ceiling | null = null
+  for (const c of ceilings) {
+    const binds = increasing ? c.maxDelta < deltaShares : c.maxDelta > deltaShares
+    if (!binds) continue
+    if (!tightest || (increasing ? c.maxDelta < tightest.maxDelta : c.maxDelta > tightest.maxDelta)) {
+      tightest = c
+    }
+  }
+
+  if (!tightest) {
+    return { deltaShares, binding: null }
+  }
+
+  // Never let a clamp flip the direction of the trade. A ceiling already
+  // passed -- the position is over its limit before this trade -- means the
+  // headroom is negative, and the honest answer is "no room", not "sell some".
+  const headroom = increasing ? Math.max(0, tightest.maxDelta) : Math.min(0, tightest.maxDelta)
+
+  const unit = config.lot_size > 1 ? config.lot_size : 1
+  const allowed = config.allow_fractional && config.lot_size <= 1
+    ? headroom
+    : roundToUnit(headroom, unit, 'toward_zero')
+
+  return {
+    deltaShares: allowed,
+    binding: {
+      code: tightest.code,
+      limit: tightest.limit,
+      requested_delta_shares: deltaShares,
+      allowed_delta_shares: allowed,
+      message:
+        `Cut from ${deltaShares.toLocaleString()} to ${allowed.toLocaleString()} shares by ` +
+        `${tightest.describe(tightest.limit)}.`,
+    },
+  }
 }
 
 // =============================================================================
@@ -177,17 +332,103 @@ export function hasDirectionConflict(
 // =============================================================================
 
 /**
- * Apply lot size rounding to share count.
+ * Round a quantity to a multiple of `unit`, honouring the configured direction.
  *
- * v3 spec: Weight->shares conversion rounds toward zero:
- * - For positive shares: floor (round down)
- * - For negative shares: ceil (round up toward zero)
+ * The four directions are NOT three names for the same thing, and the
+ * difference only shows on a negative quantity -- which is to say, on every
+ * sale:
  *
- * Direct shares inputs (#target/#delta) do NOT apply lot rounding.
+ *   value = -150.4, unit = 100
+ *     'toward_zero'  -> -100   sell LESS than computed  (|x| shrinks)
+ *     'down'         -> -200   sell MORE than computed  (toward -infinity)
+ *     'up'           -> -100   toward +infinity, so also -100 here
+ *     'nearest'      -> -200
  *
- * @param shares - The computed share count
+ * `down` and `toward_zero` previously both ran `Math.floor` over the ABSOLUTE
+ * value, which made them synonyms and made `down` mean "toward zero" on a
+ * sale. They are distinct now. Nothing in the product configures `down` --
+ * every call site and both stored configs use `toward_zero` or `nearest` --
+ * so this corrects the semantics without changing a live path.
+ */
+function roundToUnit(
+  value: number,
+  unit: number,
+  direction: NonNullable<RoundingConfig['round_direction']>
+): number {
+  if (!(unit > 0)) return value
+
+  switch (direction) {
+    case 'toward_zero':
+      // trunc: floor for positive, ceil for negative.
+      return Math.trunc(value / unit) * unit
+    case 'down':
+      return Math.floor(value / unit) * unit
+    case 'up':
+      return Math.ceil(value / unit) * unit
+    case 'nearest':
+    default: {
+      // Round half away from zero, so -0.5 -> -1 rather than JavaScript's
+      // -0.5 -> -0. `Math.round` is asymmetric about zero and a sale is a
+      // negative quantity, so the asymmetry would land on sales only.
+      const sign = value < 0 ? -1 : 1
+      return sign * Math.round(Math.abs(value) / unit) * unit
+    }
+  }
+}
+
+/**
+ * Apply the configured rounding policy to a share count.
+ *
+ * WHAT WAS BROKEN
+ * ---------------
+ * `round_direction` was dead configuration. The function opened with
+ *
+ *     if (isDirectSharesInput) return [Math.round(shares), false]
+ *     if (lot_size <= 1)       return [Math.round(shares), false]
+ *
+ * and `lot_size` is 1 everywhere in this product -- all twenty hard-coded
+ * call sites, `DEFAULT_ROUNDING_CONFIG`, `PILOT_ROUNDING`, and all forty
+ * stored portfolio configs. So `round_direction` was never read on any live
+ * call and every quantity rounded to NEAREST, including the ones whose config
+ * said `toward_zero`.
+ *
+ * The consequence is not cosmetic. Rounding to nearest can round a quantity
+ * UP, and a quantity rounded up commits more money than the instruction asked
+ * for: an approved 40% target became 40.043% -- 247 shares where the
+ * instruction computed 246.4 -- about $166 of extra AAPL. Small per trade,
+ * and in the wrong direction every time, because "approved" should not be a
+ * number the system is free to exceed.
+ *
+ * WHAT IT DOES NOW
+ * ----------------
+ * The configured direction is honoured at whatever granularity applies:
+ *
+ *   - `allow_fractional` true, and no lot to respect: the quantity is
+ *     committed as computed. A fractional-share book does not need rounding
+ *     and should not get it.
+ *   - an explicit share instruction (`#target` / `#delta`): no LOT rounding,
+ *     per the v3 spec, but it is still made whole when fractional shares are
+ *     not permitted -- and making it whole is a rounding decision, so it
+ *     obeys `round_direction` rather than silently rounding to nearest.
+ *     Under `toward_zero` an explicit "246.7 shares" becomes 246, never 247:
+ *     an instruction is not rounded up past itself.
+ *   - `lot_size <= 1`: rounded to whole shares in the configured direction.
+ *     This is the line that was missing.
+ *   - `lot_size > 1`: rounded to a lot boundary in the configured direction,
+ *     as before.
+ *
+ * WHAT IT DELIBERATELY DOES NOT DO
+ * --------------------------------
+ * It does not treat a target as a ceiling. A target weight is a target; under
+ * `nearest` it may legitimately be passed by a fraction of a share. Hard
+ * ceilings -- a maximum weight, a maximum monetary commitment, an explicit
+ * share cap, available cash -- are enforced separately in `normalizeSizing`
+ * via `SizingConstraints`, because a ceiling must hold whatever the rounding
+ * direction is, and clamping it here would conflate the two.
+ *
+ * @param shares - The computed share count (signed: + increases exposure)
  * @param config - Rounding configuration
- * @param isDirectSharesInput - If true, skip lot rounding (v3 spec)
+ * @param isDirectSharesInput - True for `#target` / `#delta` (no lot rounding)
  * @returns [roundedShares, belowLotWarning]
  */
 export function applyLotRounding(
@@ -195,16 +436,31 @@ export function applyLotRounding(
   config: RoundingConfig,
   isDirectSharesInput: boolean = false
 ): [number, boolean] {
-  const { lot_size, min_lot_behavior, zero_threshold = 0, round_direction = 'toward_zero' } = config
+  const {
+    lot_size,
+    min_lot_behavior,
+    zero_threshold = 0,
+    round_direction = 'toward_zero',
+    allow_fractional = false,
+  } = config
 
-  // v3 spec: Direct shares inputs (#target/#delta) do NOT apply lot rounding
-  if (isDirectSharesInput) {
-    return [Math.round(shares), false]
+  // A fractional-share policy commits the quantity as computed. It still
+  // respects a real lot size if one is configured, because a lot size and
+  // fractional shares together mean "fractions of a lot are not tradeable".
+  if (allow_fractional && (isDirectSharesInput || lot_size <= 1)) {
+    return [shares, false]
   }
 
-  // No rounding needed if lot_size is 1
+  // v3 spec: explicit share instructions carry no LOT rounding. They are
+  // still made whole, in the configured direction.
+  if (isDirectSharesInput) {
+    return [roundToUnit(shares, 1, round_direction), false]
+  }
+
+  // lot_size 1 is not "no rounding" -- it is rounding to whole shares, and
+  // the direction is the configured one. This is the defect this change fixes.
   if (lot_size <= 1) {
-    return [Math.round(shares), false]
+    return [roundToUnit(shares, 1, round_direction), false]
   }
 
   const absShares = Math.abs(shares)
@@ -224,34 +480,26 @@ export function applyLotRounding(
       case 'round_to_one_lot':
         return [sign * lot_size, true]
       case 'warn':
-        return [sign * Math.round(absShares), true]
+        // Below a lot and told to warn rather than adjust: keep the quantity,
+        // made whole in the configured direction. It used to round to nearest
+        // here too, for the same reason the whole function did.
+        return [roundToUnit(shares, 1, round_direction), true]
       case 'round':
-      default:
-        // Round to nearest lot (could be 0 or lot_size)
+      default: {
+        // `min_lot_behavior: 'round'` names NEAREST deliberately and is not
+        // the same setting as `round_direction`. It answers a different
+        // question -- "this is smaller than one lot, do we trade a lot or
+        // nothing" -- and nearest is the only answer that can resolve to
+        // either. `round_direction` governs rounding BETWEEN lot boundaries,
+        // which is the case below.
         const roundedToLot = Math.round(absShares / lot_size) * lot_size
         return [sign * roundedToLot, roundedToLot === 0]
+      }
     }
   }
 
-  // Apply lot rounding based on direction
-  let roundedAbs: number
-  switch (round_direction) {
-    case 'toward_zero':
-      // v3 spec: floor for positive, ceil for negative (toward zero)
-      roundedAbs = Math.floor(absShares / lot_size) * lot_size
-      break
-    case 'up':
-      roundedAbs = Math.ceil(absShares / lot_size) * lot_size
-      break
-    case 'down':
-      roundedAbs = Math.floor(absShares / lot_size) * lot_size
-      break
-    case 'nearest':
-    default:
-      roundedAbs = Math.round(absShares / lot_size) * lot_size
-  }
-
-  return [sign * roundedAbs, false]
+  // At or above one lot: round to a lot boundary in the configured direction.
+  return [roundToUnit(shares, lot_size, round_direction), false]
 }
 
 // =============================================================================
@@ -437,8 +685,62 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
   // v3: Direct shares inputs (#target/#delta) do NOT apply lot rounding
   const isDirectSharesInput = sizingSpec.framework === 'shares_target' || sizingSpec.framework === 'shares_delta'
 
+  /*
+   * An explicitly authorized full exit.
+   *
+   * `w0` ("hold 0% of this") and `#0` ("hold 0 shares of this") are not
+   * targets that rounding may approximate -- they are instructions to be out
+   * of the position. Rounding them is how a book ends up holding 0.4 shares
+   * of a name it was told to liquidate:
+   *
+   *   `w0` computes its delta from the WEIGHT, as
+   *   `(0 - currentWeight)/100 * totalValue / price`, which only equals
+   *   `-currentShares` when the book's weight was derived from the same price
+   *   and the same total. In practice it lands slightly short -- say -246.68
+   *   against 246.7 held -- and `toward_zero` then truncates it to -246,
+   *   leaving 0.7 shares behind. With `lot_size: 100` and 150 held it would
+   *   leave 50.
+   *
+   * So the delta is set to exactly the held quantity and no rounding is
+   * applied. This cannot over-sell: it sells precisely what is held.
+   *
+   * It is deliberately narrow. It fires only on an explicit zero target, not
+   * on a target that merely happens to round to zero, and not on an active
+   * weight target that would net to zero exposure -- neither of those is the
+   * user saying "be out of this".
+   */
+  const isFullExit =
+    currentShares !== 0 &&
+    sizingSpec.value === 0 &&
+    (sizingSpec.framework === 'weight_target' || sizingSpec.framework === 'shares_target')
+
   // Apply lot rounding first (we need rounded shares for conflict detection)
-  const [roundedDeltaShares, belowLotWarning] = applyLotRounding(deltaShares, rounding_config, isDirectSharesInput)
+  let roundedDeltaShares: number
+  let belowLotWarning = false
+  if (isFullExit) {
+    roundedDeltaShares = -currentShares
+  } else {
+    ;[roundedDeltaShares, belowLotWarning] = applyLotRounding(
+      deltaShares,
+      rounding_config,
+      isDirectSharesInput,
+    )
+  }
+
+  // Then clamp to any hard ceiling. After rounding, never before: rounding is
+  // what pushes a quantity over a boundary. See `applyHardConstraints`.
+  const constrained = applyHardConstraints({
+    deltaShares: roundedDeltaShares,
+    currentShares,
+    currentWeight,
+    price: priceValue,
+    portfolioTotalValue: portfolio_total_value,
+    constraints: ctx.constraints,
+    config: rounding_config,
+    isFullExit,
+  })
+  roundedDeltaShares = constrained.deltaShares
+
   const roundedTargetShares = currentShares + roundedDeltaShares
 
   // Recompute weight with rounded shares
@@ -488,6 +790,8 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
     below_lot_warning: belowLotWarning,
     rounded_shares: roundedTargetShares,
     price_verdict: priceVerdict,
+    constraint_binding: constrained.binding,
+    full_exit: isFullExit,
   }
 }
 

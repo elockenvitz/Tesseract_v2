@@ -14,6 +14,7 @@ import {
   detectDirectionConflict,
   type NormalizationContext,
 } from './normalize-sizing'
+import { DEFAULT_ROUNDING_CONFIG } from '../../types/trading'
 import type {
   TradeSizingMode,
   AssetPrice,
@@ -89,12 +90,17 @@ export function parseSizingWithConflictCheck(
     source: 'realtime',
   }
 
-  // Default rounding config (no rounding for proposals)
-  const roundingConfig: RoundingConfig = {
-    lot_size: 1,
-    min_lot_behavior: 'round',
-    round_direction: 'nearest',
-  }
+  /*
+   * The same policy the commitment will use.
+   *
+   * The comment here used to say "no rounding for proposals" and the config
+   * said `nearest`, which was neither no rounding nor the policy the rest of
+   * the product states. This is a PREVIEW of a quantity someone is about to
+   * approve, so it has to round the way the approval path rounds -- a preview
+   * that disagrees with the commitment is worse than no preview, because the
+   * number it shows is the number the approver believes they agreed to.
+   */
+  const roundingConfig: RoundingConfig = { ...DEFAULT_ROUNDING_CONFIG, min_lot_behavior: 'round' }
 
   // Normalize to get computed values
   const normCtx: NormalizationContext = {
