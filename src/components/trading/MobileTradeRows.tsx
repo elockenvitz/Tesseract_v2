@@ -28,6 +28,23 @@ import {
   fmtTargetWeight, fmtDeltaWeight, fmtDeltaShares, directionalToneClass,
 } from '../../lib/trade-book/format'
 import { ExecutionStatusDropdown } from './ExecutionStatusDropdown'
+import { assessExecutionTransition } from '../../lib/trade-book/execution-transition'
+
+/**
+ * Why this trade may not enter this status, or null when it may.
+ *
+ * The phone is a SECOND path to the same write, so it reads the same rule. A
+ * gate applied only where the defect was first noticed proves one path and
+ * leaves the other open -- and this control is the one writable thing on the
+ * row.
+ */
+function executionBlockedReason(
+  trade: AcceptedTradeWithJoins,
+  to: ExecutionStatus,
+): string | null {
+  const verdict = assessExecutionTransition(trade, to)
+  return verdict.ok ? null : verdict.reason
+}
 
 /** Matches the table's action colours so one trade reads the same on both. */
 const ACTION_TONE: Record<string, string> = {
@@ -145,6 +162,10 @@ export function MobileTradeRows({
                   <ExecutionStatusDropdown
                     status={trade.execution_status}
                     onChange={status => onUpdateExecutionStatus!(trade.id, status)}
+                    blocked={{
+                      in_progress: executionBlockedReason(trade, 'in_progress'),
+                      complete: executionBlockedReason(trade, 'complete'),
+                    }}
                   />
                 </div>
               ) : (

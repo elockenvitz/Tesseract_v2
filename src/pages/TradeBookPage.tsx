@@ -29,6 +29,11 @@ import { usePilotMode } from '../hooks/usePilotMode'
 import { usePilotProgress } from '../hooks/usePilotProgress'
 import { PilotTradeBookGetStarted } from '../components/pilot/PilotTradeBookGetStarted'
 import { PageLoader } from '../components/ui/PageLoader'
+/* `useToastOptional`, not `useToast`: this page is mounted by harnesses and
+   suites that stand up no provider, and a throw in a page costs the whole
+   surface. A missing provider should cost a message, not the Trade Book. */
+import { useToastOptional } from '../components/common/toast-context'
+import { isExecutionTransitionError } from '../lib/trade-book/execution-transition'
 
 // Stable key for TabStateManager — there's only ever one Trade Book
 // tab open, so a literal id is fine. Used to persist view toggle,
@@ -383,11 +388,53 @@ export function TradeBookPage({ initialPortfolioId, highlightTradeIds, highlight
     requestId: `trade-book-${Date.now()}`,
   }), [user])
 
+  /**
+   * An execution-status change, and what happens when it is refused.
+   *
+   * ── What this was ────────────────────────────────────────────────────────
+   *
+   * `updateExecutionStatus({ ... })` -- `mutateAsync`, called and dropped.
+   * The returned promise was never awaited and the mutation had no
+   * `onError`, so every rejection became an unhandled promise rejection and
+   * the PM saw nothing at all. The one that matters is the completion gate:
+   * `updateExecutionStatus(id, 'complete', ...)` throws
+   * "This trade cannot be marked executed: it has no executable share
+   * quantity..." for exactly the trade a PM is most likely to be chasing, and
+   * that sentence never reached a screen. The dropdown simply did not move.
+   *
+   * ── Why this is a rejection and not an optimistic update ─────────────────
+   *
+   * Nothing is written on a refusal -- the gates read before they update --
+   * so there is no state to roll back. The honest surface is therefore: the
+   * row is unchanged, and the reader is told why in words they can act on.
+   * Never a success state for an action that did not happen.
+   */
+  const toast = useToastOptional()
   const handleUpdateExecutionStatus = useCallback(
     (id: string, status: ExecutionStatus, note: string | null, context: ActionContext) => {
-      updateExecutionStatus({ id, status, note, context })
+      void updateExecutionStatus({ id, status, note, context }).catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e)
+        /*
+         * Branched on the error's KIND, never on its message text -- the
+         * rule `approve-errors` states for the same reason. A refusal the
+         * product predicted is a product state with a recovery; anything
+         * else is a failure and says so.
+         */
+        if (isExecutionTransitionError(e)) {
+          toast.error('This trade cannot be moved to that state', {
+            description: message,
+            duration: 12_000,
+          })
+          return
+        }
+        console.error('[TradeBook] Execution status change failed', e)
+        toast.error(`Could not set execution status to ${status}`, {
+          description: message,
+          duration: 12_000,
+        })
+      })
     },
-    [updateExecutionStatus]
+    [updateExecutionStatus, toast]
   )
 
   const handleUpdateSizing = useCallback(

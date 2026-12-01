@@ -154,6 +154,26 @@ export function useAcceptedTrades(portfolioId: string | undefined) {
         (old) => old?.map(t => t.id === updated.id ? updated : t) ?? []
       )
     },
+    /*
+     * A refusal must leave a trace even when the caller drops the promise.
+     *
+     * This mutation had no `onError`, and `TradeBookPage` called `mutateAsync`
+     * without awaiting it -- so the completion gate's message ("this trade
+     * cannot be marked executed: it has no executable share quantity...")
+     * became an unhandled promise rejection and the PM saw nothing move. The
+     * page now catches and shows it; this is the floor underneath that, for
+     * any future caller that forgets.
+     *
+     * The cache is deliberately NOT touched here: both gates read before they
+     * write, so on a refusal the stored row is still correct and invalidating
+     * it would only make a refused action look like a change.
+     */
+    onError: (e: unknown, params) => {
+      console.error(
+        `[AcceptedTrades] execution status -> ${params.status} refused for ${params.id}`,
+        e,
+      )
+    },
   })
 
   const revertM = useMutation({

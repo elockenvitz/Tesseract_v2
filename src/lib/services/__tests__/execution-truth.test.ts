@@ -584,7 +584,18 @@ describe('a trader marking a manual_eod trade complete', () => {
   })
 
   it('writes no evidence and no event for in_progress', async () => {
-    // Starting work is not executing. Only completion attests.
+    /*
+     * Starting work is not executing. Only completion attests.
+     *
+     * The fixture now carries a share quantity, and that is not a weakening:
+     * the subject here is what `in_progress` RECORDS, and starting work
+     * presupposes there is work to start. `in_progress` is gated on an
+     * executable quantity as of this change -- the refusal has its own cases
+     * in `execution-in-progress-gate.test.ts`. Left on the bare default
+     * fixture (`{ id: 'at-1' }`, no sizing) this case would be asserting the
+     * refusal path instead of the one it names.
+     */
+    db.tradeRow = { id: 'at-1', delta_shares: 500 }
     await updateExecutionStatus('at-1', 'in_progress', null, { actorId: 'u-trader' } as never)
     expect(evidenceInserts()).toHaveLength(0)
     expect(memory.execution).toHaveLength(0)
