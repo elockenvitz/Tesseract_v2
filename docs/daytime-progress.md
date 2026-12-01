@@ -94,7 +94,21 @@ because the cutover is on PRs.
 | PR | Scope | Head | Checks | Why it is not merged |
 |---|---|---|---|---|
 | [#384](https://github.com/elockenvitz/Tesseract_v2/pull/384) | A3: `currentPriceFor` → the authority | `8aef8946` | **5/5 green** | Changes rendered decision outcomes. Auto-publish is on, so this is a pricing-consumer cutover and waits for a coordinated release. |
-| [#385](https://github.com/elockenvitz/Tesseract_v2/pull/385) | Portfolio valuation at market + lifecycle acceptance test | `4a6f9115` | re-running | Same reason, larger surface: it changes every portfolio total and weight. |
+| [#385](https://github.com/elockenvitz/Tesseract_v2/pull/385) | Portfolio valuation at market + lifecycle acceptance test + dashboard verdict provenance + the incomplete-valuation badge | `c6fd4b14` | re-running | Same reason, larger surface: it changes every portfolio total and weight. |
+
+#385 grew twice after its first push, both times inside its own subject
+(valuing a book at the market, and the surfaces that read that valuation):
+
+- `6ba2af83` — the dashboard verdict fix. Attempted first as a separate branch
+  off `main`, which could not work: it depends on `buildBook`'s provenance
+  fields, and those are #385's. The alternative was a stacked PR, which gets
+  no CI in this repo, so it was cherry-picked onto #385 instead.
+- `c6fd4b14` — the same, plus the incomplete-valuation badge.
+
+**It is now at the size where it should stop growing.** Ten valuation call
+sites across eight hooks remain unwired (§3), and adding them would make this
+a large multi-part change rather than a reviewable one. They are listed, not
+started.
 
 ---
 
@@ -114,7 +128,8 @@ Concrete state per consumer. No percentages.
 | `hooks/useTodayEnrichment` | **Partial** | As above. |
 | `hooks/lists/useListRowSignals` | **Partial** | As above, via `weightsByAsset`. |
 | `components/tabs/AssetTab` | **Partial** | As above. |
-| `lib/dashboard/portfolioIntelligence` → `classifyHolding` | **Legacy** | Still reads `holding.price` directly and derives market value, weight, unrealised P&L **and a risk verdict** from it. Not touched today. |
+| `lib/dashboard/portfolioIntelligence` → `classifyHolding` | **Fully integrated** (PR) | Values through `buildBook`, and **withholds a return-derived verdict** when the price is not a market observation. 14 tests, 2 injections. |
+| `components/portfolio-v2/PortfolioWorkspace` | **Fully integrated** (PR) | Reads `valuationComplete` / `unpricedCount` and says what the total excludes. 5 tests, 1 injection. |
 | `components/lists/ListRowCells` | **Legacy** | Own three-step ladder ending at `assets.current_price`. |
 | `components/lists/ListRowExpansion` | **Legacy** | Own four-step ladder. |
 | `components/mobile/*` (several) | **Legacy** | Read `asset.current_price` directly. |
@@ -345,17 +360,62 @@ A full handoff is in
 
 ### Genuine blockers
 
-1. **Nothing surfaces valuation incompleteness.** `valuationComplete`,
-   `priceConcern` and `priceFreshness` exist and no component reads them. A
-   partially valued book looks complete. — *blocks commercial capture*
+1. ~~**Nothing surfaces valuation incompleteness.**~~ **DONE** in `c6fd4b14`
+   (on #385, not merged). The book header now reads "2 positions unpriced, not
+   in this total" beside the market value, and the dashboard withholds a
+   verdict no price supports. The gate was proved non-vacuous both ways:
+   forcing the badge on reddened the never-shows case, and removing the two
+   verdict guards reddened three tests, including `expected '+61% - consider
+   adding' to match /not assessed/` on a position that had actually fallen 23%.
+   **Still gated on #385 merging**, so it does not unblock capture until then.
+   `priceConcern` remains unread by any component.
 2. **F-020 deploy approval.** — *blocks ACT AI capture*
 3. **The §0.1 rounding decision.** — *blocks claiming sizing is correct*
 4. **Server-side enforcement is absent.** No parity fixture; a direct RPC call
    bypassing the UI gate is not disproved.
+5. **Ten valuation call sites still pass no marks**, so most surfaces still
+   value at carrying prices even after #385. Each needs a closes fetch in its
+   own query, as `useDesktopPortfolio` and `PortfolioCommandCenter` now do:
+
+   | File | Call |
+   |---|---|
+   | `components/tabs/AssetTab.tsx:2292` | `buildBook` |
+   | `hooks/useAssetWorkspace.ts:468` | `buildBook` |
+   | `hooks/useDesktopDecisions.ts:428` | `buildBook` |
+   | `hooks/useDesktopIdeas.ts:160,167,543` | `weightsByAsset`, `buildBook`, `largestWeightByAsset` |
+   | `hooks/useTodayEnrichment.ts:205,209` | `buildBook`, `weightsByAsset` |
+   | `hooks/lists/useListRowSignals.ts:243,264` | `largestWeightByAsset`, `weightsByAsset` |
+   | `hooks/useDesktopResearch.ts:204,313` | `largestWeightByAsset` |
+   | `lib/theme-workspace/held-positions.ts:83` | `weightsByAsset` |
+
+   The four `largestWeightByAsset` / `weightsByAsset` sites matter most: those
+   are the concentration figures, and a concentration computed from carrying
+   values misstates risk rather than just a value.
+
+### Adjacent problems found, deliberately NOT fixed
+
+- **`src/lib/portfolio/holdings-parity.test.ts` has a load-dependent timeout.**
+  The case `never selects a derived column from holdings` globs and reads
+  source files, and takes 2,635ms alone but 5,390ms under full-suite
+  parallelism against vitest's default 5,000ms. Pre-existing (commit
+  `65f70575`); it passes in CI, and it got closer to the edge today only
+  because the suite gained test files. The fix is a `testTimeout` on that one
+  case, which weakens no assertion — but it is unbundled work.
+- **`ZOOM` and `SQ` are stale tickers in production holdings.** The live
+  symbols are `ZM` and `XYZ`, so no close will ever exist under the names the
+  book holds, and those two lines are permanently unpriceable. Correcting them
+  is production data mutation (§19) and needs approval; a symbol-alias layer
+  would be the non-mutating alternative. EODHD will not fix this — the lookup
+  key is wrong, not the provider.
+- **`PortfolioCommandCenter.tsx` has 7 pre-existing eslint errors** (mostly
+  `no-explicit-any`). 0 on lines this change added; the two `any`s the change
+  did introduce were removed with a narrow `CommandCenterRow` type.
 
 ### Optional improvements, in value order
 
-5. `classifyHolding` — still derives a *risk verdict* from a carrying value.
+5. `priceConcern` is still unread. The badge reports the *count* of unpriced
+   lines; the per-line sentence explaining why a given line is unpriced or
+   stale exists and no component shows it.
    The highest-value remaining legacy consumer.
 6. Six of seven `buildBook` callers still pass no marks.
 7. Trade Lab (§6E) and recommendation sizing (§6F) unification.

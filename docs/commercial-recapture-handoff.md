@@ -13,10 +13,12 @@ which are not yet, and what each one depends on.
 **Do not resume capture yet.** Three blockers, in order of how much they would
 cost you if you filmed around them:
 
-1. **A partially valued portfolio still looks complete on screen.** The data to
-   say otherwise exists and no component reads it. Filming a portfolio total
-   that silently excludes unpriceable positions puts a wrong number in a
-   commercial.
+1. ~~**A partially valued portfolio still looks complete on screen.**~~
+   **Fixed, on #385, not yet merged.** The book header now reads
+   "2 positions unpriced, not in this total" beside the market value, and the
+   dashboard no longer puts a drawdown or "consider adding" badge on a
+   position it cannot price. This stops being a blocker the moment #385
+   merges, which folds it into blocker 3.
 2. **ACT AI's multi-turn fix is merged but not deployed.** A tool-using
    conversation still dies with a provider error on the second turn.
 3. **The pricing cutover is on PRs (#384, #385), not in production.** Every
@@ -89,15 +91,28 @@ stale tickers**: the live symbols are `ZM` and `XYZ`. So two real securities in
 the book cannot be valued, and any portfolio holding them will quietly
 under-report.
 
-`Book.valuationComplete`, `unpricedCount` and `unpricedAssetIds` now carry
-this, and `Position.priceConcern` carries a sentence per line. **No component
-reads any of them.** Until one does, a portfolio capture is a capture of a
-number that does not say what it excludes.
+`Book.valuationComplete`, `unpricedCount` and `unpricedAssetIds` carry this,
+and `Position.priceConcern` carries a sentence per line.
 
-**If you want to film portfolios before that lands:** pick a book that holds
+**The book header now reads them** (commit `c6fd4b14`, on #385). Beside the
+market value it says "2 positions unpriced, not in this total", with the
+breakdown on hover. The total is still shown, because the priced part of the
+book is real information; what changed is that the number no longer implies it
+covers everything. `priceConcern` is still unread, so the badge gives you the
+count but not the per-line reason.
+
+The dashboard changed in the same commit, and it was the worse of the two: it
+had been putting "-23% drawdown" and "+61% consider adding" badges on
+positions using a carrying value. On the test fixture the same position reads
++61% from the mark and -23% from the market, opposite signs, and the old code
+recommended adding to it. Those verdicts are now withheld when the price is
+not a market observation.
+
+**If you want to film portfolios before #385 merges:** pick a book that holds
 none of AVB, ZOOM or SQ. Then every line prices from a close under 10 days old
 and the total is complete. That is a real option, not a workaround — most books
-qualify.
+qualify, and it remains the safest choice even after the badge ships, because
+a badge on screen is still something you have to explain on camera.
 
 ---
 
@@ -159,16 +174,21 @@ because changing it changes committed share counts on every trade.
    → unblocks **ACT AI multi-turn**.
 2. **Decide the rounding question** (§6). → unblocks what you may *claim* about
    **recommendation sizing**.
-3. **Surface valuation incompleteness** — one UI change reading
-   `valuationComplete` / `priceConcern`. → unblocks **portfolio values, weights
-   and concentration**.
+3. ~~**Surface valuation incompleteness.**~~ Done in `c6fd4b14`, on #385.
 4. **Merge #384 and #385, then look at a screen before filming.**
-   → makes the corrected surfaces live.
+   → makes the corrected surfaces live, including step 3.
 5. Wire Trade Lab to the authority. → unblocks **portfolio impact** and
    **Trade Lab simulation**.
 
-Steps 1 and 2 are yours. Step 3 is a small change nobody has started. Step 4 is
-one approval. Step 5 is the largest remaining piece of engineering.
+Steps 1 and 2 are yours. Step 4 is one approval, and it now carries step 3
+with it. Step 5 is the largest remaining piece of engineering.
+
+Note on ZOOM and SQ: these will not be fixed by merging anything. The book
+holds symbols that no longer trade under those names (`ZM` and `XYZ` do), so
+the lookup key is wrong rather than the price source. Correcting the holdings
+rows is production data mutation and needs your approval; a symbol-alias layer
+would avoid touching the records. Either way, a book that holds neither is the
+better thing to film.
 
 ---
 
