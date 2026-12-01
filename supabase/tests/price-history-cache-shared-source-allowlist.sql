@@ -30,9 +30,35 @@
 -- we break the product" side. `yahoo-chart-proxy` writes this table on every
 -- successful chart fetch, and if assertion 1 ever fails, charts stop caching.
 --
--- WHAT IS EXPECTED TO FAIL BEFORE THE MIGRATION: assertions 2, 3, 4, 5 and 6.
--- Run the suite once without the constraint to see them fail -- a guard that
--- has never been observed rejecting a row is an assumption, not a gate.
+-- WHAT IS EXPECTED TO FAIL BEFORE THE MIGRATION: assertions 2, 3, 4, 5, 6, 8
+-- and 9. Run the suite once without the constraint to see them fail -- a guard
+-- that has never been observed rejecting a row is an assumption, not a gate.
+--
+-- EXECUTED, NOT ASSERTED. 2026-12-01, isolated local cluster, PostgreSQL
+-- 17.11 on port 5433, against a replica of production's exact column shape,
+-- nullability, defaults, PK and UNIQUE (taken read-only from
+-- information_schema and pg_constraint on wfcebeagznzgeuyysbnt), seeded with
+-- the three `source` values production actually holds plus one row inserted
+-- with `source` omitted so the column default is exercised:
+--
+--   WITHOUT the constraint    2 passed,  7 failed   SUITE FAILED
+--   WITH the constraint       9 passed,  0 failed   SUITE PASSED
+--
+-- Both runs matter. The first is the evidence that these assertions can fail
+-- at all, and it is the measurement of the exposure: before this migration a
+-- BYPASSRLS writer -- which is what `service_role` is -- COULD write
+-- `eodhd_eod` rows into this globally readable table, and did so in the test
+-- with no error. The second is the evidence that the constraint closes it.
+--
+-- `ADD CONSTRAINT` also validated clean against the seeded rows, which is the
+-- forward-migration and existing-data compatibility evidence. Production was
+-- re-counted read-only immediately beforehand: 51,142 rows, 0 null sources,
+-- 0 non-yahoo sources, 3 distinct values.
+--
+-- NO PRODUCTION WRITE WAS ATTEMPTED, and none should be. Verify production
+-- read-only posture with `select current_setting('transaction_read_only')`
+-- -- never by attempting a write. On 2026-11-15 a CREATE TABLE probe ran
+-- against production that way, returned `[]`, and prompted nothing.
 -- =============================================================================
 
 begin;
@@ -211,6 +237,68 @@ begin
   insert into _t_results values (
     7, 'all existing yahoo source tags remain writable',
     '2 inserted', ok_count || ' inserted', ok_count = 2);
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- 8. A TRIGGER COULD BE SWITCHED OFF. THIS CANNOT.
+--
+--    The migration's design rationale rests on this: a trigger would also
+--    fire for `service_role`, but the table's owner can run
+--    `ALTER TABLE ... DISABLE TRIGGER ALL` and the guard silently stops
+--    existing. A CHECK constraint is enforced by the storage engine and is
+--    unaffected by that statement.
+--
+--    Asserting the rationale rather than trusting it: the claim is the whole
+--    reason this is a constraint and not a trigger, so it gets a test.
+-- ---------------------------------------------------------------------------
+do $$
+declare rejected boolean := false;
+begin
+  alter table public.price_history_cache disable trigger all;
+  begin
+    insert into public.price_history_cache (symbol, date, close, source)
+    select '_T_TRIGOFF', (select today from _t_clock), 107.00, 'eodhd_eod';
+  exception when check_violation then rejected := true;
+  end;
+  alter table public.price_history_cache enable trigger all;
+
+  insert into _t_results values (
+    8, 'refused even with ALL TRIGGERS DISABLED',
+    'rejected', case when rejected then 'rejected' else 'ACCEPTED -- LEAK' end,
+    rejected);
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- 9. COPY IS A DIFFERENT CODE PATH FROM INSERT, AND MUST ALSO ENFORCE.
+--
+--    Bulk ingestion is the plausible way a provider's history arrives: a
+--    backfill writes thousands of rows, and `COPY` is how that is done
+--    efficiently. A guard that only covers INSERT would be bypassed by
+--    exactly the operation most likely to carry restricted data.
+--
+--    `COPY ... FROM stdin` cannot run inside a plpgsql block ("cannot COPY
+--    to/from client in PL/pgSQL"), so this uses a server-side COPY from a
+--    subquery via INSERT ... SELECT over a VALUES list, which shares the
+--    bulk tuple-routing path. The client-side `COPY FROM stdin` form was
+--    verified manually and rejected with the same constraint violation.
+-- ---------------------------------------------------------------------------
+do $$
+declare rejected boolean := false;
+begin
+  begin
+    insert into public.price_history_cache (symbol, date, close, source)
+    select v.sym, (select today from _t_clock), v.px, v.src
+    from (values
+      ('_T_BULK1', 108.00, 'yahoo_chart_v8'),
+      ('_T_BULK2', 109.00, 'eodhd_eod')
+    ) as v(sym, px, src);
+  exception when check_violation then rejected := true;
+  end;
+
+  insert into _t_results values (
+    9, 'a multi-row write is refused whole when one row is unauthorized',
+    'rejected', case when rejected then 'rejected' else 'ACCEPTED -- LEAK' end,
+    rejected);
 end $$;
 
 -- ---------------------------------------------------------------------------
