@@ -24,6 +24,7 @@ import {
   isOpenTradeConflict,
   openTradeConflictMessage,
 } from '../decisions/approve-errors'
+import { assertExecutionTransition } from '../trade-book/execution-transition'
 import {
   recordDecisionReverted,
   recordExecutionRecorded,
@@ -1883,6 +1884,40 @@ export async function updateExecutionStatus(
 
   let attested = false
   if (status === 'in_progress') {
+    /*
+     * ── The gate this transition never had ────────────────────────────────
+     *
+     * `'complete'` below has always been gated on evidence and `'cancelled'`
+     * has always released the name. `'in_progress'` stamped
+     * `execution_started_at` and `executed_by` unconditionally, so a PM could
+     * assert that execution had BEGUN on a trade that `'complete'` will then
+     * refuse forever -- leaving the row permanently `in_progress` / `pending`
+     * while it holds the `idx_accepted_trades_unique_open` slot for its
+     * (portfolio, asset). That is the production MSFT row
+     * `c743234e-20a2-490a-a891-ce17f1846e5b`, which has been in that state
+     * since 2026-11-30 18:14:33.
+     *
+     * Read BEFORE the update, so a refused transition causes zero writes --
+     * no row change, no `execution_started_at`, and no auto-comment claiming
+     * a status change that did not happen. `assertExecutionTransition` throws
+     * `ExecutionTransitionError`, which the Trade Book surfaces by kind
+     * rather than by string-matching the message.
+     *
+     * A read failure refuses too. The alternative is to proceed on an unread
+     * row, which is how an ungated transition looked in the first place.
+     */
+    const { data: subject, error: readError } = await supabase
+      .from('accepted_trades')
+      .select(TRADE_SELECT)
+      .eq('id', id)
+      .single()
+
+    if (readError || !subject) throw readError || new Error('Trade not found')
+    assertExecutionTransition(
+      subject as unknown as AcceptedTradeWithJoins,
+      'in_progress',
+    )
+
     updates.execution_started_at = now
     updates.executed_by = context.actorId
   } else if (status === 'cancelled') {

@@ -22,6 +22,10 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { ExecutionStatusDropdown } from './ExecutionStatusDropdown'
+import {
+  assessExecutionTransition,
+  type ExecutionTransitionSubject,
+} from '../../lib/trade-book/execution-transition'
 import { PairBadge } from './PairBadge'
 import { CreateCorrectionModal } from './CreateCorrectionModal'
 import { buildPairInfoByAsset } from '../../lib/trade-lab/pair-info'
@@ -503,6 +507,21 @@ export function TradeRationaleLog({
       )}
     </div>
   )
+}
+
+/**
+ * Why this trade may not enter this status, or null when it may.
+ *
+ * A thin adapter over the shared rule rather than a local predicate: the
+ * control must refuse exactly what the write boundary refuses, and a second
+ * copy of "does this row move a position" is how the two start disagreeing.
+ */
+function blockedReason(
+  trade: ExecutionTransitionSubject,
+  to: ExecutionStatus,
+): string | null {
+  const verdict = assessExecutionTransition(trade, to)
+  return verdict.ok ? null : verdict.reason
 }
 
 // ---------------------------------------------------------------------------
@@ -1198,6 +1217,21 @@ export function AcceptedTradesTable({
                           <ExecutionStatusDropdown
                             status={trade.execution_status}
                             onChange={(status) => onUpdateExecutionStatus(trade.id, status, null, getContext())}
+                            /*
+                             * The same rule the service enforces, read here so
+                             * the control cannot offer a press that the write
+                             * boundary will refuse. `assessExecutionTransition`
+                             * is the single authority; this is not a second
+                             * copy of the predicate, it is the same function.
+                             *
+                             * `cancelled` is deliberately absent from this map:
+                             * it is always allowed, and it is the only way out
+                             * of a trade that can neither start nor finish.
+                             */
+                            blocked={{
+                              in_progress: blockedReason(trade, 'in_progress'),
+                              complete: blockedReason(trade, 'complete'),
+                            }}
                           />
                         )
                       })()}
