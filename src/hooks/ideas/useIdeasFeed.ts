@@ -32,6 +32,7 @@ import {
   isOpenProposal, OPEN_PROPOSAL_STATUSES, pairLegWindow, pairPageSlice,
   proposalWindowDays,
 } from '../../lib/ideas/open-proposal'
+import { authoredThoughtOrFilter, authoredThoughtWindowDays } from '../../lib/ideas/authored-thought'
 import { pairIsLive } from '../../lib/signals/pair-shape'
 import { isParked } from '../../lib/memory/obligations'
 import { isOperationalAfterPilot, judgeIdeaRow } from '../../lib/pilot/seed-visibility'
@@ -427,6 +428,14 @@ async function fetchFeedPage(
    * Open proposals are bounded by their status, not by scroll depth. See
    * `proposalWindowDays` — the rolling window left 1 of 23 ideas visible.
    */
+  /**
+   * The reader's own thoughts are bounded by authorship, not by scroll depth.
+   * See `authoredThoughtWindowDays` — the rolling window left 1 of 15 of the
+   * author's own thoughts reachable (F-017).
+   */
+  const authoredThoughtStart = subDays(
+    new Date(), authoredThoughtWindowDays(filters.timeRange, expandedDays),
+  ).toISOString()
   const proposalStart = subDays(
     new Date(), proposalWindowDays(filters.timeRange, expandedDays),
   ).toISOString()
@@ -444,14 +453,52 @@ async function fetchFeedPage(
   // posted in Org A no longer appears on the Ideas feed in Org B.
   if (!wantTypes || wantTypes.includes('quick_thought')) {
     queries.push((async () => {
+      /*
+       * `idea_type` is SELECTED, and it was not before.
+       *
+       * The lens filter splits this source two ways on `isPrompt(item)`,
+       * which reads `item.idea_type === 'prompt'`. The column was never in
+       * this select list, so `idea_type` was always undefined: `isPrompt`
+       * could never be true, the Prompts lens could never show anything, and
+       * the Thoughts lens could never EXCLUDE a prompt. That second half is
+       * why this belongs in the same change -- without the column, "thoughts
+       * that are not prompts" is not a filter the code is able to apply.
+       */
       let q = supabase
         .from('quick_thoughts')
-        .select('id, content, created_at, updated_at, sentiment, visibility, is_pinned, tags, asset_id, created_by, source_url, source_title, promoted_to_trade_idea_id, assets:asset_id(id, symbol, company_name)')
+        .select('id, content, created_at, updated_at, sentiment, visibility, is_pinned, tags, asset_id, created_by, idea_type, source_url, source_title, promoted_to_trade_idea_id, assets:asset_id(id, symbol, company_name)')
         .eq('is_archived', false)
         .eq('organization_id', ctx.organizationId!)
-        .gte('created_at', timeStart)
+        /*
+         * Still bounded, but by the WIDER window, with the narrow one
+         * re-applied just below to other people's thoughts only. See
+         * `authoredThoughtWindowDays` (F-017): the rolling window left 1 of
+         * 15 of the author's own thoughts reachable, beneath an empty state
+         * reading "No thoughts captured yet".
+         */
+        .gte('created_at', authoredThoughtStart)
         .order('created_at', { ascending: false })
         .range(offset, offset + fetchSize - 1)
+
+      /*
+       * The reader's own thoughts escape the scroll window; everybody else's
+       * do not. Top-level PostgREST filters AND together, so this reads as
+       *
+       *   created_at >= authoredThoughtStart
+       *   AND (created_by = me OR created_at >= timeStart)
+       *
+       * `timeStart` is always the tighter bound, so other authors behave
+       * exactly as before. This only ever WIDENS a lower bound on rows RLS
+       * already permits, so it cannot change who is able to read what.
+       */
+      const ownThoughtsOr = authoredThoughtOrFilter(ctx.userId, timeStart)
+      if (ownThoughtsOr) {
+        q = q.or(ownThoughtsOr)
+      } else {
+        // No signed-in user to compare against, so fall back to the plain
+        // rolling bound rather than a filter with an empty id in it.
+        q = q.gte('created_at', timeStart)
+      }
 
       if (filters.mode === 'following' && ctx.followedIds.length > 0) {
         q = q.in('created_by', [...ctx.followedIds, ctx.userId || ''])
@@ -472,6 +519,13 @@ async function fetchFeedPage(
       return (data as any[]).map(d => ({
         id: d.id,
         type: 'quick_thought' as const,
+        /*
+         * Carried through so `isPrompt` can read it. Selecting the column is
+         * only half the fix: without this line the value is fetched and then
+         * dropped, and the Prompts lens stays permanently empty while the
+         * Thoughts lens stays unable to exclude a prompt.
+         */
+        idea_type: d.idea_type ?? null,
         content: d.content || '',
         created_at: d.created_at,
         updated_at: d.updated_at,
