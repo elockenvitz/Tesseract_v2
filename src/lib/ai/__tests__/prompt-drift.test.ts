@@ -17,6 +17,10 @@ import { AI_ACTION_IDS } from '../actions'
 import { AI_VERBOSITIES } from '../response-policy'
 import { ENVELOPE_FENCE } from '../envelope'
 import { AI_STREAM_EVENT_TYPES, TOOL_STATUS_LABEL } from '../stream-protocol'
+import {
+  applyContentBlockDelta,
+  type AnthropicBlock,
+} from '../../../../supabase/functions/_shared/anthropic-blocks'
 
 const SOURCE = readFileSync(
   resolve(process.cwd(), 'supabase/functions/ai-chat/index.ts'),
@@ -174,9 +178,34 @@ describe('the streaming seam', () => {
     ]) {
       expect(SOURCE, `does not handle ${event}`).toContain(`"${event}"`)
     }
-    for (const delta of ['text_delta', 'input_json_delta', 'citations_delta']) {
-      expect(SOURCE, `does not handle ${delta}`).toContain(`"${delta}"`)
+  })
+
+  /*
+   * The delta half of the test above used to live inside it, as a source
+   * scan for `"text_delta"`, `"input_json_delta"` and `"citations_delta"`.
+   * It passed continuously while `thinking_delta` and `signature_delta`
+   * went unhandled — which is F-020. A grep for three names it already
+   * knows about cannot notice a fourth it does not, so this is behavioural
+   * now, driving the function that does the work. The exhaustive cases live
+   * in anthropic-thinking-replay.test.ts; this is the drift sentinel.
+   */
+  it('handles every content_block_delta type the API can send', () => {
+    const cases: Array<[string, Record<string, unknown>, (b: AnthropicBlock) => unknown, unknown]> = [
+      ['text_delta', { type: 'text_delta', text: 'hi' }, b => b.text, 'hi'],
+      ['thinking_delta', { type: 'thinking_delta', thinking: 'why' }, b => b.thinking, 'why'],
+      ['signature_delta', { type: 'signature_delta', signature: 'sig' }, b => b.signature, 'sig'],
+      ['citations_delta', { type: 'citations_delta', citation: { cited_text: 'c' } }, b => b.citations, [{ cited_text: 'c' }]],
+    ]
+    for (const [name, delta, read, want] of cases) {
+      const block: AnthropicBlock = { type: 'thinking' }
+      applyContentBlockDelta(block, delta)
+      expect(read(block), `does not handle ${name}`).toEqual(want)
     }
+    // `input_json_delta` is accumulated by the caller, so the block is
+    // deliberately untouched. Asserted so that changing it has to be a choice.
+    const toolBlock: AnthropicBlock = { type: 'tool_use' }
+    expect(applyContentBlockDelta(toolBlock, { type: 'input_json_delta', partial_json: '{' })).toBeNull()
+    expect(toolBlock).toEqual({ type: 'tool_use' })
   })
 
   it('a provider that cannot stream still delivers the whole answer', () => {
