@@ -1012,3 +1012,96 @@ describe('the weight opens the size behind it', () => {
     expect(screen.getByTestId('book-header-panels').hasAttribute('data-waiting')).toBe(true)
   })
 })
+
+/**
+ * The market value has to say what it leaves out.
+ *
+ * A position nothing can price contributes 0 to its own value and 0 to the
+ * book total. The remaining lines then divide a SMALLER total between them,
+ * so their weights still sum to exactly 100% and the arithmetic is right.
+ * The claim is what is wrong: a 95%-valued book renders as a complete,
+ * confident one, and nothing on screen withdrew it.
+ *
+ * Two real production cases sit behind this: AVB's newest close is 99 days
+ * old, and ZOOM and SQ are stale tickers (the live symbols are ZM and XYZ),
+ * so no close exists under the name the book holds.
+ *
+ * Both directions are asserted. A badge that always showed would be its own
+ * defect -- it would teach the reader to ignore it.
+ */
+describe('a partially valued book does not render as a complete one', () => {
+  it('says how many positions are missing from the total', () => {
+    rowsByBook = {
+      p1: [
+        row({ asset_id: 'a-aapl', symbol: 'AAPL', shares: 100, price: 200 }),
+        row({ asset_id: 'a-msft', symbol: 'MSFT', shares: 50, price: 300 }),
+        // Nothing can price these two: no carrying value and no close. Both
+        // are real production cases -- the live symbols are XYZ and ZM, so no
+        // close exists under the name the book holds.
+        row({ asset_id: 'a-sq', symbol: 'SQ', shares: 400, price: null }),
+        row({ asset_id: 'a-zoom', symbol: 'ZOOM', shares: 10, price: null }),
+      ],
+    }
+    render(<PortfolioWorkspace selectedPortfolioId="p1" />)
+
+    expect(screen.getByText(/positions unpriced/)).toBeInTheDocument()
+    expect(screen.getByText(/not in this total/)).toBeInTheDocument()
+  })
+
+  it('does not show the badge when every line is priced', () => {
+    rowsByBook = {
+      p1: [
+        row({ asset_id: 'a-aapl', symbol: 'AAPL', shares: 100, price: 200 }),
+        row({ asset_id: 'a-msft', symbol: 'MSFT', shares: 50, price: 300 }),
+      ],
+    }
+    render(<PortfolioWorkspace selectedPortfolioId="p1" />)
+
+    expect(screen.queryByText(/unpriced/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/not in this total/)).not.toBeInTheDocument()
+  })
+
+  it('counts the unpriced lines, rather than just flagging that some exist', () => {
+    rowsByBook = {
+      p1: [
+        row({ asset_id: 'a-aapl', symbol: 'AAPL', shares: 100, price: 200 }),
+        row({ asset_id: 'a-sq', symbol: 'SQ', shares: 400, price: null }),
+        row({ asset_id: 'a-zoom', symbol: 'ZOOM', shares: 10, price: null }),
+      ],
+    }
+    render(<PortfolioWorkspace selectedPortfolioId="p1" />)
+
+    // "2", not "some". A reader deciding whether to trust the total needs the
+    // size of what is missing, not the fact that something is.
+    const badge = screen.getByText(/positions unpriced/).closest('span')!
+    expect(badge.textContent).toMatch(/\b2\b/)
+  })
+
+  it('reads as singular for one unpriced line', () => {
+    rowsByBook = {
+      p1: [
+        row({ asset_id: 'a-aapl', symbol: 'AAPL', shares: 100, price: 200 }),
+        row({ asset_id: 'a-sq', symbol: 'SQ', shares: 400, price: null }),
+      ],
+    }
+    render(<PortfolioWorkspace selectedPortfolioId="p1" />)
+
+    expect(screen.getByText(/position unpriced/)).toBeInTheDocument()
+    expect(screen.queryByText(/positions unpriced/)).not.toBeInTheDocument()
+  })
+
+  it('still reports a total, rather than refusing to show one', () => {
+    rowsByBook = {
+      p1: [
+        row({ asset_id: 'a-aapl', symbol: 'AAPL', shares: 100, price: 200 }),
+        row({ asset_id: 'a-sq', symbol: 'SQ', shares: 400, price: null }),
+      ],
+    }
+    render(<PortfolioWorkspace selectedPortfolioId="p1" />)
+
+    // Withholding the number would be the other failure mode: the priced part
+    // of the book is real information, and 100 * 200 = 20,000 is correct for
+    // what it covers. The badge qualifies it; it does not replace it.
+    expect(screen.getByText(/market value/)).toBeInTheDocument()
+  })
+})

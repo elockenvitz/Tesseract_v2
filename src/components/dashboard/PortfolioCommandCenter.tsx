@@ -28,6 +28,16 @@ import {
 import { supabase } from '../../lib/supabase'
 import { currentHoldings } from '../../lib/portfolio/currentHoldings'
 import { fetchLatestCloses } from '../../lib/market-data/latest-closes'
+import type { HoldingRow } from '../../lib/portfolio/holdings'
+
+/**
+ * What this surface selects: a holdings row plus the one extra asset column
+ * `classifyHolding` reads to age a thesis. `HoldingRow` does not carry
+ * `updated_at` because no other consumer of it needs one.
+ */
+type CommandCenterRow = HoldingRow & {
+  assets?: (NonNullable<HoldingRow['assets']> & { updated_at?: string | null }) | null
+}
 import type { CockpitViewModel } from '../../types/cockpit'
 import type { DashboardItem } from '../../types/dashboard-item'
 import {
@@ -90,7 +100,7 @@ export function PortfolioCommandCenter({
         .order('date', { ascending: false, nullsFirst: false })
       if (error) throw error
       // Newest snapshot per asset only; see currentHoldings.
-      const rows = currentHoldings(data as any[])
+      const rows = currentHoldings(data as CommandCenterRow[])
 
       /*
        * F-013: the canonical closes, read in the SAME query as the holdings.
@@ -112,8 +122,8 @@ export function PortfolioCommandCenter({
       const symbols = [
         ...new Set(
           rows
-            .map(r => (r as any)?.assets?.symbol)
-            .filter((s: unknown): s is string => typeof s === 'string' && s.length > 0),
+            .map(r => r.assets?.symbol)
+            .filter((s): s is string => typeof s === 'string' && s.length > 0),
         ),
       ]
       const closes = await fetchLatestCloses(symbols).catch(() => null)

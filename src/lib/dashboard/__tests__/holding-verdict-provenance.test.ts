@@ -200,7 +200,10 @@ describe('withholding does not suppress what the price has nothing to do with', 
       assetId: 'a-old', symbol: 'OLD', shares: 10, mark: 100, cost: 100,
       thesisAgeDays: 200,
     })
-    const h = byId(classifyAllHoldings([old], []), 'a-old')
+    // `{ now: NOW }` with NO closes: the unmarked PRICE path, but a pinned
+    // clock. Without it the classifier falls back to the real `Date.now()`,
+    // and a 200-day thesis reads 199 -- a test failing for the wrong reason.
+    const h = byId(classifyAllHoldings([old], [], { now: NOW }), 'a-old')
 
     // A thesis's age is a fact about a document's date. It owes nothing to
     // the price, so it survives the withholding.
