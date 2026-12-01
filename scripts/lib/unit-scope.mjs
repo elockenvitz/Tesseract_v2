@@ -458,6 +458,17 @@ export const GATED_DIRS = [
   // the Dashboard both read performance through.
   'src/lib/outcomes/__tests__',
   /*
+   * The canonical current-price authority: which price the whole product
+   * answers with, and whether it is fit for the purpose asking.
+   *
+   * Gated because the measured defect was one instrument showing four
+   * different prices on one screen, with a judgment ("NVDA is larger than
+   * its conviction") computed from one of them and stated flatly. A
+   * regression here is not a display bug; it is a wrong number underneath a
+   * financial decision, and nothing downstream can detect it.
+   */
+  'src/lib/pricing/__tests__',
+  /*
    * When each Dashboard lens is allowed to assign its final geometry.
    *
    * Every lens turns a ranked list into tile SIZES by index, so a late input
