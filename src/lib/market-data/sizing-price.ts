@@ -112,6 +112,7 @@
  */
 
 import { assessFreshness, DAILY_CLOSE_POLICY, type FreshnessPolicy, type Adjustment } from './freshness'
+import { SEVERE_STALE_AFTER_MS } from '../pricing/purpose'
 
 /**
  * How a sizing price reached the trade.
@@ -174,31 +175,26 @@ export interface SizingPriceInput {
 }
 
 /**
- * How far past the freshness policy a dated price has to be before it stops
- * being merely "old" and becomes unfit to commit money against (C-1).
+ * Re-exported, NOT declared here. The canonical declaration is
+ * `src/lib/pricing/purpose.ts`, which is the pricing authority's policy
+ * module, and the measurement that justifies the 30-day value lives with it.
  *
- * ── Why a second threshold instead of tightening the first ───────────────
+ * ── Why this is a re-export and not a second constant ────────────────────
  *
- * `DAILY_CLOSE_POLICY.maxAgeMs` is 5 days, and measured against production
- * the book's median current mark is 186 days old, with 1,098 of 1,204
- * positions marked more than 30 days ago. Refusing everything past the
- * policy would refuse acceptance in eleven of twelve organizations --
- * including the only one with real trade history. The author of
- * `accept-sizing` predicted exactly that in the comment above its
- * `allow_stale_basis` flag, and the measurement proved the prediction.
+ * C-1 introduced this threshold here first, because sizing was the first
+ * consumer that needed it. That was right for one consumer and wrong for the
+ * product: "how old is too old to commit money against" is a question
+ * valuation, simulation, AI context and sizing must all answer identically.
+ * Two constants meaning the same thing is the quiet disagreement F-013
+ * exists to prevent -- the same class of defect as four stores holding three
+ * different prices for one instrument.
  *
- * A single threshold is therefore either a warning nobody acts on or an
- * outage. Two thresholds let the deliberate book-basis rule survive --
- * `target = current + delta` only closes when both sides are in the same
- * money -- while still drawing a line somewhere a price has stopped being
- * evidence of anything.
- *
- * THE VALUE IS A PLACEHOLDER PENDING A DECISION. 30 days is set here because
- * it is the point past which 91% of the book sits, which makes it the
- * smallest threshold that is not simply "all of it". It is one constant in
- * one place so that changing it is a one-line review.
+ * The re-export stays so that `sizing-price`'s own callers and tests keep a
+ * stable import path, and so that this file reads as a CONSUMER of pricing
+ * policy rather than an owner of it. There is deliberately no local literal
+ * to drift.
  */
-export const SEVERE_STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+export { SEVERE_STALE_AFTER_MS }
 
 export type PriceVerdictCode =
   | 'ok'
