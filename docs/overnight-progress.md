@@ -193,6 +193,65 @@ Three findings carried forward, unfixed by design:
 
 ---
 
+## 4b. F-003b — diagnosed, not fixed (it stays dependent on pricing)
+
+The stuck MSFT record is **intact and unmodified**, as instructed. Verified
+read-only first (`transaction_read_only = on`) before any query.
+
+`accepted_trades.c743234e-20a2-490a-a891-ce17f1846e5b` — MSFT, `add`,
+`execution_status = 'in_progress'` since 2026-11-30 18:14:33, never
+completed, `price_at_acceptance` **NULL**.
+
+**What watches a stuck execution: effectively nothing, for five days.**
+
+| Signal | Production state |
+|---|---|
+| `execution_expected_by` | set on **0 of 52** active trades |
+| `staleness_flagged_at` | set on **0 of 52** active trades |
+| trades `in_progress` | 1 — the MSFT record |
+| trades with NULL `price_at_acceptance` | 2 of 52 |
+
+The `execution_expected_by` gap is **already documented in the codebase** at
+`useOpenObligations.ts:57` ("set on 0 of 53 production trades") — I am
+confirming a known finding, not reporting a new one.
+
+**The staleness sweep is not broken.** `trade-reconciliation-service.ts:507`
+does have a writer, and I checked why it has never fired on this row:
+
+- `reconciliation_status = 'pending'` — would match
+- `holdings_source = 'manual_eod'` — not `paper`, so not skipped
+- `reconciliation_inactivity_days = 5`
+- **inactive for 10h46m** — nowhere near the threshold
+
+So the sweep is behaving correctly. The finding is what the sweep *is*:
+
+1. It keys on **`reconciliation_status`**, not `execution_status`. A trade
+   stuck in `in_progress` is not what it is looking for.
+2. It measures **inactivity**, not execution duration. A trade that entered
+   `in_progress` and never finished looks identical to one nobody has touched.
+3. Nothing bounds execution itself, because `execution_expected_by` is never
+   written by any path — so a sweep keyed on that column would be **vacuous
+   by construction**, finding nothing however stuck the trade was. That is
+   the documented "gate that cannot observe its own failure mode" class.
+
+Net: an execution can sit `in_progress` indefinitely; after five days of
+inactivity it is eventually flagged, but as a *reconciliation* concern rather
+than a stuck execution, which is a different claim about a different problem.
+
+**Not fixed**, per your instruction that F-003b stays dependent on the
+pricing authority — and the NULL `price_at_acceptance` on this very row is
+why that dependency is real.
+
+**Adjacent, unfixed:** `trade-reconciliation-service.ts:528-531` has a
+comment saying `last_activity_at` is "explicitly preserved so the sweeper
+does not reset the staleness clock", immediately above code that writes
+`last_activity_at: now`. It is not currently exploitable — the row is
+excluded next pass by `staleness_flagged_at is null` — but the comment and
+the code say opposite things, and whichever a future reader trusts, one of
+them is wrong.
+
+---
+
 ## 5. Remaining blockers
 
 **Requires your decision:**
@@ -204,6 +263,22 @@ Three findings carried forward, unfixed by design:
    migration is applied. Production DDL is never applied through MCP.
 3. **EODHD licensing L-1 and L-2** remain unanswered, so no restricted
    persistence or demo activation was prepared beyond design.
+
+**Blocked on a merge, not on a decision:**
+
+5. **A3 — promoting `currentPriceFor` onto the authority — was not started,
+   deliberately.** It is the right next step and it is small (the existing
+   resolver at `lib/outcomes/current-price.ts` becomes a thin mapping over
+   `resolveCurrentPrice(..., 'valuation')`, so its current Outcomes and
+   Dashboard callers inherit the ladder and the provenance without changing).
+   But it **imports #383's module**, so it could only be a stacked PR, and
+   stacked PRs get no CI in this repo. Starting it would have produced an
+   unreviewable change. It unblocks the moment #383 lands.
+
+   Related, confirmed against the live schema tonight: `accepted_trades` has
+   `price_at_acceptance` and **no** `price_as_of`, `price_basis`, provider or
+   currency column. So A1 (the nine properties in storage) is a real
+   migration, not a refactor.
 
 **Requires a merge-order decision — this one bites silently:**
 
@@ -241,8 +316,14 @@ required. Five checks are required: `Unit tests`, `Card layout`,
    visibly fixes the Thoughts lens.
 4. **Confirm #380's re-run is green** after the main merge, then approve or
    reject the migration statement.
-5. Then the next build step is **wiring the eight consumer classes to the
-   authority**, which is where the four-price disagreement actually goes away.
+5. Then the next build step is **A3 — wiring consumers to the authority**,
+   starting with `currentPriceFor`, which is where the four-price
+   disagreement actually starts going away. It is blocked only on #383
+   landing.
+6. Separately, **F-020's fix is merged and not deployed** — production
+   `ai-chat` v40 still has the defect. `docs/f020-live-verification-sequence.md`
+   has the evidence and the exact sequence; it needs your approval to deploy
+   and roughly a dollar of model spend to verify.
 
 ---
 
