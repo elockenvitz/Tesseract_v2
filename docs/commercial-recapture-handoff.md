@@ -206,3 +206,12 @@ prove the *screens* agree, because no screen was opened.
 
 **That walkthrough — one book, one instrument, header to outcome, eyes on each
 screen — has not been done and should be the last gate before capture.**
+
+It needs you rather than me, for three stacked reasons: the dev server on
+:5190 serves a worktree without #385 (verified by probing the served module),
+a second server is against the project rules, deploy previews are opt-in via
+`[preview]` in a commit message so neither #384 nor #385 has one, and a
+preview is a different origin from the live site so it would open logged out.
+
+The cheapest route is to merge #384 and #385 and then walk the sequence on the
+live site.

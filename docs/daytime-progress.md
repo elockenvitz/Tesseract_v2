@@ -392,6 +392,32 @@ A full handoff is in
    are the concentration figures, and a concentration computed from carrying
    values misstates risk rather than just a value.
 
+### Why no screen was inspected, concretely
+
+This is the day's largest evidence gap, so it is worth being exact about the
+cause rather than calling it "not done".
+
+1. **The canonical dev server on :5190 serves a worktree without #385.**
+   Probed directly: `curl localhost:5190/src/lib/portfolio/holdings.ts` returns
+   a module with **0** occurrences of `valuationComplete`. Starting a second
+   server is forbidden by the project's own rules, so the running app cannot
+   show this change.
+2. **Deploy previews are OFF by design, not broken.** Both #384 and #385 show
+   a preview deploy in state `error`, message *"Canceled build due to no
+   content change"*. That is `netlify.toml`'s `ignore =
+   "node scripts/netlify-should-build.mjs"`: previews are **opt-in** via
+   `[preview]` in a commit message, and `main` always builds. Deliberate, and
+   documented at length in that script. Nothing is misconfigured.
+3. **A preview would not have helped anyway.** A preview lives on
+   `deploy-preview-385--tesseract2025.netlify.app`, a different origin from the
+   live site, and the Supabase session is held in origin-scoped
+   `localStorage`. The preview therefore opens logged out, and completing a
+   login is not something I can or should do on your behalf.
+
+So in-app verification of #385 needs you, and the cheapest route is simply to
+merge it and look — or to push one commit carrying `[preview]` if you want to
+see it before merging.
+
 ### Adjacent problems found, deliberately NOT fixed
 
 - **`src/lib/portfolio/holdings-parity.test.ts` has a load-dependent timeout.**
