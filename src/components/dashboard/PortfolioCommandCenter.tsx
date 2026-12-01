@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import { currentHoldings } from '../../lib/portfolio/currentHoldings'
+import { fetchLatestCloses } from '../../lib/market-data/latest-closes'
 import type { CockpitViewModel } from '../../types/cockpit'
 import type { DashboardItem } from '../../types/dashboard-item'
 import {
@@ -89,7 +90,35 @@ export function PortfolioCommandCenter({
         .order('date', { ascending: false, nullsFirst: false })
       if (error) throw error
       // Newest snapshot per asset only; see currentHoldings.
-      return currentHoldings(data as any[])
+      const rows = currentHoldings(data as any[])
+
+      /*
+       * F-013: the canonical closes, read in the SAME query as the holdings.
+       *
+       * `portfolio_holdings.price` is a carrying value -- median age 186 days
+       * on production -- and this surface derives a market value, a weight, a
+       * return AND an at-risk/opportunity verdict from it. Reading both here
+       * means the price and the position cannot settle at different moments.
+       *
+       * A failed close read is NOT fatal: the lines fall back to carrying
+       * values, and `classifyAllHoldings` then WITHHOLDS the return-derived
+       * verdict rather than stating one from a number it cannot date.
+       *
+       * RLS posture: unchanged. `price_history_cache` carries no
+       * `organization_id` and is not org-scoped -- a close is a fact about a
+       * security, not about a tenant -- and this reads it under its existing
+       * policy. The holdings read is untouched.
+       */
+      const symbols = [
+        ...new Set(
+          rows
+            .map(r => (r as any)?.assets?.symbol)
+            .filter((s: unknown): s is string => typeof s === 'string' && s.length > 0),
+        ),
+      ]
+      const closes = await fetchLatestCloses(symbols).catch(() => null)
+
+      return { rows, closes }
     },
   })
 
@@ -103,8 +132,9 @@ export function PortfolioCommandCenter({
   }, [viewModel, portfolioId])
 
   const classified = useMemo(() => {
-    if (!rawHoldings || rawHoldings.length === 0) return []
-    return classifyAllHoldings(rawHoldings, portfolioItems)
+    const rows = rawHoldings?.rows
+    if (!rows || rows.length === 0) return []
+    return classifyAllHoldings(rows, portfolioItems, { closes: rawHoldings?.closes ?? null })
   }, [rawHoldings, portfolioItems])
 
   const attentionGroups = useMemo(() => getPortfolioAttentionGroups(classified), [classified])
@@ -134,7 +164,7 @@ export function PortfolioCommandCenter({
     )
   }
 
-  if (!rawHoldings || rawHoldings.length === 0) {
+  if (!rawHoldings || rawHoldings.rows.length === 0) {
     return (
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/60 px-4 py-6 text-center">
         <p className="text-[12px] text-gray-500 dark:text-gray-400">No holdings for {portfolioName}.</p>
