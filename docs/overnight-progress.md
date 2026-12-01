@@ -23,10 +23,12 @@ two are new.
 
 | # | What | Required checks |
 |---|---|---|
-| #380 | A provider not licensed for sharing **cannot** write the shared price cache | re-running after a stale-base fix |
+| #380 | A provider not licensed for sharing **cannot** write the shared price cache | **green** (after a stale-base fix) |
 | #381 | C-1: a price too old to be evidence cannot size a commitment | **green** |
 | #382 | F-017: an author can retrieve their own thoughts | **green** |
-| #383 | F-013 Phase A: one canonical current-price authority | pending |
+| #383 | F-013 Phase A: one canonical current-price authority | **green** |
+
+All four are green on all five required checks.
 
 The honest headline on F-013: **Phase A ships the authority, and no consumer
 calls it yet.** The four-price disagreement is still on screen. That wiring is
