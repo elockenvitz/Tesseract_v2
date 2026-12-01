@@ -45,6 +45,12 @@ import {
   estimateRequestCost,
 } from "../_shared/platform-ai.ts";
 import { resolveOrgForRequest } from "../_shared/attribution-org.ts";
+import {
+  applyContentBlockDelta,
+  countDroppedThinkingBlocks,
+  sanitizeAssistantContentForReplay,
+  userFacingProviderError,
+} from "../_shared/anthropic-blocks.ts";
 import { gradeTradesFromEvidence, PROOF_PHRASE } from "../_shared/execution-proof.ts";
 import {
   type ToolStatus,
@@ -886,9 +892,17 @@ Deno.serve(async (req) => {
     );
 
   } catch (error) {
+    // The RAW message stays in the function log — it is the only place a
+    // provider validation string is useful. What crosses the wire to the
+    // user is translated where we have a translation, because F-020 put
+    // "messages.1.content.0.thinking: each thinking block must contain
+    // thinking" on a user's screen. This runs AFTER looksLikeAuthFailure
+    // has already matched on the raw text, so admin notifications for a
+    // dead key are unaffected.
+    const raw = (error as Error).message || "";
     console.error("AI Chat Error:", error, JSON.stringify(timings));
     return new Response(
-      JSON.stringify({ error: (error as Error).message || "An error occurred" }),
+      JSON.stringify({ error: userFacingProviderError(raw) || raw || "An error occurred" }),
       { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
@@ -3787,13 +3801,15 @@ async function streamAnthropicOnce(
         const block = blocks.get(payload.index);
         const delta = payload.delta;
         if (!block || !delta) break;
-        if (delta.type === "text_delta") {
-          block.text = (block.text ?? "") + (delta.text ?? "");
-          onText(delta.text ?? "");
-        } else if (delta.type === "input_json_delta") {
+        // `applyContentBlockDelta` owns every delta type, including
+        // `thinking_delta` and `signature_delta`. Their absence here was
+        // F-020: a thinking block left empty AND unsigned, which the API
+        // refuses when the tool-use loop echoes the turn back. See
+        // _shared/anthropic-blocks.ts for the full account.
+        const emit = applyContentBlockDelta(block, delta);
+        if (emit) onText(emit);
+        if (delta.type === "input_json_delta") {
           partial.set(payload.index, (partial.get(payload.index) ?? "") + (delta.partial_json ?? ""));
-        } else if (delta.type === "citations_delta" && delta.citation) {
-          block.citations = [...(block.citations ?? []), delta.citation];
         }
         break;
       }
@@ -4005,7 +4021,22 @@ async function callAnthropicWithLoop(opts: {
 
     // Execute each tool call, then push the assistant message + a user
     // message with all tool_results back into the conversation.
-    messages.push({ role: "assistant", content: data.content });
+    //
+    // The assistant turn is echoed back AS RECEIVED — that is the API's
+    // documented requirement, and thinking blocks must travel with the
+    // tool_use block they preceded. `sanitizeAssistantContentForReplay`
+    // returns the same array unless a thinking block arrived with neither
+    // text nor a signature, in which case sending it is a guaranteed 400
+    // that would discard this turn's tool results too. It is a backstop
+    // below the delta handling, not a substitute for it.
+    const dropped = countDroppedThinkingBlocks(data.content);
+    if (dropped > 0) {
+      console.error(
+        "ai-chat: dropped %d unreplayable thinking block(s) at tool iteration %d — a content_block delta type is going unhandled",
+        dropped, iter,
+      );
+    }
+    messages.push({ role: "assistant", content: sanitizeAssistantContentForReplay(data.content) });
 
     const toolResults: any[] = [];
     for (const tu of toolUseBlocks) {
