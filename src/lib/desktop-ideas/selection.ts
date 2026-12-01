@@ -346,9 +346,40 @@ function legsOf(item: ScoredFeedItem | null): IdeasSelection['legs'] {
   return out.length ? out : null
 }
 
+/**
+ * The book a card's claim belongs to, where the card states one.
+ *
+ * ── What this replaced, and why it mattered ──────────────────────────────
+ *
+ * This was
+ * `(card as unknown as { books?: { id?: string; name?: string }[] }).books?.[0]`.
+ * `SignalCard` has never declared a `books` field and no builder has ever
+ * emitted one, so the expression evaluated to `undefined` for every card of
+ * every family -- and the `as unknown` cast is precisely what stopped the
+ * typechecker from reporting it. It had been dead since `ea616710`
+ * (11 Sep 2026).
+ *
+ * The consequence was not a missing label. Every selection carried
+ * `portfolioId: null`, so `AssetWorkspace` called
+ * `primaryPosition(positions, null)` -- which returns `positions[0]`, the
+ * LARGEST stake across all books -- and the decision pane then named that
+ * book as the one the request was for. On a Global Equity Core request for
+ * MSFT it named Concentrated Quality (94,107 shares against 20,119) and
+ * measured the proposal against Concentrated Quality's weight, turning an
+ * increase into an apparent two-thirds cut.
+ *
+ * `card.book` is now a declared, typed field, so a card that stops emitting
+ * it fails a test rather than silently resolving to null.
+ */
+function bookOf(card: AttentionEntry['card']): { id: string | null; name: string | null } {
+  const book = card.book
+  if (!book) return { id: null, name: null }
+  return { id: book.id ?? null, name: book.name ?? null }
+}
+
 export function selectionFor(entry: AttentionEntry): IdeasSelection {
   const card = entry.card
-  const book = (card as unknown as { books?: { id?: string; name?: string }[] }).books?.[0]
+  const book = bookOf(card)
   return {
     family: entry.family,
     origin: 'ideas',
@@ -361,8 +392,8 @@ export function selectionFor(entry: AttentionEntry): IdeasSelection {
     legs: entry.family === 'post' ? legsOf(entry.item) : null,
     assetId: card.entity?.kind === 'asset' ? card.entity.id : null,
     symbol: card.entity?.ticker ?? null,
-    portfolioId: book?.id ?? null,
-    portfolioName: book?.name ?? null,
+    portfolioId: book.id,
+    portfolioName: book.name,
     why: {
       headline: card.headline,
       reason: card.provenance?.reason ?? null,

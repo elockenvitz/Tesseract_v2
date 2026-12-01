@@ -71,7 +71,8 @@ export function buildRecommendationCard(input: RecommendationInput): CardResult 
   return gate('recommendation', () => {
     const {
       id, assetId, symbol, action, proposedWeightPct, currentWeightPct,
-      currentWeightAsOf, rationale, recommendedBy, portfolioName, createdAt,
+      currentWeightAsOf, rationale, recommendedBy, portfolioId, portfolioName,
+      createdAt,
     } = input
     const entity = symbol || assetId
 
@@ -180,6 +181,23 @@ export function buildRecommendationCard(input: RecommendationInput): CardResult 
         name: input.companyName || symbol,
         ticker: symbol,
       },
+      /*
+       * The book this request is for, as identity rather than as the chip
+       * below.
+       *
+       * A recommendation is the clearest per-book claim in the product: one
+       * idea reaching two books produces two decision requests, answered
+       * separately -- which is the reason `recommendationInputFrom` keys the
+       * card on the REQUEST and not the idea. The headline, the provenance
+       * sentence and the first `context` chip have all named this book in
+       * words since the card was written; what was missing was the id, so the
+       * surface the card opens could not tell which book it had been handed.
+       *
+       * `portfolioId` is non-optional on `RecommendationInput` and comes from
+       * `decision_requests.portfolio_id`, so this is the request's own book
+       * and never a book inferred from a position.
+       */
+      book: { id: portfolioId, name: portfolioName },
       // Declares that the two weights belong side by side — the feed supplies
       // the bars. Only when BOTH exist: `currentWeightPct` is null when the
       // name is new to the book, which is a real and different case, and a

@@ -465,6 +465,33 @@ export interface SignalCard {
    */
   prompt?: string
   entity: CardEntity
+  /**
+   * The ONE book this card's claim is about, as identity.
+   *
+   * ── Why this field exists ────────────────────────────────────────────────
+   *
+   * `selectionFor` used to resolve a card's portfolio with
+   * `(card as unknown as { books?: {id,name}[] }).books?.[0]`. No builder has
+   * ever emitted a `books` field and `SignalCard` never declared one, so the
+   * read returned `undefined` for every card of every family -- and the
+   * `as unknown` cast is what kept the typechecker from saying so. Every
+   * selection therefore carried `portfolioId: null`, and the surfaces
+   * downstream filled the hole with the LARGEST position across all books,
+   * which named Concentrated Quality on a Global Equity Core request and
+   * inverted the direction of the trade.
+   *
+   * So this is identity, not a label. `context` already carries the book's
+   * NAME as a presentation chip, and `lib/desktop-ideas/selection.ts`
+   * documents at length why branching on a presentation string is not
+   * allowed. An id and a name together are what a router may act on.
+   *
+   * Optional because most families argue about a name across the whole desk
+   * rather than about one book. Present means "this claim belongs to exactly
+   * this book". Absent means the card makes no per-book claim, and a consumer
+   * must represent that as UNKNOWN rather than substituting a book of its
+   * own choosing.
+   */
+  book?: PortfolioRef
   context: CardContextChip[]
   /** Omitted entirely, or `kind: 'none'`, unless the evidence changes the
    *  decision. Charts require an argument to appear, not an argument to
