@@ -66,7 +66,33 @@ describe('enforcement', () => {
     const r = normalizeSizing(ctx(stale))
     expect(r.is_valid).toBe(true)
     expect(r.price_verdict?.usable).toBe(false)
-    expect(r.price_verdict?.code).toBe('stale')
+    // C-1 split staleness into two tiers and this fixture is months old, so
+    // it is the severe one. What this case is about is that enforcement being
+    // OFF still renders a preview and still reports an unusable verdict, so
+    // it accepts either tier rather than pinning the one the literal date
+    // above happens to produce.
+    expect(r.price_verdict?.code).toMatch(/^(stale|severely_stale)$/)
+  })
+
+  it('reports the severe tier for a months-old price, not merely stale (C-1)', () => {
+    const r = normalizeSizing(ctx(stale))
+    expect(r.price_verdict?.code).toBe('severely_stale')
+  })
+
+  it('does not let allow_stale_basis admit a severely stale price (C-1)', () => {
+    // The contexts that commit money pass allow_stale_basis: true. Before
+    // C-1 that made this usable and the trade booked.
+    const r = normalizeSizing(ctx(stale, { allow_stale_basis: true }))
+    expect(r.price_verdict?.usable).toBe(false)
+    expect(r.price_verdict?.code).toBe('severely_stale')
+  })
+
+  it('still admits it under the separate explicit flag, for corrections', () => {
+    const r = normalizeSizing(
+      ctx(stale, { allow_stale_basis: true, allow_severely_stale_basis: true }),
+    )
+    expect(r.price_verdict?.usable).toBe(true)
+    expect(r.price_verdict?.gated).toBe(true)
   })
 
   it('refuses a stale price when enforced, and says why', () => {

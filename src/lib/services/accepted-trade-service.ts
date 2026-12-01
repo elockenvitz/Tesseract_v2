@@ -153,6 +153,14 @@ export interface CreateAcceptedTradeInput {
    * execute path does not.
    */
   allow_stale_basis?: boolean
+  /**
+   * C-1: admit a price past `SEVERE_STALE_AFTER_MS`. NOT implied by
+   * `allow_stale_basis`, and defaulted closed, so a commitment path that
+   * sets the flag above does not silently inherit this one. Only
+   * `createCorrectionTrade` sets it, because an old dated close is that
+   * path's legitimate subject.
+   */
+  allow_severely_stale_basis?: boolean
   source: AcceptedTradeSource
   decision_request_id?: string | null
   lab_variant_id?: string | null
@@ -265,6 +273,25 @@ function assertTradePriceIsBookable(input: CreateAcceptedTradeInput): void {
   const price = input.price_at_acceptance
   if (price == null || !(price > 0)) return
 
+  /*
+   * ── C-1: a correction is authorized for a severely stale basis ──────────
+   *
+   * Derived from the ROW, not from which function built the input. A trade
+   * carrying `corrects_accepted_trade_id` is re-booking a fill that genuinely
+   * happened at an old price, and that is the one case where a months-old
+   * dated close is the legitimate subject rather than a failure to refresh.
+   *
+   * Written this way because the first draft put the exemption only on
+   * `createCorrectionTrade`'s own flag, and a test immediately found the hole:
+   * a caller that writes a correction through `createAcceptedTrade` directly
+   * -- which the codebase does -- carried the correction id but not the flag,
+   * and was refused. An authorization that depends on the caller remembering
+   * to declare it is the shape of defect this whole lane is about.
+   *
+   * The explicit flag is still honoured, for an authorized exception that is
+   * not a correction. It is an OR, not a replacement.
+   */
+  const isCorrection = input.corrects_accepted_trade_id != null
   assertBookablePrice(
     input.asset_symbol ?? `asset ${input.asset_id}`,
     {
@@ -272,7 +299,10 @@ function assertTradePriceIsBookable(input: CreateAcceptedTradeInput): void {
       asOf: input.price_as_of ?? null,
       basis: input.price_basis ?? null,
     },
-    { allowStaleBasis: input.allow_stale_basis ?? false },
+    {
+      allowStaleBasis: input.allow_stale_basis ?? false,
+      allowSeverelyStaleBasis: (input.allow_severely_stale_basis ?? false) || isCorrection,
+    },
   )
 }
 
@@ -613,6 +643,8 @@ export interface CreateCorrectionTradeInput {
   price_as_of?: string | null
   /** Defaults to true. See `price_as_of`. */
   allow_stale_basis?: boolean
+  /** Defaults to true for a correction only. See `price_as_of` and C-1. */
+  allow_severely_stale_basis?: boolean
   /** Action override. Defaults to the original trade's action (most
    *  corrections are same-direction sizing tweaks). */
   action?: TradeAction
@@ -675,6 +707,18 @@ export async function createCorrectionTrade(
      * shares and no verifiable price is still refused at the boundary.
      */
     allow_stale_basis: input.allow_stale_basis ?? true,
+    /*
+     * C-1 narrowed `allow_stale_basis` so it no longer admits a price past
+     * SEVERE_STALE_AFTER_MS. This path has to opt back in EXPLICITLY, because
+     * it is the one place where a months-old dated close is the legitimate
+     * subject rather than a failure to refresh: the fill being corrected
+     * genuinely happened then, at that price.
+     *
+     * Spelled as its own flag rather than folded into the one above so that
+     * "corrections may use an old price" stays a decision somebody made here,
+     * visible in a diff, instead of a side effect of a shared default.
+     */
+    allow_severely_stale_basis: input.allow_severely_stale_basis ?? true,
     // Corrections keep the original's provenance bucket — they're
     // post-reconciliation touch-ups, not fresh inbox/simulation output.
     source: (original as any).source as AcceptedTradeSource,
@@ -1101,6 +1145,18 @@ export async function acceptFromInboxToAcceptedTrade(
      * rather than waved through -- `computed.price_gated` is true for every
      * book mark now, and `sized.priceWarning` carries the sentence the PM
      * sees. Undated-with-a-basis and unsourced are still refused outright.
+     *
+     * C-1: `allow_severely_stale_basis` is deliberately NOT set here, and
+     * that absence is the fix. This is a financial commitment boundary -- it
+     * writes shares, a notional and an assumed execution price -- so a dated
+     * price past SEVERE_STALE_AFTER_MS now REFUSES rather than being waved
+     * through by the flag above. The refusal carries the age and the as-of
+     * so the PM is told what is wrong and what to do, instead of receiving a
+     * confidently wrong share count.
+     *
+     * Adding the flag here would undo C-1. If a case ever genuinely needs
+     * it, the acknowledgment belongs in front of the user with the share and
+     * cash comparison attached, not as a default on this object.
      */
     price_basis: computed.price_basis ?? null,
     price_as_of: computed.price_as_of ?? null,
