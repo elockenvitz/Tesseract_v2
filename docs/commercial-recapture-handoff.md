@@ -1,0 +1,188 @@
+# Commercial recapture handoff
+
+For the separate video production session. Written 2026-12-01.
+
+**Nothing in this document modifies a commercial video or performs a capture.**
+It states which application surfaces changed, which are trustworthy to film,
+which are not yet, and what each one depends on.
+
+---
+
+## 1. The one-line answer
+
+**Do not resume capture yet.** Three blockers, in order of how much they would
+cost you if you filmed around them:
+
+1. **A partially valued portfolio still looks complete on screen.** The data to
+   say otherwise exists and no component reads it. Filming a portfolio total
+   that silently excludes unpriceable positions puts a wrong number in a
+   commercial.
+2. **ACT AI's multi-turn fix is merged but not deployed.** A tool-using
+   conversation still dies with a provider error on the second turn.
+3. **The pricing cutover is on PRs (#384, #385), not in production.** Every
+   priced surface you film today shows carrying values, not market prices.
+
+Blockers 2 and 3 are each one approval away. Blocker 1 is a UI change nobody
+has made yet.
+
+---
+
+## 2. What changed, and whether you can trust it
+
+"Corrected" below means the calculation is fixed and proved by tests.
+**It does not mean it is live** — see the Depends-on column.
+
+| Surface | State | Depends on |
+|---|---|---|
+| **Asset header pricing** | Corrected | #384/#385 merged + published |
+| **Valuation framework** | Corrected | #385 merged + published |
+| **Target proximity** | Corrected | #385 merged + published |
+| **Portfolio market values** | Corrected | #385 merged + published |
+| **Weights and concentration** | Corrected | #385 merged + published |
+| **Portfolio impact calculations** | **Provisional** | Trade Lab is not wired to the authority yet |
+| **Trade Lab simulation** | **Provisional** | same |
+| **Recommendation sizing** | **Provisional** | the rounding decision below |
+| **Decision context** | Corrected | #384 merged + published |
+| **Execution records** | Unchanged, and correct | nothing — safe to film now |
+| **ACT AI multi-turn** | **Blocked** | F-020 deploy approval |
+| **Quick Thoughts** | **Published and live** | nothing — safe to film now |
+
+### Safe to film today, with no further action
+
+- **Quick Thoughts.** F-017 is merged and published. An author can now retrieve
+  their own eligible thoughts through the Thoughts lens.
+- **Execution records.** Never had a pricing defect: a recorded execution price
+  is immutable and is not re-resolved.
+
+### Will change if you film it today and we merge tomorrow
+
+Everything in the "Corrected" rows. The numbers on screen will move — on the
+test fixture the portfolio total moves **+30%** when it switches from carrying
+values to market prices. Real books will move by their own amount, in their own
+direction. **A capture made before the cutover will not match a capture made
+after it**, so these have to be filmed on one side of it or the other.
+
+---
+
+## 3. The one that will bite: incomplete valuation looks complete
+
+This is the reason not to film portfolio surfaces yet, and it is subtle.
+
+A position the system cannot price contributes **0** to its own market value
+and **0** to the portfolio total. The remaining positions then divide a smaller
+total between them and their weights **sum to exactly 100%**.
+
+So a book that is 95% valued renders as a complete, confident portfolio. The
+arithmetic is right. The *claim* — "this is the whole book" — is wrong, and
+nothing on screen withdraws it.
+
+Measured on production right now, of 149 held symbols:
+
+| | |
+|---|---|
+| priced, close within 10 days | 144 |
+| close 99 days old | 1 — **AVB** |
+| no close at all | 3 — **ZOOM**, **SQ**, `CASH_USD` |
+
+`CASH_USD` is correctly exempt — a dollar is worth a dollar. **ZOOM and SQ are
+stale tickers**: the live symbols are `ZM` and `XYZ`. So two real securities in
+the book cannot be valued, and any portfolio holding them will quietly
+under-report.
+
+`Book.valuationComplete`, `unpricedCount` and `unpricedAssetIds` now carry
+this, and `Position.priceConcern` carries a sentence per line. **No component
+reads any of them.** Until one does, a portfolio capture is a capture of a
+number that does not say what it excludes.
+
+**If you want to film portfolios before that lands:** pick a book that holds
+none of AVB, ZOOM or SQ. Then every line prices from a close under 10 days old
+and the total is complete. That is a real option, not a workaround — most books
+qualify.
+
+---
+
+## 4. Does anything need EODHD?
+
+**No. Every surface above can be captured with synthetic data and the existing
+Yahoo-populated cache.**
+
+The canonical price comes from `price_history_cache`, which Yahoo already fills
+for 144 of 149 held symbols within 10 days. EODHD activation is *not* a
+dependency for any commercial capture, and it remains blocked on licensing
+anyway. Do not wait for it.
+
+---
+
+## 5. Preserve the historical investment stories
+
+The Apple, Microsoft and Nvidia narratives stay as they are. Specifically:
+
+- **A recorded execution price is never re-resolved.** What was paid is what
+  was paid. The lifecycle test asserts this directly: a confirmed execution of
+  412.35 stays 412.35 while NVDA trades at 492.57.
+- **An outcome is measured against the price on the decision day**, not
+  today's. Substituting the current price is look-ahead bias and would make
+  past decisions look better or worse than they were.
+- **Decision quality and execution quality are separate figures.** On the test
+  fixture: 20.1% of market movement since the decision, and 0.57% of execution
+  cost. They are facts about different people's work and must not be merged
+  into one number.
+- **Analyst-authored targets are not touched when the market moves.** A target
+  is a judgment with an author and a date.
+
+**Nothing was rewritten to make the commercial more persuasive, and nothing
+should be.** The AAPL mark of 228.50 against a 332.89 close is a real defect in
+the fixture because it was a real defect in production; it is preserved as
+evidence, not edited away.
+
+---
+
+## 6. The rounding decision, which affects what you can claim
+
+`round_direction: 'toward_zero'` is configured and never applied —
+`applyLotRounding` short-circuits on `lot_size <= 1` and rounds to nearest. The
+effect is that an approved target weight can be slightly **exceeded**: 40%
+becomes 40.043%, about $166 of extra AAPL.
+
+It is small. It matters here only because a commercial that says the system
+holds you to an approved weight would be overstating it by a hair. Either the
+claim is softened or the rounding is changed — **a decision, not a bug fix**,
+because changing it changes committed share counts on every trade.
+
+---
+
+## 7. Exact sequence to unblock a full capture
+
+1. **Approve the F-020 deploy** — run
+   [46652169007](https://github.com/elockenvitz/Tesseract_v2/actions/runs/46652169007),
+   currently `waiting`. Then run the four live checks (≤ $1, $0 spent so far).
+   → unblocks **ACT AI multi-turn**.
+2. **Decide the rounding question** (§6). → unblocks what you may *claim* about
+   **recommendation sizing**.
+3. **Surface valuation incompleteness** — one UI change reading
+   `valuationComplete` / `priceConcern`. → unblocks **portfolio values, weights
+   and concentration**.
+4. **Merge #384 and #385, then look at a screen before filming.**
+   → makes the corrected surfaces live.
+5. Wire Trade Lab to the authority. → unblocks **portfolio impact** and
+   **Trade Lab simulation**.
+
+Steps 1 and 2 are yours. Step 3 is a small change nobody has started. Step 4 is
+one approval. Step 5 is the largest remaining piece of engineering.
+
+---
+
+## 8. What this handoff does not claim
+
+Individual screens looking correct is not commercial readiness, and I have not
+inspected any rendered screen today — every statement above rests on tests and
+on read-only production queries, not on looking at the app.
+
+The narrative also has to hold *across* the sequence: an asset header price, the
+portfolio weight derived from it, the trade sized against it and the outcome
+measured from it must agree **on camera, in order**. The lifecycle acceptance
+test proves the calculation paths agree given one set of inputs. It does not
+prove the *screens* agree, because no screen was opened.
+
+**That walkthrough — one book, one instrument, header to outcome, eyes on each
+screen — has not been done and should be the last gate before capture.**
