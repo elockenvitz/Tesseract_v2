@@ -34,9 +34,51 @@
  * weight and no other financial property: no price to compare, no thesis to
  * review, no target to miss. Classification goes through the shared
  * `isCashLine` predicate rather than a fourth local copy of the symbol list.
+ *
+ * ── The price a weight is computed FROM (F-013) ───────────────────────────
+ *
+ * `portfolio_holdings.price` is a CARRYING VALUE: whatever the position was
+ * marked at when the book was uploaded or when `apply_trade_to_holdings` last
+ * touched it. Measured on production the median current mark is 186 days old,
+ * and 1,098 of 1,204 positions are marked more than 30 days ago.
+ *
+ * This module used to treat that column as the current market price. Every
+ * number it produces -- market value, weight, cash percentage, unrealised
+ * gain -- was therefore a figure about a book as it stood months ago,
+ * presented as a figure about the book today. It is also one of the four
+ * prices that appeared on one screen for one instrument: the book mark and
+ * `assets.current_price` at 385.20 while the asset header said 487.20 and the
+ * recommendation card said 492.57.
+ *
+ * So the carrying value is no longer read as a current price. It is offered
+ * to `resolveCurrentPrice` as the `bookMark` candidate, ranked below a stored
+ * close, and whatever the authority returns arrives with its origin, its
+ * as-of and its freshness attached. A caller that supplies no closes still
+ * gets the same NUMBERS as before -- but now labelled `book_mark` and aged,
+ * instead of silently passing as the market.
+ *
+ * Cash is exempt and goes nowhere near the authority: a dollar is worth a
+ * dollar, it has no market price to be stale, and asking for one would
+ * produce a refusal for every cash line in the book.
+ *
+ * ── Why the book reports its own completeness ─────────────────────────────
+ *
+ * A weight is `marketValue / totalValue`, so a position the authority will
+ * not price contributes 0 to both. The remaining lines then divide the whole
+ * of a SMALLER total between them and sum to a confident-looking 100%. The
+ * book therefore carries `valuationComplete`, `unpricedCount` and
+ * `unpricedAssetIds`, so a surface can say "partial" rather than implying it
+ * has valued everything.
  */
 
 import { isCashLine } from '../signals/instruments'
+import {
+  resolveCurrentPrice,
+  type PriceCandidates,
+  type PriceFreshness,
+  type PriceOrigin,
+} from '../pricing/authority'
+import type { CachedClose } from '../outcomes/current-price'
 
 export interface HoldingRow {
   portfolio_id: string
@@ -72,6 +114,26 @@ export interface Position {
   /** The upload this line came from. Weights are only as current as the book. */
   asOf: string | null
   isCash: boolean
+
+  // ── Provenance of `price`, from the pricing authority ──────────────────
+  // Present on every line so a surface cannot read the number without being
+  // able to see what it is. Cash reports 'book_mark' at par.
+
+  /** Which store the mark came from. 'book_mark' is the carrying value. */
+  priceOrigin: PriceOrigin
+  /** When the mark was TRUE, not when it was read. Null only if undated. */
+  priceAsOf: string | null
+  priceFreshness: PriceFreshness
+  /** Days between `priceAsOf` and now. Null when undated. */
+  priceAgeDays: number | null
+  /** One sentence to show beside the figure, or null when nothing is wrong. */
+  priceConcern: string | null
+  /**
+   * False when the authority would not price this line at all. `marketValue`
+   * and `weightPct` are 0 in that case -- NOT because the position is worth
+   * nothing, but because nothing could say what it is worth.
+   */
+  priced: boolean
 }
 
 export interface Book {
@@ -85,6 +147,50 @@ export interface Book {
   positionCount: number
   /** Newest upload date across the book. */
   asOf: string | null
+
+  // ── Valuation completeness ─────────────────────────────────────────────
+
+  /**
+   * True only when every non-cash line got a price.
+   *
+   * When false, `totalValue` is the value of PART of the book and every
+   * `weightPct` is a share of that part. The weights will still sum to 100,
+   * which is exactly why this flag exists: the arithmetic cannot signal its
+   * own incompleteness, so the book has to.
+   */
+  valuationComplete: boolean
+  /** Non-cash lines the authority would not price. */
+  unpricedCount: number
+  /** Which ones, so a surface can name them instead of saying "some". */
+  unpricedAssetIds: string[]
+  /**
+   * The oldest `priceAsOf` across priced non-cash lines.
+   *
+   * A book's valuation is only as current as its WORST mark, not its newest.
+   * Reporting the newest is how a book marked mostly in June looks current
+   * because one line was touched today.
+   */
+  oldestMarkAsOf: string | null
+}
+
+/**
+ * The canonical marks a caller already holds, offered to the valuation.
+ *
+ * Deliberately NOT a fetch. `buildBook` stays pure and synchronous, so it
+ * cannot become a hidden request and cannot disagree with the cache the
+ * caller read. `fetchLatestCloses` is the intended source of `closes`.
+ *
+ * Omitting it is legitimate and does not change any number: every line falls
+ * to its `bookMark` candidate, which is what this module read before F-013.
+ * What it DOES change is that the line now says so -- `priceOrigin` is
+ * `'book_mark'` and `priceFreshness` reports its real age -- rather than the
+ * carrying value passing silently as the market.
+ */
+export interface BookMarks {
+  /** Newest stored close per SYMBOL, as `fetchLatestCloses` returns it. */
+  closes?: ReadonlyMap<string, CachedClose> | null
+  /** One clock reading for the whole book, so no two lines age differently. */
+  now?: number
 }
 
 const num = (v: unknown): number => {
@@ -122,22 +228,27 @@ export function currentRows(rows: readonly HoldingRow[]): HoldingRow[] {
  * Large Cap Growth and 4.0% of Vision Fund 5K), so a position is identified by
  * (asset, portfolio) and never by asset alone.
  */
-export function buildBook(portfolioId: string, rows: readonly HoldingRow[]): Book {
+export function buildBook(
+  portfolioId: string,
+  rows: readonly HoldingRow[],
+  marks: BookMarks = {},
+): Book {
   const mine = currentRows(rows).filter(r => r.portfolio_id === portfolioId)
+  const now = marks.now ?? Date.now()
 
-  const priced = mine.map(r => {
+  const valued = mine.map(r => {
     const symbol = r.assets?.symbol ?? null
     const shares = num(r.shares)
-    const price = num(r.price)
-    return { row: r, symbol, shares, price, marketValue: shares * price }
+    const mark = markFor(r, symbol, marks, now)
+    return { row: r, symbol, shares, mark, marketValue: shares * mark.price }
   })
 
-  const totalValue = priced.reduce((s, p) => s + p.marketValue, 0)
-  const cashValue = priced
+  const totalValue = valued.reduce((s, p) => s + p.marketValue, 0)
+  const cashValue = valued
     .filter(p => isCashLine(p.symbol))
     .reduce((s, p) => s + p.marketValue, 0)
 
-  const positions: Position[] = priced.map(p => {
+  const positions: Position[] = valued.map(p => {
     const isCash = isCashLine(p.symbol)
     return {
       portfolioId,
@@ -146,7 +257,7 @@ export function buildBook(portfolioId: string, rows: readonly HoldingRow[]): Boo
       companyName: p.row.assets?.company_name ?? null,
       sector: p.row.assets?.sector ?? null,
       shares: p.shares,
-      price: p.price,
+      price: p.mark.price,
       // Cash is held at par, and on real uploads `cost` on a cash line is the
       // total balance rather than a per-share figure -- reading it produced a
       // ten-quadrillion-dollar cost basis. Null means "not a meaningful
@@ -156,8 +267,16 @@ export function buildBook(portfolioId: string, rows: readonly HoldingRow[]): Boo
       weightPct: totalValue > 0 ? (p.marketValue / totalValue) * 100 : 0,
       asOf: p.row.date ?? null,
       isCash,
+      priceOrigin: p.mark.origin,
+      priceAsOf: p.mark.asOf,
+      priceFreshness: p.mark.freshness,
+      priceAgeDays: p.mark.ageDays,
+      priceConcern: p.mark.concern,
+      priced: p.mark.priced,
     }
   }).sort((a, b) => b.weightPct - a.weightPct || a.assetId.localeCompare(b.assetId))
+
+  const unpriced = positions.filter(p => !p.isCash && !p.priced)
 
   return {
     portfolioId,
@@ -167,6 +286,111 @@ export function buildBook(portfolioId: string, rows: readonly HoldingRow[]): Boo
     cashPct: totalValue > 0 ? (cashValue / totalValue) * 100 : 0,
     positionCount: positions.filter(p => !p.isCash).length,
     asOf: mine.reduce<string | null>((m, r) => (r.date && (!m || r.date > m) ? r.date : m), null),
+    valuationComplete: unpriced.length === 0,
+    unpricedCount: unpriced.length,
+    // Sorted so the list is stable between loads -- a set of names that
+    // reorders on every render reads as though it is changing.
+    unpricedAssetIds: unpriced.map(p => p.assetId).sort(),
+    oldestMarkAsOf: positions.reduce<string | null>(
+      (m, p) =>
+        !p.isCash && p.priced && p.priceAsOf && (!m || p.priceAsOf < m) ? p.priceAsOf : m,
+      null,
+    ),
+  }
+}
+
+/**
+ * The current mark for one holding line, and where it came from.
+ *
+ * Cash short-circuits: a dollar is worth a dollar. Asking the authority for a
+ * market price for CASH_USD would be refused for every cash line in the book,
+ * which would report three of the nine production portfolios -- the ones that
+ * are 100% cash -- as entirely unvalued.
+ *
+ * Everything else goes through `resolveCurrentPrice` for the `valuation`
+ * purpose. The carrying value is offered as `bookMark`, dated by the upload
+ * it came from, and a stored close outranks it. There is no local ladder
+ * here: this function decides nothing except which candidates exist.
+ */
+function markFor(
+  row: HoldingRow,
+  symbol: string | null,
+  marks: BookMarks,
+  now: number,
+): {
+  price: number
+  origin: PriceOrigin
+  asOf: string | null
+  freshness: PriceFreshness
+  ageDays: number | null
+  concern: string | null
+  priced: boolean
+} {
+  const bookPrice = num(row.price)
+
+  if (isCashLine(symbol)) {
+    return {
+      price: bookPrice,
+      origin: 'book_mark',
+      asOf: row.date ?? null,
+      // Par is not an observation that can age. 'fresh' would claim a market
+      // price we never had; this is the honest reading for a balance.
+      freshness: 'fresh',
+      ageDays: 0,
+      concern: null,
+      priced: true,
+    }
+  }
+
+  const close = symbol ? marks.closes?.get(symbol) : null
+  const candidates: PriceCandidates = {
+    storedClose: close?.date
+      ? {
+          price: close.close,
+          effectiveAt: close.date,
+          origin: 'stored_close',
+          provider: 'tesseract',
+          session: 'regular_close',
+        }
+      : null,
+    bookMark:
+      bookPrice > 0
+        ? {
+            price: bookPrice,
+            // The upload date is a real as-of for a carrying value: it is
+            // when the book asserted this mark. It is NOT a market
+            // observation time, which is why the origin says so.
+            effectiveAt: row.date ?? null,
+            origin: 'book_mark',
+            provider: 'tesseract',
+          }
+        : null,
+  }
+
+  const r = resolveCurrentPrice(candidates, 'valuation', { now })
+
+  if (r.state === 'refused' || r.state === 'unavailable') {
+    return {
+      price: 0,
+      origin: 'book_mark',
+      asOf: row.date ?? null,
+      freshness: 'undated',
+      ageDays: null,
+      concern: r.concern,
+      // The line exists and has shares; what is missing is a price. Zero here
+      // is the ABSENCE of a valuation, and `priced: false` is what says so.
+      priced: false,
+    }
+  }
+
+  return {
+    price: r.price.price,
+    origin: r.price.origin,
+    asOf: r.price.effectiveAt,
+    freshness: r.price.freshness,
+    ageDays: r.price.ageDays,
+    concern: r.state === 'ok' ? null : r.concern,
+    priced: true,
   }
 }
 
@@ -178,7 +402,10 @@ export function buildBook(portfolioId: string, rows: readonly HoldingRow[]): Boo
  * another book's position, and the same asset genuinely carries different
  * weights in different books.
  */
-export function weightsByAsset(rows: readonly HoldingRow[]): Map<string, Map<string, number>> {
+export function weightsByAsset(
+  rows: readonly HoldingRow[],
+  marks: BookMarks = {},
+): Map<string, Map<string, number>> {
   const byPortfolio = new Map<string, HoldingRow[]>()
   for (const r of currentRows(rows)) {
     const list = byPortfolio.get(r.portfolio_id) ?? []
@@ -186,9 +413,13 @@ export function weightsByAsset(rows: readonly HoldingRow[]): Map<string, Map<str
     byPortfolio.set(r.portfolio_id, list)
   }
 
+  // One clock for every book, so the same asset in two portfolios cannot be
+  // judged against two different "now"s and come back at two freshnesses.
+  const pinned: BookMarks = { ...marks, now: marks.now ?? Date.now() }
+
   const out = new Map<string, Map<string, number>>()
   for (const [pid, list] of byPortfolio) {
-    for (const p of buildBook(pid, list).positions) {
+    for (const p of buildBook(pid, list, pinned).positions) {
       const perPortfolio = out.get(p.assetId) ?? new Map<string, number>()
       perPortfolio.set(pid, p.weightPct)
       out.set(p.assetId, perPortfolio)
@@ -206,9 +437,12 @@ export function weightsByAsset(rows: readonly HoldingRow[]): Map<string, Map<str
  * so the answer is the biggest single-book stake, and callers that need the
  * breakdown read `weightsByAsset` instead.
  */
-export function largestWeightByAsset(rows: readonly HoldingRow[]): Record<string, number> {
+export function largestWeightByAsset(
+  rows: readonly HoldingRow[],
+  marks: BookMarks = {},
+): Record<string, number> {
   const out: Record<string, number> = {}
-  for (const [assetId, perPortfolio] of weightsByAsset(rows)) {
+  for (const [assetId, perPortfolio] of weightsByAsset(rows, marks)) {
     const max = Math.max(...perPortfolio.values())
     if (Number.isFinite(max) && max > 0) out[assetId] = max
   }

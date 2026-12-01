@@ -25,6 +25,7 @@ import { useAuth } from './useAuth'
 import { useOrganization } from '../contexts/OrganizationContext'
 import { buildBook, currentRows, type Book, type HoldingRow, type Position } from '../lib/portfolio/holdings'
 import { selectCurrentLadders, type TargetRow } from '../lib/signals/current-ladder'
+import { fetchLatestCloses } from '../lib/market-data/latest-closes'
 import { CORE_SECTIONS } from '../lib/desktop-research'
 import { EMPTY_FRAME, type PositionFrame } from '../lib/desktop-portfolio/model'
 import { fetchLatestBenchmarkWeights } from '../lib/holdings/benchmark-latest-query'
@@ -96,6 +97,24 @@ export function usePortfolioList() {
  * `workflow_id` are revoked from `authenticated` at the column level, and
  * requesting one of them fails the WHOLE holdings query rather than blanking a
  * field -- the failure mode the legacy PortfolioTab documents.
+ *
+ * ── Why the closes are read here (F-013) ─────────────────────────────────
+ *
+ * `portfolio_holdings.price` is a carrying value, not a market price: the
+ * median production mark is 186 days old. Valuing the book from it reports
+ * what the book was worth months ago as what it is worth now, and every
+ * weight, cash percentage and concentration figure inherits that.
+ *
+ * So the canonical stored closes are read inside the SAME query as the
+ * holdings and handed to `buildBook`, which asks the pricing authority to
+ * choose between them. One cache entry, one resolution -- not a second query
+ * that can settle at a different moment and leave the valuation disagreeing
+ * with itself.
+ *
+ * RLS posture: unchanged. `price_history_cache` carries no `organization_id`
+ * and is not org-scoped -- a close is a fact about a security, not about a
+ * tenant -- and this reads it under its existing policy. The holdings read is
+ * untouched and still scoped by `portfolio_id` under that table's own policy.
  */
 export function useBook(portfolioId: string | null) {
   const { data, isLoading } = useQuery<Book | null>({
@@ -109,7 +128,26 @@ export function useBook(portfolioId: string | null) {
         .eq('portfolio_id', portfolioId!)
         .order('date', { ascending: false, nullsFirst: false })
       if (error) throw new Error(error.message)
-      return buildBook(portfolioId!, (data ?? []) as unknown as HoldingRow[])
+
+      const rows = (data ?? []) as unknown as HoldingRow[]
+      // Only the names actually held now: a superseded snapshot's symbol does
+      // not need a price, and asking for one widens the read for nothing.
+      const symbols = [
+        ...new Set(
+          currentRows(rows)
+            .filter(r => r.portfolio_id === portfolioId)
+            .map(r => r.assets?.symbol)
+            .filter((s): s is string => !!s),
+        ),
+      ]
+
+      // A failed close read is NOT fatal, and must not be. The book falls back
+      // to its carrying values -- what it did before F-013 -- except that every
+      // line now reports `book_mark` and its real age, so the degradation is
+      // visible rather than silent.
+      const closes = await fetchLatestCloses(symbols).catch(() => null)
+
+      return buildBook(portfolioId!, rows, { closes })
     },
   })
 
