@@ -1172,7 +1172,7 @@ export function AssetWorkspacePane({
             the target-reached card.
           */}
           {orientation}
-          <DecisionBand data={data} position={position} symbol={symbol} onOpenDecisions={openDecisionsLens} />
+          <DecisionBand data={data} symbol={symbol} onOpenDecisions={openDecisionsLens} />
           {lead}
           {/*
             `items-start` so a two-row panel does not stretch to the height
@@ -1208,10 +1208,35 @@ export function AssetWorkspacePane({
  * invented from a partial ladder.
  */
 export function DecisionBand({
-  data, position, symbol, onOpenDecisions,
+  data, symbol, onOpenDecisions,
 }: {
-  data: { decisions: AssetDecisionRow[]; liveIdeas: AssetLiveIdea[]; target: number | null; spot: number | null; ladder: any }
-  position: AssetPosition | null
+  data: {
+    decisions: AssetDecisionRow[]
+    liveIdeas: AssetLiveIdea[]
+    target: number | null
+    spot: number | null
+    ladder: any
+    /**
+     * Every book's line in this asset, so "against the book" can measure the
+     * REQUEST's book.
+     *
+     * Added because the band was handed `position` only -- which is
+     * `primaryPosition(positions, portfolioId)`, i.e. the largest stake
+     * across all books whenever the reader arrived without one. The band was
+     * then stating that book's weight as the weight the request would change.
+     */
+    positions: AssetPosition[]
+  }
+  /*
+   * There is deliberately no `position` prop any more.
+   *
+   * The band used to take the position IN VIEW -- the book the reader arrived
+   * from, or the largest book when they arrived from none -- and state its
+   * weight as the weight this request would change. Removing the prop rather
+   * than leaving it unused is the point: the band's only legitimate subject
+   * is the request's own book, and a surface that cannot see the in-view
+   * position cannot quietly fall back to it again.
+   */
   symbol: string | null
   /* Required, not optional. The predecessor was an optional `onOpenLegacy`
      that no host passed, which made the band's only button inert on the one
@@ -1220,6 +1245,35 @@ export function DecisionBand({
 }) {
   const pending = data.decisions.find(d => (d.status ?? '').toLowerCase() === 'pending')
   if (!pending) return null // no request waiting: the hero is absent, not an empty box
+
+  /*
+   * ── The book this request is actually for ────────────────────────────────
+   *
+   * `decision_requests.portfolio_id` travels on `AssetDecisionRow` and always
+   * has: all 122 requests in production carry one. So the request's own book
+   * is known, and its line in this asset is found by id.
+   *
+   * The against-the-book line used to read `position.portfolioName` and
+   * `position.weightPct` -- the position IN VIEW. Where the reader arrived
+   * without a book that is `positions[0]`, and `useAssetWorkspace` sorts
+   * positions largest-stake-first, so it was systematically the biggest book
+   * rather than the relevant one. For MSFT that is Concentrated Quality at
+   * 94,107 shares against Global Equity Core's 20,119 -- and the band
+   * reported Concentrated Quality's 14.50% as the weight a Global Equity Core
+   * request would move, inverting the direction of the trade.
+   *
+   * The false branch of that same line already said "the book this request is
+   * for", so the intent was never in doubt; only the subject was wrong.
+   *
+   * Three outcomes, all stated rather than implied:
+   *   book known + held      the weight, named with its book
+   *   book known + not held   not held IN THAT BOOK
+   *   book not recorded       no comparison is claimed at all
+   */
+  const requestPosition = pending.portfolioId
+    ? data.positions.find(p => p.portfolioId === pending.portfolioId) ?? null
+    : null
+  const requestBookName = pending.portfolioName ?? requestPosition?.portfolioName ?? null
 
   const spot = data.spot
   const toSpot = data.target != null && spot != null && spot > 0
@@ -1270,9 +1324,11 @@ export function DecisionBand({
         <div data-testid="against-book">
           <p className={EYEBROW}>Against the book</p>
           <p className="mt-0.5 text-[13px] text-gray-700 dark:text-gray-300">
-            {position && position.weightPct != null
-              ? `${position.portfolioName} carries ${position.weightPct.toFixed(2)}% against it.`
-              : 'Not held in the book this request is for.'}
+            {!pending.portfolioId
+              ? 'This request does not record which book it is for, so its position cannot be compared.'
+              : requestPosition && requestPosition.weightPct != null
+                ? `${requestBookName ?? 'This book'} carries ${requestPosition.weightPct.toFixed(2)}% against it.`
+                : `Not held in ${requestBookName ?? 'the book this request is for'}.`}
           </p>
         </div>
       </div>

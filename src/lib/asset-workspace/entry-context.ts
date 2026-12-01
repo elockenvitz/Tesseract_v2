@@ -248,6 +248,17 @@ export interface RecommendationRow {
   rationale?: unknown
   recommendedBy?: unknown
   createdAt?: unknown
+  /**
+   * The book the REQUEST is for, from `decision_requests.portfolio_id`.
+   *
+   * Read as a fallback for a selection that carries no book -- see
+   * `entryContextFor`. It is the request's own portfolio, copied from the
+   * producer row the card was built from, so reading it here is the same
+   * "copy the producer's figure" rule the rest of this module follows and
+   * NOT a second opinion about which book a reader is in.
+   */
+  portfolioId?: unknown
+  portfolioName?: unknown
 }
 
 /**
@@ -347,6 +358,31 @@ export function entryContextFor(input: {
    */
   const intent: EntryIntent = event ? declared : workflow ? 'work' : 'general'
 
+  /*
+   * ── The book, from the selection or from the request behind it ───────────
+   *
+   * Two sources, one subject. `selection.portfolioId` is what the card
+   * declared through `card.book`; the producer row is where that same figure
+   * came from. Reading the row as a fallback closes the case where a card
+   * reaches this boundary without a book but its row has one, and it cannot
+   * introduce a different book, because the row IS the request.
+   *
+   * There is deliberately no third fallback. The surfaces below used to
+   * supply one -- the portfolio of whichever position happened to be in view,
+   * which is the largest stake across all books -- and that fabricated a
+   * plausible wrong answer instead of reporting an absent one. Null here
+   * means "not recorded", and every consumer must render it as unknown.
+   *
+   * Only the recommendation row carries a single book. A target breach names
+   * `heldIn`, which is every book holding the name and therefore not one
+   * book's claim, so it is not read here.
+   */
+  const rowBook = declared === 'decision'
+    ? (row as RecommendationRow | null | undefined) ?? null
+    : null
+  const portfolioId = str(selection.portfolioId) ?? str(rowBook?.portfolioId)
+  const portfolioName = str(selection.portfolioName) ?? str(rowBook?.portfolioName)
+
   return {
     intent,
     assetId,
@@ -360,8 +396,8 @@ export function entryContextFor(input: {
     why: selection.why?.headline
       ? { headline: selection.why.headline, reason: str(selection.why.reason) }
       : null,
-    portfolioId: str(selection.portfolioId),
-    portfolioName: str(selection.portfolioName),
+    portfolioId,
+    portfolioName,
     decisionId: str(input.decisionId),
     workflow,
     event,

@@ -181,14 +181,16 @@ function Band({
 }
 
 /** A figure over its label, with the label carrying the source. */
-function Figure({ value, label, source, tone }: {
+function Figure({ value, label, source, tone, testId }: {
   value: string
   label: string
   source: string | null
   tone?: 'good'
+  /** Optional, for the figures a test needs to address individually. */
+  testId?: string
 }) {
   return (
-    <div data-slot="entry-figure">
+    <div data-slot="entry-figure" data-testid={testId}>
       <p className={clsx(
         'font-mono text-[16px] font-semibold tabular-nums leading-tight',
         tone === 'good' ? 'text-emerald-700 dark:text-emerald-400' : 'text-gray-900 dark:text-gray-100',
@@ -560,15 +562,51 @@ function DecisionPrep({ context, event, facts, actions, now }: {
   now: number
 }) {
   const symbol = context.symbol ?? 'this name'
-  const book = context.portfolioName ?? facts.position?.portfolioName ?? null
+  /*
+   * The request's OWN book, and nothing else.
+   *
+   * This was `context.portfolioName ?? facts.position?.portfolioName`. The
+   * second operand is the book of whichever position is in view, which is
+   * `primaryPosition(positions, portfolioId)` -- the LARGEST stake across all
+   * books whenever no book was carried. And no book was ever carried, because
+   * `selectionFor` resolved it from a `books` field that `SignalCard` never
+   * declared.
+   *
+   * So the fallback did not degrade, it fabricated: a Global Equity Core
+   * request for MSFT was headlined "in Concentrated Quality", and the
+   * against-the-book line measured it against Concentrated Quality's 14.50%
+   * instead of Global Equity Core's. A 4.60% proposal read as a two-thirds
+   * REDUCTION when it was an increase. A plausible wrong book is worse than
+   * an absent one, which is the rule CLAUDE.md states for this defect class:
+   * handle the absent field at the source rather than compensating
+   * downstream.
+   *
+   * Absent is therefore rendered as absent -- see the `Book` figure below --
+   * and never substituted.
+   */
+  const book = context.portfolioName
   const madeAge = daysSinceIso(event.madeAt, now)
   const caseAge = daysSinceIso(facts.caseWrittenAt, now)
 
+  /*
+   * A null `currentWeightPct` is "we could not look it up", NOT "the book
+   * holds none".
+   *
+   * `RecommendationEvent` states that contract explicitly and the producer
+   * preserves it: `recommendationInputFrom` maps `DecisionRecord.baselineWeight`,
+   * which is null wherever the submission snapshot did not capture a book
+   * weight -- true of every pending request in the reviewing organisation.
+   * Rendering that as "Not held" or as "a name the book does not hold" is the
+   * same conflation the Decision Inbox was fixed for, and it is the number a
+   * PM compares the proposal against.
+   */
+  const heldKnown = event.currentWeightPct != null
+
   const sizing = event.proposedWeightPct != null
     ? `${event.proposedWeightPct.toFixed(2)}%${
-      event.currentWeightPct != null
-        ? ` against ${event.currentWeightPct.toFixed(2)}% held`
-        : ', on a name the book does not hold'}`
+      heldKnown
+        ? ` against ${event.currentWeightPct!.toFixed(2)}% held`
+        : ', with no recorded book weight to compare it against'}`
     : null
 
   const question = `A ${event.action ?? 'request'} on ${symbol}${book ? ` for ${book}` : ''}${
@@ -583,16 +621,32 @@ function DecisionPrep({ context, event, facts, actions, now }: {
       reason={context.why?.reason ?? null}
     >
       <div className="mt-2.5 flex flex-wrap items-start gap-x-6 gap-y-2.5" data-testid="recommendation-sizing">
+        {/* Which book, stated on the face of the figures rather than only in
+            the title -- so a reader comparing the two weights can see what
+            they are weights OF, and so an unrecorded book reads as
+            unrecorded instead of quietly disappearing from the sentence. */}
+        <Figure
+          value={book ?? 'Not recorded'}
+          label="Book"
+          source={book ? 'the request' : null}
+          testId="recommendation-book"
+        />
         <Figure
           value={event.proposedWeightPct != null ? `${event.proposedWeightPct.toFixed(2)}%` : 'Not sized'}
           label="Proposed weight"
           source={event.action ? `a ${event.action} request` : null}
         />
         <Figure
-          value={event.currentWeightPct != null ? `${event.currentWeightPct.toFixed(2)}%` : 'Not held'}
-          label="Held today"
-          source={on(event.currentWeightAsOf) ? `snapshot ${on(event.currentWeightAsOf)}` : null}
+          value={heldKnown ? `${event.currentWeightPct!.toFixed(2)}%` : 'Not recorded'}
+          label={book ? `Held in ${book}` : 'Held in this book'}
+          source={
+            heldKnown
+              ? (on(event.currentWeightAsOf) ? `snapshot ${on(event.currentWeightAsOf)}` : null)
+              : 'the submission snapshot captured no book weight'
+          }
+          testId="recommendation-held"
         />
+
         {event.madeAt && (
           <Figure value={ageWords(madeAge) ?? 'Undated'} label="Raised" source={on(event.madeAt)} />
         )}
