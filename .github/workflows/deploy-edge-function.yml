@@ -7,9 +7,27 @@ name: deploy-edge-function
 #     Fork/PR code can never trigger this, so untrusted code never sees the prod token (req 7).
 #  2. Reuses the EXISTING secrets.SUPABASE_ACCESS_TOKEN; passed only as a masked job env var, never
 #     echoed, and `supabase functions deploy` does not print it (req 2, 9).
-#  3. `function` is a fixed choice allowlist (ai-chat / calendar-sync / market-events /
-#     market-news / seed-pilot-data / yahoo-chart-proxy), re-checked at runtime; auto-archive
-#     and holdings-sftp-sync are deliberately absent (req 3).
+#  3. `function` is a fixed choice allowlist (ai-chat / calendar-sync / eodhd-market-data /
+#     fetch-url-metadata / market-events / market-news / seed-pilot-data / yahoo-chart-proxy),
+#     re-checked at runtime; auto-archive and holdings-sftp-sync are deliberately absent (req 3).
+#
+#     eodhd-market-data was added 2026-11-30. It had never been on this allowlist, so the only
+#     way to ship it was a laptop deploy, and production shows exactly that: v9 carries an
+#     `entrypoint_path` under /tmp/user_fn_... rather than /home/runner/work, which is how a
+#     laptop build is distinguishable from a CI one here.
+#
+#     The privileged thing it holds is not a tenant data read. It SPENDS a metered single-seat
+#     EODHD subscription, and the decision about who may spend it is a server-side allowlist of
+#     user ids read from a function secret. An ungated deploy path is therefore a path to
+#     widening a licence boundary without review — change the entitlement module, deploy from a
+#     laptop, and nothing in the repository records that the set of people who can spend the
+#     subscription just changed.
+#
+#     It is user-facing (`verify_jwt: true`), constructs NO service_role client, and writes no
+#     table at all, which is what currently keeps licensed data out of the globally readable
+#     price_history_cache. That property is load-bearing and is asserted in
+#     supabase/functions/authz-registry.json; it must stay true for as long as EODHD remains
+#     single-seat.
 #
 #     fetch-url-metadata was added 2026-11-29, as part of its remediation. It had never been on
 #     this allowlist, so the only route to production was a laptop — and the consequence was not
@@ -82,6 +100,7 @@ on:
         options:
           - ai-chat
           - calendar-sync
+          - eodhd-market-data
           - fetch-url-metadata
           - market-events
           - market-news
@@ -105,7 +124,7 @@ jobs:
     environment: production
     env:
       PROD_REF: wfcebeagznzgeuyysbnt
-      ALLOWLIST: "ai-chat calendar-sync fetch-url-metadata market-events market-news seed-pilot-data yahoo-chart-proxy"
+      ALLOWLIST: "ai-chat calendar-sync eodhd-market-data fetch-url-metadata market-events market-news seed-pilot-data yahoo-chart-proxy"
       # Inputs consumed as env vars (never ${{ }} inside run) to prevent script injection.
       IN_FUNCTION: ${{ inputs.function }}
       IN_SHA: ${{ inputs.sha }}
