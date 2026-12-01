@@ -21,7 +21,46 @@ import { subscribeToOpenIdea } from '../../lib/desktop-ideas/navigate'
 import { OPEN_IDEA_EVENTS } from '../../lib/navigation/open-idea'
 
 const DAY = 86_400_000
-const daysAgo = (n: number) => new Date(Date.now() - n * DAY).toISOString()
+
+/**
+ * ONE clock reading for the whole file.
+ *
+ * ── The race this closes ─────────────────────────────────────────────────
+ *
+ * Fixtures here build a closes series from `NOW` and then, on a LATER
+ * statement, build the execution's `completedAt` from `NOW` again.
+ * `anchoredWindow` selects the window with
+ *
+ *     history.findIndex(p => Date.parse(p.date) >= anchor)
+ *
+ * so if the clock advanced by even ONE MILLISECOND between those two
+ * statements, the anchor lands just after the close it was meant to select,
+ * that close is skipped, and the window starts one row late.
+ *
+ * Measured, with no React and no test runner involved -- the same four
+ * closes (1000, 1100, 1150, 1200) and an anchor two days back:
+ *
+ *     clock does not tick between the statements : 9.09%
+ *     clock ticks 1ms between the statements     : 4.35%
+ *     clock ticks 50ms                           : 4.35%
+ *
+ * +9.09% is what "keeps the closes-derived percentage when only the P&L is
+ * fabricated" asserts. +4.35% is what CI returned on 2026-12-01. It passed
+ * on this machine every time because Windows' `NOW` has roughly 15ms
+ * granularity, so two adjacent statements usually read the SAME millisecond;
+ * CI's finer timer and heavier load make it tick.
+ *
+ * So this was never a date-rollover or a timezone problem, and not one test's
+ * problem either: every fixture in this file that pairs a closes series with
+ * an anchor is exposed to it. Freezing the reading makes the whole file
+ * internally consistent, and it is the only change here -- no assertion,
+ * threshold or subject is touched.
+ *
+ * `NOW` and not `vi.setSystemTime`: fake timers would also freeze the timers
+ * this suite's debounce and subscription tests rely on.
+ */
+const NOW = Date.now()
+const daysAgo = (n: number) => new Date(NOW - n * DAY).toISOString()
 
 const decision = (over: Partial<DecisionRecord> = {}): DecisionRecord => ({
   id: 'dr-1', ideaId: 'tq-1',
@@ -41,7 +80,7 @@ const decision = (over: Partial<DecisionRecord> = {}): DecisionRecord => ({
 
 const priceSeries = (days: number, rising: boolean) =>
   Array.from({ length: days }, (_, i) => ({
-    date: new Date(Date.now() - (days - i) * DAY).toISOString().slice(0, 10),
+    date: new Date(NOW - (days - i) * DAY).toISOString().slice(0, 10),
     close: rising ? 100 + i * 0.3 : 200 - i * 0.3,
   }))
 
@@ -103,7 +142,7 @@ const openEngagement = vi.fn()
  * reaches-the-anchor guard is satisfied and a real series renders.
  */
 const A_YEAR_RISING = Array.from({ length: 300 }, (_, i) => ({
-  date: new Date(Date.now() - (299 - i) * 86_400_000),
+  date: new Date(NOW - (299 - i) * 86_400_000),
   value: 100 + i * 0.08,
 }))
 let tileCloses: { date: Date; value: number }[] = A_YEAR_RISING
@@ -365,8 +404,8 @@ describe('the smaller tiles draw a price, not another paragraph', () => {
     // Closes that start well after the fill: there is a line worth drawing,
     // but it is not a move since the fill, and the caption must not say so.
     tileCloses = [
-      { date: new Date(Date.now() - 2 * DAY), value: 100 },
-      { date: new Date(Date.now() - 1 * DAY), value: 110 },
+      { date: new Date(NOW - 2 * DAY), value: 100 },
+      { date: new Date(NOW - 1 * DAY), value: 110 },
     ]
     gallery()
     render(<DecisionsWorkspace />)
@@ -509,7 +548,7 @@ describe('the price chart offers horizons', () => {
     // Ninety days held: 1Y, 5Y and ALL would draw three identical lines, which
     // reads as a broken control rather than as a short history.
     tileCloses = Array.from({ length: 90 }, (_, i) => ({
-      date: new Date(Date.now() - (89 - i) * DAY),
+      date: new Date(NOW - (89 - i) * DAY),
       value: 400 + i,
     }))
     decisions = [filled()]
@@ -525,8 +564,8 @@ describe('the price chart offers horizons', () => {
      that selects a window the data does not have is worse than its absence. */
   it('offers no since-the-fill chip where there is no such window', () => {
     tileCloses = [
-      { date: new Date(Date.now() - 1 * DAY), value: 1150 },
-      { date: new Date(Date.now()), value: 1152.44 },
+      { date: new Date(NOW - 1 * DAY), value: 1150 },
+      { date: new Date(NOW), value: 1152.44 },
     ]
     decisions = [filled({
       decidedAt: new Date().toISOString(),
@@ -581,9 +620,9 @@ describe('the chart explains a missing move without jargon', () => {
    */
   it('explains the window with controls and an axis, not a paragraph', () => {
     tileCloses = [
-      { date: new Date(Date.now() - 2 * DAY), value: 1140 },
-      { date: new Date(Date.now() - 1 * DAY), value: 1150 },
-      { date: new Date(Date.now()), value: 1152.44 },
+      { date: new Date(NOW - 2 * DAY), value: 1140 },
+      { date: new Date(NOW - 1 * DAY), value: 1150 },
+      { date: new Date(NOW), value: 1152.44 },
     ]
     decisions = [filled(new Date().toISOString())]
     render(<DecisionsWorkspace />)
@@ -619,8 +658,8 @@ describe('the chart explains a missing move without jargon', () => {
      * is 0.00% -- and saying it is not the same as leaving the slot empty.
      */
     tileCloses = [
-      { date: new Date(Date.now() - 1 * DAY), value: 1150 },
-      { date: new Date(Date.now()), value: 1152.44 },
+      { date: new Date(NOW - 1 * DAY), value: 1150 },
+      { date: new Date(NOW), value: 1152.44 },
     ]
     decisions = [filled(new Date().toISOString())]
     render(<DecisionsWorkspace />)
@@ -636,10 +675,10 @@ describe('the chart explains a missing move without jargon', () => {
     // Two closes after the fill: a real window, which is what the chart
     // beside it draws, so the headline must use the same rows.
     tileCloses = [
-      { date: new Date(Date.now() - 3 * DAY), value: 1000 },
-      { date: new Date(Date.now() - 2 * DAY), value: 1100 },
-      { date: new Date(Date.now() - 1 * DAY), value: 1120 },
-      { date: new Date(Date.now()), value: 1152.44 },
+      { date: new Date(NOW - 3 * DAY), value: 1000 },
+      { date: new Date(NOW - 2 * DAY), value: 1100 },
+      { date: new Date(NOW - 1 * DAY), value: 1120 },
+      { date: new Date(NOW), value: 1152.44 },
     ]
     decisions = [filled(daysAgo(2))]
     render(<DecisionsWorkspace />)
@@ -1046,10 +1085,10 @@ describe('what happened, in Outcomes’ own numbers', () => {
     decisions = [committed()]
     // A fill two days back, and closes that rose 10% over those two days.
     tileCloses = [
-      { date: new Date(Date.now() - 3 * DAY), value: 50 },
-      { date: new Date(Date.now() - 2 * DAY), value: 100 },
-      { date: new Date(Date.now() - 1 * DAY), value: 105 },
-      { date: new Date(Date.now()), value: 110 },
+      { date: new Date(NOW - 3 * DAY), value: 50 },
+      { date: new Date(NOW - 2 * DAY), value: 100 },
+      { date: new Date(NOW - 1 * DAY), value: 105 },
+      { date: new Date(NOW), value: 110 },
     ]
     outcomeFacts = {
       'tq-c1': {
@@ -1350,9 +1389,9 @@ describe('the card answers what we decided and what happened', () => {
    */
   it('withholds a commit price the closes contradict, and says so', () => {
     tileCloses = [
-      { date: new Date(Date.now() - 3 * DAY), value: 1150 },
-      { date: new Date(Date.now() - 2 * DAY), value: 1152.44 },
-      { date: new Date(Date.now() - 1 * DAY), value: 1160 },
+      { date: new Date(NOW - 3 * DAY), value: 1150 },
+      { date: new Date(NOW - 2 * DAY), value: 1152.44 },
+      { date: new Date(NOW - 1 * DAY), value: 1160 },
     ]
     decisions = [executed({
       execution: {
@@ -1388,9 +1427,9 @@ describe('the card answers what we decided and what happened', () => {
    */
   const withCommit = (price: number, closeAtFill: number) => {
     tileCloses = [
-      { date: new Date(Date.now() - 3 * DAY), value: closeAtFill },
-      { date: new Date(Date.now() - 2 * DAY), value: closeAtFill },
-      { date: new Date(Date.now() - 1 * DAY), value: closeAtFill * 1.01 },
+      { date: new Date(NOW - 3 * DAY), value: closeAtFill },
+      { date: new Date(NOW - 2 * DAY), value: closeAtFill },
+      { date: new Date(NOW - 1 * DAY), value: closeAtFill * 1.01 },
     ]
     decisions = [executed({
       execution: {
@@ -1457,9 +1496,9 @@ describe('the card answers what we decided and what happened', () => {
   it('names the missing P&L rather than leaving a blank beside the move', () => {
     // The live LLY shape: filled 17 Sep, and 17 Sep is the newest close.
     tileCloses = [
-      { date: new Date(Date.now() - 2 * DAY), value: 1140 },
-      { date: new Date(Date.now() - 1 * DAY), value: 1150 },
-      { date: new Date(Date.now()), value: 1152.44 },
+      { date: new Date(NOW - 2 * DAY), value: 1140 },
+      { date: new Date(NOW - 1 * DAY), value: 1150 },
+      { date: new Date(NOW), value: 1152.44 },
     ]
     decisions = [executed({
       execution: {
@@ -1483,8 +1522,8 @@ describe('the card answers what we decided and what happened', () => {
     // One close after the fill, so there is no window -- the case that left
     // the dollars standing alone.
     tileCloses = [
-      { date: new Date(Date.now() - 1 * DAY), value: 400 },
-      { date: new Date(Date.now()), value: 440 },
+      { date: new Date(NOW - 1 * DAY), value: 400 },
+      { date: new Date(NOW), value: 440 },
     ]
     decisions = [executed({
       decidedAt: new Date().toISOString(),
@@ -1504,9 +1543,9 @@ describe('the card answers what we decided and what happened', () => {
 
   it('withholds the P&L as well as the percentage when the price is fabricated', () => {
     tileCloses = [
-      { date: new Date(Date.now() - 2 * DAY), value: 1150 },
-      { date: new Date(Date.now() - 1 * DAY), value: 1152.44 },
-      { date: new Date(Date.now()), value: 1152.44 },
+      { date: new Date(NOW - 2 * DAY), value: 1150 },
+      { date: new Date(NOW - 1 * DAY), value: 1152.44 },
+      { date: new Date(NOW), value: 1152.44 },
     ]
     decisions = [executed({
       execution: {
@@ -1533,10 +1572,10 @@ describe('the card answers what we decided and what happened', () => {
    */
   it('keeps the closes-derived percentage when only the P&L is fabricated', () => {
     tileCloses = [
-      { date: new Date(Date.now() - 3 * DAY), value: 1000 },
-      { date: new Date(Date.now() - 2 * DAY), value: 1100 },
-      { date: new Date(Date.now() - 1 * DAY), value: 1150 },
-      { date: new Date(Date.now()), value: 1200 },
+      { date: new Date(NOW - 3 * DAY), value: 1000 },
+      { date: new Date(NOW - 2 * DAY), value: 1100 },
+      { date: new Date(NOW - 1 * DAY), value: 1150 },
+      { date: new Date(NOW), value: 1200 },
     ]
     decisions = [executed({
       execution: {
@@ -1567,9 +1606,9 @@ describe('the card answers what we decided and what happened', () => {
 
   it('shows a commit price the closes agree with', () => {
     tileCloses = [
-      { date: new Date(Date.now() - 3 * DAY), value: 418 },
-      { date: new Date(Date.now() - 2 * DAY), value: 420.5 },
-      { date: new Date(Date.now() - 1 * DAY), value: 425 },
+      { date: new Date(NOW - 3 * DAY), value: 418 },
+      { date: new Date(NOW - 2 * DAY), value: 420.5 },
+      { date: new Date(NOW - 1 * DAY), value: 425 },
     ]
     decisions = [executed({
       execution: {
@@ -2129,7 +2168,7 @@ describe('price after a decision carries no verdict', () => {
    */
   it('refuses the claim when the cache ends before the decision', () => {
     detail = { history: priceSeries(300, false) }   // ends today-ish, starts 300d back
-    decisions = [decision({ id: 'x', decidedAt: new Date(Date.now() + 2 * 86_400_000).toISOString() })]
+    decisions = [decision({ id: 'x', decidedAt: new Date(NOW + 2 * 86_400_000).toISOString() })]
     render(<DecisionsWorkspace selectedDecisionId="x" />)
     expect(screen.getByText('Price over available history')).toBeInTheDocument()
     expect(screen.queryByText('Price after decision')).not.toBeInTheDocument()
