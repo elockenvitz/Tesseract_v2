@@ -8,6 +8,8 @@ import { targetFreshness, type FreshnessOutcomeInput } from '../../lib/outcomes/
 import { isPriceable, targetIsPlausible } from '../../lib/signals/instruments'
 import { fetchLatestBenchmarkWeightsFor } from '../../lib/holdings/benchmark-latest-query'
 import { currentBook, type CurrentBook } from '../../lib/holdings/portfolio-context'
+import { markFor, currentRows } from '../../lib/portfolio/holdings'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 
 /**
  * Four questions about the book that no existing screen asks.
@@ -491,7 +493,12 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
 
       const { data: holdingsRaw } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id, asset_id, shares, price, date, assets(symbol, company_name), portfolios!inner(name, organization_id)')
+        // `assets.id` and `current_symbol` are joined for
+        // `fetchLatestClosesForAssets`: a close is keyed by symbol, and a
+        // renamed position resolves only through `current_symbol`. Without
+        // them every line falls back to its carrying price, which is the
+        // basis mismatch this hook exists to have stopped having.
+        .select('portfolio_id, asset_id, shares, price, date, assets(id, symbol, current_symbol, company_name), portfolios!inner(name, organization_id)')
         .eq('portfolios.organization_id', currentOrgId!)
         // Newest first, so the per-portfolio latest date is the first row seen
         // and a truncating limit drops the OLDEST rows rather than an arbitrary
@@ -528,7 +535,38 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
       )
       if (!holdings.length) return empty
 
-      const value = (h: HoldingRow) => (Number(h.shares) || 0) * (Number(h.price) || 0)
+      /*
+       * Price the book at MARKET before taking any weight out of it.
+       *
+       * This hook feeds the Explore/Research feed. It valued every line as
+       * `shares * price` -- the stored CARRYING price -- while the Portfolio
+       * lens valued the same rows through the pricing authority. Both were
+       * internally consistent, and they disagreed about the same position:
+       *
+       *     Explore feed    NOW  0.6% of Concentrated Quality
+       *     Portfolio lens  NOW  3.1% of Concentrated Quality
+       *
+       * A failed close read falls back to carrying values, which then report
+       * as `book_mark` with their real age -- the same degradation the
+       * Portfolio lens already has. That is why this is `.catch(() => null)`
+       * and not a hard failure: a feed that renders nothing is worse than a
+       * feed that renders honestly dated marks.
+       */
+      const closes = await fetchLatestClosesForAssets(
+        currentRows(all as never).map(r => (r as { assets?: unknown }).assets ?? {}),
+      ).catch(() => null)
+      /*
+       * ONE clock reading for the whole derivation. Two `Date.now()` calls
+       * would let two lines age differently inside a single render, which is
+       * a 1ms race that only ever shows up as a flaky test.
+       */
+      const marks = { closes, now: Date.now() }
+
+      const value = (h: HoldingRow) => {
+        const shares = Number(h.shares) || 0
+        const mark = markFor(h as never, h.assets?.symbol ?? null, marks as never, marks.now)
+        return mark.priced && mark.price > 0 ? shares * mark.price : 0
+      }
 
       /**
        * The denominators, from the one shared derivation.
@@ -545,7 +583,10 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
        * denominator, and a book whose positions total zero cannot support a
        * weight claim at all. Both were division-by-something-wrong before.
        */
-      const book: CurrentBook = currentBook(all as any)
+      // Same `marks` the numerator above uses. A denominator on one basis and
+      // a numerator on another is how the two feeds came to disagree in the
+      // first place, so they are deliberately the same object.
+      const book: CurrentBook = currentBook(all as any, marks as never)
       const totals = new Map<string, number>(
         [...book.byPortfolio].map(([id, b]) => [id, b.totalValue]),
       )
