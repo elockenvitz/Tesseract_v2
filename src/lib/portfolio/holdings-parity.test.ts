@@ -181,6 +181,25 @@ describe('no surface forks the definition', () => {
     }
   })
 
+  /*
+   * 20s, not the default 5s.
+   *
+   * This case walks the whole of `src/` and reads every file. It takes about
+   * 2.7s on an idle machine, over half the default budget, and under a full
+   * `--project unit --project unit-node` sweep it shares the machine with
+   * ~880 other test files and reliably exceeds it:
+   *
+   *     Error: Test timed out in 5000ms
+   *     src/lib/portfolio/holdings-parity.test.ts:184
+   *
+   * It passed in isolation every time, which is the signature of a budget
+   * problem rather than a logic one. A gate that reds the build at random
+   * teaches people to re-run CI until it goes green, and that is how a real
+   * failure eventually gets waved through.
+   *
+   * The timeout is NOT the assertion. Nothing this case checks is relaxed;
+   * it is given enough wall clock to finish checking it.
+   */
   it('never selects a derived column from holdings, because there is not one', () => {
     /*
      * `portfolio_holdings` has no weight and no market_value. Asking for them
@@ -217,7 +236,7 @@ describe('no surface forks the definition', () => {
         expect(cols, `${f}: ${table} has no such column`).not.toMatch(FORBIDDEN)
       }
     }
-  })
+  }, 20_000)
 
   it('has removed the cost-basis weight from the legacy Asset page', () => {
     const body = src('components/tabs/AssetTab.tsx')
