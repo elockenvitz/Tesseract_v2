@@ -46,7 +46,8 @@ import { supabase } from '../lib/supabase'
 import { fetchLatestBenchmarkWeights } from '../lib/holdings/benchmark-latest-query'
 /* The stored closes, so a failed live quote falls back to a real observed
    price rather than to the literal 100 this page used to invent. */
-import { fetchLatestCloses, LATEST_CLOSE_WINDOW_DAYS } from '../lib/market-data/latest-closes'
+import { fetchLatestCloses, fetchLatestClosesForAssets, LATEST_CLOSE_WINDOW_DAYS } from '../lib/market-data/latest-closes'
+import { buildBaselineHoldings } from '../lib/trade-lab/baseline-holdings'
 import { assetPriceForVariant, type PriceProvenanceMap } from '../lib/trade-lab/variant-price'
 
 /**
@@ -1008,29 +1009,35 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
               asset_id,
               shares,
               price,
-              assets (id, symbol, company_name, sector)
+              assets (id, symbol, current_symbol, company_name, sector)
             `)
             .eq('portfolio_id', selectedPortfolioId)
           // portfolio_holdings is a series of dated snapshots; summing every row
           // multiplies the total by the number of dates. See latest-snapshot.ts.
           const holdings = latestSnapshotRows(holdingsRaw ?? [])
 
-          // Calculate baseline
-          const totalValue = (holdings || []).reduce((sum, h) => sum + (h.shares * h.price), 0)
-          const baselineHoldings: BaselineHolding[] = (holdings || []).map(h => ({
-            asset_id: h.asset_id,
-            symbol: (h.assets as any)?.symbol || '',
-            company_name: (h.assets as any)?.company_name || '',
-            sector: (h.assets as any)?.sector || null,
-            shares: h.shares,
-            price: h.price,
-            value: h.shares * h.price,
-            weight: totalValue > 0 ? ((h.shares * h.price) / totalValue) * 100 : 0,
-            // The snapshot date this mark is as of. `latestSnapshotRows` has
-            // already picked one date's rows; carrying it forward is what
-            // lets the book rung of the sizing ladder be dated at all.
-            as_of: (h as { date?: string | null }).date ?? null,
-          }))
+          // Price the baseline at MARKET before deriving any weight from it.
+          // See the note in `buildBaselineHoldings`: this previously used the
+          // carrying mark, so Trade Lab reported MSFT at 14.50% while the
+          // Portfolio page reported 16.74%, and the table mixed a market `Sim $`
+          // with a carrying `Wt%` in the same row. A failed close read degrades
+          // to the stored mark rather than failing the workbench.
+          const closes = await fetchLatestClosesForAssets(
+            (holdings || []).map(h => (h as { assets?: unknown }).assets ?? {}),
+          ).catch(() => null)
+          const baseline = buildBaselineHoldings(
+            holdings as never,
+            { closes, now: Date.now() } as never,
+          )
+          if (baseline.unpriced.length > 0) {
+            // Not fatal, but never silent: an unpriced position is excluded
+            // from the denominator, so the weights are of a partial book.
+            console.warn(
+              `Trade Lab baseline: ${baseline.unpriced.length} position(s) could not be priced and are excluded from the weight denominator:`,
+              baseline.unpriced.join(', '),
+            )
+          }
+          const baselineHoldings: BaselineHolding[] = baseline.holdings
 
           const { data, error } = await supabase
             .from('simulations')
@@ -3090,7 +3097,7 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
           asset_id,
           shares,
           price,
-          assets (id, symbol, company_name, sector)
+          assets (id, symbol, current_symbol, company_name, sector)
         `)
         .eq('portfolio_id', newSimPortfolioId)
       // portfolio_holdings is a series of dated snapshots; summing every row
@@ -3099,20 +3106,23 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
 
       if (holdingsError) throw holdingsError
 
-      // Calculate baseline
-      const totalValue = (holdings || []).reduce((sum, h) => sum + (h.shares * h.price), 0)
-      const baselineHoldings: BaselineHolding[] = (holdings || []).map(h => ({
-        asset_id: h.asset_id,
-        symbol: (h.assets as any)?.symbol || '',
-        company_name: (h.assets as any)?.company_name || '',
-        sector: (h.assets as any)?.sector || null,
-        shares: h.shares,
-        price: h.price,
-        value: h.shares * h.price,
-        weight: totalValue > 0 ? ((h.shares * h.price) / totalValue) * 100 : 0,
-        // See `BaselineHolding.as_of`: the snapshot date this mark is as of.
-        as_of: (h as { date?: string | null }).date ?? null,
-      }))
+      // Same canonical pricing as the workbench path above. Both baselines are
+      // PERSISTED into `simulations.baseline_holdings`, so a carrying-basis
+      // weight here would be frozen into the record, not merely displayed.
+      const newSimCloses = await fetchLatestClosesForAssets(
+        (holdings || []).map(h => (h as { assets?: unknown }).assets ?? {}),
+      ).catch(() => null)
+      const newSimBaseline = buildBaselineHoldings(
+        holdings as never,
+        { closes: newSimCloses, now: Date.now() } as never,
+      )
+      if (newSimBaseline.unpriced.length > 0) {
+        console.warn(
+          `Trade Lab baseline: ${newSimBaseline.unpriced.length} position(s) could not be priced and are excluded from the weight denominator:`,
+          newSimBaseline.unpriced.join(', '),
+        )
+      }
+      const baselineHoldings: BaselineHolding[] = newSimBaseline.holdings
 
       const { data, error } = await supabase
         .from('simulations')

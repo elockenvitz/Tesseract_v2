@@ -369,7 +369,7 @@ const MAX_ERRORS = 0
 //
 // Held at 8554 so the ground is not quietly given back. Proven to fail at
 // 8553, same as every number above it.
-const MAX_REPO_ERRORS = 8554
+const MAX_REPO_ERRORS = 8532
 
 /**
  * A floor on real source files, now that they are counted as source files.
