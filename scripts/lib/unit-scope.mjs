@@ -530,6 +530,18 @@ export const GATED_DIRS = [
    */
   'src/lib/holdings/__tests__',
   /*
+   * `src/lib/pilot/__tests__` -- the seeded-portfolio share derivation.
+   *
+   * Gated because the defect it covers is invisible in the seeded data. The
+   * old template hardcoded `{ NOW, shares: 1500, price: 815.70 }`, which is
+   * internally exact against a $50M book -- and sits on a pre-split price the
+   * split-adjusted cache then valued at one fifth. 33 such rows reached ~30
+   * pilot organizations, each book looking entirely plausible on its own
+   * terms. The assertion that matters is that a stale literal CANNOT move the
+   * resulting weight, which nothing about the output reveals.
+   */
+  'src/lib/pilot/__tests__',
+  /*
    * The per-object view cursor. Its two properties -- only a real detail open
    * counts, and the prior value is readable before it moves -- are both
    * invisible when broken: the cursor still exists, it just stops meaning
