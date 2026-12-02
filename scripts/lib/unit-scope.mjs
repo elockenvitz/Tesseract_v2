@@ -542,6 +542,19 @@ export const GATED_DIRS = [
    */
   'src/lib/pilot/__tests__',
   /*
+   * The Trade Lab simulation baseline's price basis. Gated because the defect
+   * was invisible in the output and even looked self-consistent: the baseline
+   * was built from `shares * carrying_price`, so Trade Lab reported MSFT at
+   * 14.50% while the Portfolio page reported 16.74% -- and the rendered table
+   * mixed the bases inside ONE row, showing `14.50%` beside `$44,744,114`,
+   * which is 94,107 x the 475.46 market close. Weights still summed to 100%.
+   * The assertion that matters is AGREEMENT with the canonical Portfolio
+   * engine given the same marks, which no amount of looking at the numbers
+   * reveals, since both engines agreeing on the WRONG basis was the prior
+   * state. The baseline is also persisted into `simulations.baseline_holdings`.
+   */
+  'src/lib/trade-lab/__tests__',
+  /*
    * The per-object view cursor. Its two properties -- only a real detail open
    * counts, and the prior value is readable before it moves -- are both
    * invisible when broken: the cursor still exists, it just stops meaning
