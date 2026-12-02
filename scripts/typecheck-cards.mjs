@@ -356,7 +356,20 @@ const MAX_ERRORS = 0
 // 8566 holds the one error of ground the merge actually gained and nothing it
 // did not. It obscures nothing: the gate prints the live count on every run,
 // and card-surface errors are counted separately and must stay at zero.
-const MAX_REPO_ERRORS = 8566
+//
+// ── Then 8554, with F-003b, 2026-12-01 ────────────────────────────────────
+//
+// F-003b's change to `bulkPromoteFromSimulation` replaced a pile of property
+// reads off rows typed `never` with ONE row cast (`VariantRow`) -- the house
+// style that function already used inline for `variant.asset`. That removed
+// 12 errors as a side effect of the fix, not as a campaign:
+//
+//   NODE_OPTIONS=--max-old-space-size=8192 npm run guard:types
+//   -> repo-wide errors: 8554  (ceiling 8566)   card-surface errors: 0
+//
+// Held at 8554 so the ground is not quietly given back. Proven to fail at
+// 8553, same as every number above it.
+const MAX_REPO_ERRORS = 8554
 
 /**
  * A floor on real source files, now that they are counted as source files.

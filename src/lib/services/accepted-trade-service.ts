@@ -26,6 +26,11 @@ import {
 } from '../decisions/approve-errors'
 import { assertExecutionTransition } from '../trade-book/execution-transition'
 import {
+  assessPromotionSizing,
+  UnresolvedSizingError,
+  type PromotionRefusal,
+} from '../trade-lab/promotion-sizing'
+import {
   recordDecisionReverted,
   recordExecutionRecorded,
   resolveOrganizationIdForPortfolio,
@@ -161,6 +166,35 @@ export interface CreateAcceptedTradeInput {
    * path's legitimate subject.
    */
   allow_severely_stale_basis?: boolean
+  /**
+   * Insert the trade but do NOT move shares or cash yet.
+   *
+   * ── Why this exists: batch atomicity ────────────────────────────────────
+   *
+   * `createAcceptedTrade` normally inserts, then calls
+   * `apply_trade_to_holdings` -- which moves shares and cash -- then records
+   * the outcome. For a SINGLE trade that is right, and each step is already
+   * individually fail-safe.
+   *
+   * For a BATCH it is not. `bulkPromoteFromSimulation` walked its list
+   * calling this once per variant, so by the time the second insert was
+   * attempted the first trade's money had already moved. A database failure
+   * on that second insert -- a unique conflict, the F-003b trigger, a
+   * dropped connection -- left the first movement standing with no second
+   * half. Measured, with a three-variant batch failing on insert 2: holdings
+   * applied for trade 1, and its idea advanced to `executed`.
+   *
+   * Validating every variant up front does not prevent this, and nothing in
+   * the application layer can: PostgREST gives the client no transaction
+   * spanning several statements.
+   *
+   * So the batch path sets this flag, inserts everything first, and applies
+   * holdings only once EVERY insert has succeeded. A failure during the
+   * insert phase then moves no money at all -- which is the property that
+   * matters, because a partial set of unexecuted records is recoverable
+   * while a partial set of share and cash movements is not.
+   */
+  defer_holdings_apply?: boolean
   source: AcceptedTradeSource
   decision_request_id?: string | null
   lab_variant_id?: string | null
@@ -368,6 +402,22 @@ export async function createAcceptedTrade(
     throw error
   }
   const trade = data as unknown as AcceptedTradeWithJoins
+
+  /*
+   * Batch atomicity: stop here, before any money moves.
+   *
+   * The caller is inserting several trades and will apply holdings for all of
+   * them only once every insert has succeeded. Returning now means a database
+   * failure on a LATER insert finds no share or cash movement to leave half
+   * done. See `defer_holdings_apply` on the input type for the measurement
+   * that made this necessary.
+   *
+   * `executionProven` is false because no execution has been attempted, which
+   * is the honest value: the trade rests at `not_started` until phase two.
+   */
+  if (input.defer_holdings_apply) {
+    return trade
+  }
 
   // Post-insert: apply holdings_source behavior.
   // - paper/manual_eod: apply to holdings, auto-complete execution.
@@ -1320,22 +1370,96 @@ export async function bulkPromoteFromSimulation(
 
   if (fetchError || !variants) throw fetchError || new Error('Failed to fetch variants')
 
+  /*
+   * ── F-003b: every variant is checked BEFORE any row is written ──────────
+   *
+   * This loop used to read `variant.computed as any` and spread it through
+   * `?? null`, so a variant that had never been sized became a committed
+   * trade carrying an instruction and no quantity. One such row is in
+   * production: MSFT, source `simulation`, sizing_input "+0.5", target_shares
+   * / delta_shares / price_at_acceptance all NULL, sitting in `in_progress`.
+   * It can never execute -- `apply_trade_to_holdings` writes nothing without
+   * a share quantity -- and nothing said so.
+   *
+   * The shared price gate cannot catch it: it returns early when a row moves
+   * no position, which is correct for the Inbox and ad-hoc rows it protects.
+   * So the refusal is here, where a promotion is specifically the act of
+   * committing an ALREADY RESOLVED number.
+   *
+   * Validated in FULL before the first insert, not per iteration. The old
+   * loop created rows one at a time, so a batch of eight whose third variant
+   * was unsized would have committed two trades, archived nothing, and thrown
+   * -- leaving the PM with a half-promoted simulation and no way to tell
+   * which half. All-or-nothing needs no database transaction here, only the
+   * discipline of checking everything first.
+   */
+  /*
+   * Cast the ROW once, not each property.
+   *
+   * These rows come back typed `never` -- the repo's ungenerated Supabase
+   * types -- which is why the line below already read `variant.asset` through
+   * a row cast. Reading four more fields off `never` would have added four
+   * errors to the repo-wide count for no benefit, so the shape is declared
+   * once here and every read goes through it.
+   */
+  type VariantRow = {
+    id: string
+    asset_id: string
+    portfolio_id: string | null
+    action: string
+    sizing_input: string | null
+    sizing_spec: unknown
+    computed: unknown
+    trade_queue_item_id: string | null
+    proposal_id: string | null
+    asset?: { symbol?: string } | null
+  }
+  const rows = variants as unknown as VariantRow[]
+
+  const refusals: PromotionRefusal[] = []
+  const plan: { row: VariantRow; sizing: ReturnType<typeof assessPromotionSizing> }[] = []
+
+  for (const row of rows) {
+    const symbol = row.asset?.symbol ?? null
+    const verdict = assessPromotionSizing(
+      {
+        id: row.id,
+        assetSymbol: symbol,
+        sizingInput: row.sizing_input,
+        portfolioId: row.portfolio_id,
+        computed: row.computed,
+      },
+      portfolioId,
+    )
+    if (!verdict.promotable) {
+      refusals.push({ variantId: row.id, assetSymbol: symbol, reasons: verdict.reasons })
+    }
+    plan.push({ row, sizing: verdict })
+  }
+
+  // Nothing is written, nothing is archived, no idea is advanced.
+  if (refusals.length > 0) throw new UnresolvedSizingError(refusals)
+
   const results: AcceptedTradeWithJoins[] = []
 
-  for (const variant of variants) {
-    const computed = variant.computed as any
+  for (const { row, sizing: verdict } of plan) {
+    // Narrowed by the refusal check above; every entry is promotable here.
+    if (!verdict.promotable) continue
+    const computed = verdict.sizing
     const trade = await createAcceptedTrade({
       portfolio_id: portfolioId,
-      asset_id: variant.asset_id,
-      action: variant.action,
-      sizing_input: variant.sizing_input,
-      sizing_spec: variant.sizing_spec,
-      target_weight: computed?.target_weight ?? null,
-      target_shares: computed?.target_shares ?? null,
-      delta_weight: computed?.delta_weight ?? null,
-      delta_shares: computed?.delta_shares ?? null,
-      notional_value: computed?.notional_value ?? null,
-      price_at_acceptance: computed?.price_used ?? null,
+      asset_id: row.asset_id,
+      action: row.action as TradeAction,
+      sizing_input: row.sizing_input ?? undefined,
+      sizing_spec: row.sizing_spec as never,
+      // Typed, and each already asserted present by `assessPromotionSizing`.
+      // No `?? null` left to stand in for "this was never resolved".
+      target_weight: computed.targetWeight,
+      target_shares: computed.targetShares,
+      delta_weight: computed.deltaWeight,
+      delta_shares: computed.deltaShares,
+      notional_value: computed.notionalValue,
+      price_at_acceptance: computed.priceUsed,
       /*
        * Provenance stored on the variant when it was sized, replayed here.
        *
@@ -1347,31 +1471,61 @@ export async function bulkPromoteFromSimulation(
        * loudly -- which is the intended behaviour, and the reason a variant
        * carries its own `price_as_of` rather than being re-dated on promote.
        */
-      price_basis: computed?.price_basis ?? null,
-      price_as_of: computed?.price_as_of ?? null,
-      // Cast the ROW, not the property: these rows come back typed `never`
-      // (the repo's ungenerated Supabase types), so reading `variant.asset`
-      // directly would add to the repo-wide error count for no benefit.
-      asset_symbol: (variant as { asset?: { symbol?: string } | null }).asset?.symbol ?? null,
+      price_basis: computed.priceBasis as PriceBasis,
+      price_as_of: computed.priceAsOf,
+      // `VariantRow` above is the row cast this used to do inline.
+      asset_symbol: row.asset?.symbol ?? null,
       source: 'simulation',
-      lab_variant_id: variant.id,
-      trade_queue_item_id: variant.trade_queue_item_id,
-      proposal_id: variant.proposal_id,
+      lab_variant_id: row.id,
+      trade_queue_item_id: row.trade_queue_item_id ?? undefined,
+      proposal_id: row.proposal_id ?? undefined,
       accepted_by: context.actorId,
+      /*
+       * PHASE ONE: insert only. No shares move, no cash moves.
+       *
+       * This is what makes the batch atomic in the way that matters. The
+       * previous loop inserted a trade and immediately applied it to
+       * holdings, so a failure on insert 2 of 3 left insert 1's shares and
+       * cash moved with no second half -- measured, and now covered by
+       * `promotion-refuses-unresolved-sizing.test.ts`.
+       */
+      defer_holdings_apply: true,
     })
     results.push(trade)
+  }
+
+  /*
+   * PHASE TWO. Every insert succeeded, so there is no longer a later
+   * statement that can fail and strand a half-applied batch. Only now does
+   * money move and only now is an idea advanced.
+   *
+   * A failure WITHIN this phase is the already-handled single-trade case:
+   * `finalizeTradeForHoldingsSource` catches a refused apply, leaves the
+   * trade at `not_started` and records the reason on `execution_note`. The
+   * decision survives, visibly unexecuted. That is a recoverable state; a
+   * half-moved book is not.
+   */
+  for (let i = 0; i < results.length; i++) {
+    const row = plan[i].row
+    const { trade: finalized } = await finalizeTradeForHoldingsSource(
+      results[i],
+      context.actorId,
+      EXECUTION_ORIGIN.observed,
+      null,
+    )
+    results[i] = finalized
 
     // Conclude trade idea if linked
-    if (variant.trade_queue_item_id) {
+    if (row.trade_queue_item_id) {
       try {
         await moveTradeIdea({
-          tradeId: variant.trade_queue_item_id,
+          tradeId: row.trade_queue_item_id,
           target: { stage: FINAL_STAGE, outcome: 'executed' },
           context,
           note: 'Trade promoted from simulation → Trade Book',
         })
       } catch (e) {
-        console.warn(`[AcceptedTrade] Failed to advance idea ${variant.trade_queue_item_id}:`, e)
+        console.warn(`[AcceptedTrade] Failed to advance idea ${row.trade_queue_item_id}:`, e)
       }
     }
   }
@@ -1385,7 +1539,7 @@ export async function bulkPromoteFromSimulation(
   // variant here erased the link in the same loop that wrote it. Measured on
   // production 2026-11-15: 0 of 53 accepted trades carry a variant id,
   // including all 10 whose source is 'simulation'.
-  const promotedAssetIds = variants.map(v => v.asset_id)
+  const promotedAssetIds = rows.map(r => r.asset_id)
   for (const variantId of variantIds) {
     try {
       await archiveCommittedVariant(variantId, context)
