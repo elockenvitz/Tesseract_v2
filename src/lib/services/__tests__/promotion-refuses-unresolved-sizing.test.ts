@@ -24,6 +24,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const calls: string[] = []
 const insertedRows: Array<Record<string, unknown>> = []
 let variantRows: Array<Record<string, unknown>> = []
+/** Make the Nth accepted_trades insert fail at the database. 0 = never. */
+let failInsertNumber = 0
+/** Every holdings RPC that actually ran, i.e. every real money movement. */
+const holdingsApplied: string[] = []
 
 vi.mock('../../supabase', () => {
   const chain = (table: string): Record<string, unknown> => {
@@ -44,18 +48,32 @@ vi.mock('../../supabase', () => {
       insertedRows.push(row)
       return self
     }
-    self.single = async () => ({
-      data: { id: `trade-${insertedRows.length}`, ...insertedRows[insertedRows.length - 1] },
-      error: null,
-    })
+    self.single = async () => {
+      const n = insertedRows.length
+      // A database-level failure on the Nth insert: a unique conflict, a
+      // trigger rejection, a dropped connection. Pre-validation cannot
+      // prevent any of them.
+      if (failInsertNumber > 0 && n === failInsertNumber) {
+        return { data: null, error: { message: 'duplicate key value violates unique constraint' } }
+      }
+      return {
+        data: { id: `trade-${n}`, ...insertedRows[n - 1] },
+        error: null,
+      }
+    }
     self.maybeSingle = async () => ({ data: null, error: null })
     return self
   }
   return {
     supabase: {
       from: vi.fn((table: string) => chain(table)),
-      rpc: vi.fn(async (name: string) => {
+      rpc: vi.fn(async (name: string, args?: Record<string, unknown>) => {
         calls.push(`rpc.${name}`)
+        if (name === 'apply_trade_to_holdings') {
+          // This is the money moving. Record it.
+          holdingsApplied.push(String(args?.p_trade_id ?? args?.p_portfolio_id ?? 'unknown'))
+          return { data: { applied: true }, error: null }
+        }
         return { data: { applied: true }, error: null }
       }),
     },
@@ -113,6 +131,8 @@ beforeEach(() => {
   insertedRows.length = 0
   archived.length = 0
   ideasMoved.length = 0
+  holdingsApplied.length = 0
+  failInsertNumber = 0
 })
 
 const tradeInserts = () => calls.filter(c => c === 'accepted_trades.insert').length
@@ -182,6 +202,58 @@ describe('a refused promotion writes nothing at all', () => {
       bulkPromoteFromSimulation({ variantIds: ['v-1'], portfolioId: BOOK, context }),
     ).rejects.toThrow(/different portfolio/i)
     expect(tradeInserts()).toBe(0)
+  })
+})
+
+describe('atomicity: a database failure part-way through the batch', () => {
+  /*
+   * Pre-validation is necessary and NOT sufficient.
+   *
+   * Every variant can pass `assessPromotionSizing` and the batch can still
+   * fail at the database on the second insert -- a unique conflict, the
+   * F-003b trigger, a dropped connection. Nothing in the application layer
+   * can prevent that, so the question is what state it leaves behind.
+   *
+   * `createAcceptedTrade` inserts, then calls `apply_trade_to_holdings`,
+   * which MOVES SHARES AND CASH, then updates the status. Per trade. So by
+   * the time the second insert is attempted, the first trade's money has
+   * already moved -- and if the second insert fails, that movement stands
+   * with no second half.
+   */
+  it('does not move money for any trade when a later insert fails', async () => {
+    variantRows = [
+      variant('v-1', 'AAPL', RESOLVED),
+      variant('v-2', 'MSFT', RESOLVED),
+      variant('v-3', 'NVDA', RESOLVED),
+    ]
+    failInsertNumber = 2 // the second insert fails at the database
+
+    await expect(
+      bulkPromoteFromSimulation({ variantIds: ['v-1', 'v-2', 'v-3'], portfolioId: BOOK, context }),
+    ).rejects.toThrow()
+
+    // THE requirement: commit the whole batch, or leave no partial financial
+    // write behind. A non-empty list here means trade 1's shares and cash
+    // moved while trades 2 and 3 never happened.
+    expect(
+      holdingsApplied,
+      'no holdings may move when the batch cannot complete',
+    ).toEqual([])
+  })
+
+  it('archives nothing and advances no idea when an insert fails mid-batch', async () => {
+    variantRows = [
+      variant('v-1', 'AAPL', RESOLVED, { trade_queue_item_id: 'tq-1' }),
+      variant('v-2', 'MSFT', RESOLVED),
+    ]
+    failInsertNumber = 2
+
+    await expect(
+      bulkPromoteFromSimulation({ variantIds: ['v-1', 'v-2'], portfolioId: BOOK, context }),
+    ).rejects.toThrow()
+
+    expect(archived, 'a failed batch may not archive variants out of Trade Lab').toEqual([])
+    expect(ideasMoved, 'a failed batch may not advance ideas').toEqual([])
   })
 })
 

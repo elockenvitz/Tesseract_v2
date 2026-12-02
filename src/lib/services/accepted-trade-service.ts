@@ -166,6 +166,35 @@ export interface CreateAcceptedTradeInput {
    * path's legitimate subject.
    */
   allow_severely_stale_basis?: boolean
+  /**
+   * Insert the trade but do NOT move shares or cash yet.
+   *
+   * ── Why this exists: batch atomicity ────────────────────────────────────
+   *
+   * `createAcceptedTrade` normally inserts, then calls
+   * `apply_trade_to_holdings` -- which moves shares and cash -- then records
+   * the outcome. For a SINGLE trade that is right, and each step is already
+   * individually fail-safe.
+   *
+   * For a BATCH it is not. `bulkPromoteFromSimulation` walked its list
+   * calling this once per variant, so by the time the second insert was
+   * attempted the first trade's money had already moved. A database failure
+   * on that second insert -- a unique conflict, the F-003b trigger, a
+   * dropped connection -- left the first movement standing with no second
+   * half. Measured, with a three-variant batch failing on insert 2: holdings
+   * applied for trade 1, and its idea advanced to `executed`.
+   *
+   * Validating every variant up front does not prevent this, and nothing in
+   * the application layer can: PostgREST gives the client no transaction
+   * spanning several statements.
+   *
+   * So the batch path sets this flag, inserts everything first, and applies
+   * holdings only once EVERY insert has succeeded. A failure during the
+   * insert phase then moves no money at all -- which is the property that
+   * matters, because a partial set of unexecuted records is recoverable
+   * while a partial set of share and cash movements is not.
+   */
+  defer_holdings_apply?: boolean
   source: AcceptedTradeSource
   decision_request_id?: string | null
   lab_variant_id?: string | null
@@ -373,6 +402,22 @@ export async function createAcceptedTrade(
     throw error
   }
   const trade = data as unknown as AcceptedTradeWithJoins
+
+  /*
+   * Batch atomicity: stop here, before any money moves.
+   *
+   * The caller is inserting several trades and will apply holdings for all of
+   * them only once every insert has succeeded. Returning now means a database
+   * failure on a LATER insert finds no share or cash movement to leave half
+   * done. See `defer_holdings_apply` on the input type for the measurement
+   * that made this necessary.
+   *
+   * `executionProven` is false because no execution has been attempted, which
+   * is the honest value: the trade rests at `not_started` until phase two.
+   */
+  if (input.defer_holdings_apply) {
+    return trade
+  }
 
   // Post-insert: apply holdings_source behavior.
   // - paper/manual_eod: apply to holdings, auto-complete execution.
@@ -1435,8 +1480,40 @@ export async function bulkPromoteFromSimulation(
       trade_queue_item_id: row.trade_queue_item_id ?? undefined,
       proposal_id: row.proposal_id ?? undefined,
       accepted_by: context.actorId,
+      /*
+       * PHASE ONE: insert only. No shares move, no cash moves.
+       *
+       * This is what makes the batch atomic in the way that matters. The
+       * previous loop inserted a trade and immediately applied it to
+       * holdings, so a failure on insert 2 of 3 left insert 1's shares and
+       * cash moved with no second half -- measured, and now covered by
+       * `promotion-refuses-unresolved-sizing.test.ts`.
+       */
+      defer_holdings_apply: true,
     })
     results.push(trade)
+  }
+
+  /*
+   * PHASE TWO. Every insert succeeded, so there is no longer a later
+   * statement that can fail and strand a half-applied batch. Only now does
+   * money move and only now is an idea advanced.
+   *
+   * A failure WITHIN this phase is the already-handled single-trade case:
+   * `finalizeTradeForHoldingsSource` catches a refused apply, leaves the
+   * trade at `not_started` and records the reason on `execution_note`. The
+   * decision survives, visibly unexecuted. That is a recoverable state; a
+   * half-moved book is not.
+   */
+  for (let i = 0; i < results.length; i++) {
+    const row = plan[i].row
+    const { trade: finalized } = await finalizeTradeForHoldingsSource(
+      results[i],
+      context.actorId,
+      EXECUTION_ORIGIN.observed,
+      null,
+    )
+    results[i] = finalized
 
     // Conclude trade idea if linked
     if (row.trade_queue_item_id) {
