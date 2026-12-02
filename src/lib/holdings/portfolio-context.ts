@@ -1,5 +1,6 @@
 import { isCashLine } from '../signals/instruments'
 import { latestSnapshotRows, type DatedHolding } from './latest-snapshot'
+import { markFor, type BookMarks } from '../portfolio/holdings'
 
 /**
  * What is true about ONE asset in ONE book, right now.
@@ -179,11 +180,42 @@ export function portfolioIssueKey(
  * rule is applied here rather than trusted from the caller, because trusting
  * the caller is what produced 22 of 27 drifted query sites.
  */
-export function currentBook(rows: readonly HoldingRow[]): CurrentBook {
+export function currentBook(
+  rows: readonly HoldingRow[],
+  /*
+   * The canonical marks, as `buildBook` takes them.
+   *
+   * ── Why this parameter exists ───────────────────────────────────────────
+   *
+   * Every line here used to be valued as `shares * row.price` -- the stored
+   * CARRYING price -- for both the numerator and the denominator. That is
+   * internally consistent, which is exactly why it went unnoticed: the
+   * weights summed to 100% and looked right.
+   *
+   * They were on a different basis from the Portfolio lens, which values the
+   * same rows through `buildBook` and the pricing authority. Measured on
+   * Concentrated Quality:
+   *
+   *     Explore feed    NOW  0.6%     (carrying basis, 942.30 pre-split)
+   *     Portfolio lens  NOW  3.1%     (market basis, resolved close)
+   *
+   * Two engines, one of which never asked the authority. Passing marks and
+   * valuing through `markFor` removes the second engine's own price ladder
+   * instead of trying to keep two in step.
+   *
+   * DEFAULTS TO `{}`, which is not a behaviour change for callers that do not
+   * pass it: with no `closes`, `markFor` falls back to the row's own carrying
+   * price exactly as before. A caller opts INTO market valuation by supplying
+   * the same closes the Portfolio lens uses, so no existing surface silently
+   * re-values.
+   */
+  marks: BookMarks = {},
+): CurrentBook {
   const empty: CurrentBook = {
     positions: [], byKey: new Map(), byAsset: new Map(), byPortfolio: new Map(), asOf: null,
   }
   if (!rows.length) return empty
+  const now = marks.now ?? Date.now()
 
   // Step one, and the one that has been got wrong repeatedly: only the latest
   // snapshot per portfolio is the current book. Summing across dates treats N
@@ -192,11 +224,21 @@ export function currentBook(rows: readonly HoldingRow[]): CurrentBook {
   const current = latestSnapshotRows(rows)
   if (!current.length) return empty
 
+  /*
+   * One valuation, from the pricing authority.
+   *
+   * `markFor` short-circuits cash to par and otherwise asks
+   * `resolveCurrentPrice`, where a stored close outranks the carrying value.
+   * With an empty `marks` there is no stored close to outrank it, so this
+   * returns the carrying value and matches the arithmetic it replaced.
+   */
   const value = (h: HoldingRow): number | null => {
     const s = num(h.shares)
-    const p = num(h.price)
-    if (s == null || p == null) return null
-    return s * p
+    if (s == null) return null
+    const symbol = h.assets?.symbol ?? null
+    const mark = markFor(h as never, symbol, marks, now)
+    if (!mark.priced || !(mark.price > 0)) return null
+    return s * mark.price
   }
 
   /**

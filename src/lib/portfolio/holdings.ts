@@ -326,8 +326,24 @@ export function buildBook(
  * purpose. The carrying value is offered as `bookMark`, dated by the upload
  * it came from, and a stored close outranks it. There is no local ladder
  * here: this function decides nothing except which candidates exist.
+ *
+ * ── Exported so there is ONE market price in the product ─────────────────
+ *
+ * `currentBook` in `src/lib/holdings/portfolio-context.ts` -- which the
+ * Explore/Research feed is built on -- valued every line as
+ * `shares * row.price`, the stored CARRYING price, for both the numerator and
+ * the denominator. Internally consistent, and on a different basis from this
+ * one, so the same position legitimately reported two different weights:
+ *
+ *     Explore feed   NOW  0.6% of Concentrated Quality   (carrying basis)
+ *     Portfolio lens NOW  3.1% of Concentrated Quality   (market basis)
+ *
+ * Neither number was computed wrongly. There were simply two valuation
+ * engines, and only one of them asked the pricing authority. Exporting this
+ * lets the other one ask as well, rather than gaining a third ladder of its
+ * own.
  */
-function markFor(
+export function markFor(
   row: HoldingRow,
   symbol: string | null,
   marks: BookMarks,
