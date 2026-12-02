@@ -37,6 +37,7 @@
     "guard:gallery": "node scripts/gallery-purity.mjs",
     "guard:copy": "node scripts/no-em-dash.mjs && node scripts/ai-name-guard.mjs",
     "guard:holdings": "node scripts/holdings-collapse-audit.mjs",
+    "test:migration-gates": "node scripts/test-apply-migration-gates.mjs",
     "audit:trade-prices": "node scripts/audit-trade-price-contamination.mjs",
     "audit:price-basis": "node scripts/audit-price-basis-mismatch.mjs",
     "audit:price-basis:selftest": "node scripts/audit-price-basis-mismatch.mjs --self-test",

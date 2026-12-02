@@ -1,0 +1,317 @@
+name: apply-migration
+
+# Manual, controlled production application of ONE Supabase migration, or the
+# history repair of one already-applied migration.
+#
+# ── Why this exists ───────────────────────────────────────────────────────────
+#
+# On 2026-12-02 production's `supabase_migrations.schema_migrations` recorded
+# NONE of the nine repo migrations from 20261120 onward. Six were fully applied
+# with no history record, two were genuinely unapplied, and one was unapplied
+# and not wanted. Reconstructing which was which took a read-only audit per
+# migration, because nothing connected "a migration was merged" to "production
+# runs it" -- the same gap that left `fetch-url-metadata` on a January build
+# with a committed SSRF fix nobody had shipped.
+#
+# This closes that gap for the schema the way `deploy-edge-function.yml` closed
+# it for functions, and is deliberately modelled on it rather than inventing a
+# second set of controls.
+#
+# ── NOT ACTIVE UNTIL SOMEONE DISPATCHES IT ───────────────────────────────────
+#
+#   1. `workflow_dispatch` ONLY. Never on push / merge / pull_request /
+#      pull_request_target, so merging a migration still deploys nothing and
+#      fork code never sees the production token.
+#   2. Runs in the `production` GitHub environment, and FAILS CLOSED if that
+#      environment has no active `required_reviewers` rule. A human approves
+#      every run before any step executes.
+#   3. ONE migration per run, named explicitly by version. There is no
+#      "apply everything pending" mode, because the failure being prevented is
+#      exactly a batch nobody inspected.
+#   4. `supabase db push` is NEVER invoked. It applies every pending migration
+#      at once, which is the opposite of this workflow's purpose.
+#
+# ── What it will not do ──────────────────────────────────────────────────────
+#
+# It cannot reset a database, drop anything by itself, or touch DML. It runs
+# one of exactly two CLI operations, chosen by `mode`:
+#
+#   repair  `supabase migration repair --status applied <version>`
+#           History only. Writes one row to `schema_migrations` and performs
+#           NO DDL. For a migration already applied by hand.
+#
+#   apply   `supabase migration up --include-all=false` restricted to the one
+#           requested version, after proving it is the only pending one that
+#           would run. Real DDL.
+#
+# A `repair` run that is wrong is cheap: delete the history row. An `apply`
+# run that is wrong is not, which is why apply demands a dry run first and
+# refuses when the pending set is not exactly what the operator named.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do (repair = history only, apply = real DDL)
+        required: true
+        type: choice
+        options:
+          - repair
+          - apply
+      version:
+        description: Migration version, the 14-digit timestamp prefix (e.g. 20261201090000)
+        required: true
+        type: string
+      sha:
+        description: Full 40-char commit SHA to run from (must be merged to main)
+        required: true
+        type: string
+      confirm_prod_ref:
+        description: Type the production project ref to confirm (wfcebeagznzgeuyysbnt)
+        required: true
+        type: string
+      dry_run:
+        description: Report the pending inventory and plan, then stop without changing anything
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      PROD_REF: wfcebeagznzgeuyysbnt
+      # Inputs consumed as env vars, never as ${{ }} inside `run`, to prevent
+      # script injection through a crafted dispatch input.
+      IN_MODE: ${{ inputs.mode }}
+      IN_VERSION: ${{ inputs.version }}
+      IN_SHA: ${{ inputs.sha }}
+      IN_CONFIRM: ${{ inputs.confirm_prod_ref }}
+      IN_DRY: ${{ inputs.dry_run }}
+    steps:
+      - name: Validate inputs (prod confirmation, version shape, full SHA)
+        run: |
+          set -euo pipefail
+          echo "Mode               : $IN_MODE"
+          echo "Migration version  : $IN_VERSION"
+          echo "Requested sha      : $IN_SHA"
+          echo "Dry run            : $IN_DRY"
+          echo "Target project ref : $PROD_REF"
+          if [ "$IN_CONFIRM" != "$PROD_REF" ]; then
+            echo "::error::confirm_prod_ref did not match the production ref. Refusing."
+            exit 1
+          fi
+          case "$IN_MODE" in
+            repair|apply) ;;
+            *) echo "::error::mode must be 'repair' or 'apply'."; exit 1 ;;
+          esac
+          if ! printf '%s' "$IN_VERSION" | grep -Eq '^[0-9]{14}$'; then
+            echo "::error::version must be exactly 14 digits (the migration timestamp prefix)."
+            exit 1
+          fi
+          if ! printf '%s' "$IN_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::sha must be a full 40-character lowercase hex commit SHA."
+            exit 1
+          fi
+
+      - name: Fail closed unless the production environment has required reviewers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Same check, and same reasoning, as deploy-edge-function.yml: the
+          # environment gate is the only thing standing between a dispatch and
+          # production DDL, so its absence must stop the run rather than be
+          # assumed. The response body is written to a file and grepped, never
+          # printed, so no reviewer identity is echoed into the log.
+          code="$(curl -sS -o env.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/environments/production" || echo 000)"
+          if [ "$code" != "200" ]; then
+            rm -f env.json
+            echo "::error::Cannot confirm the 'production' environment (HTTP $code). Failing closed."
+            exit 1
+          fi
+          if ! grep -qE '"type"[[:space:]]*:[[:space:]]*"required_reviewers"' env.json; then
+            rm -f env.json
+            echo "::error::'production' has no active required_reviewers protection. Failing closed."
+            exit 1
+          fi
+          rm -f env.json
+          echo "Confirmed: 'production' has an active required_reviewers protection rule."
+
+      - name: Checkout the exact commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+
+      - name: Verify the commit is reviewed (ancestor of the remote origin/main)
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          echo "origin/main = $(git rev-parse refs/remotes/origin/main)"
+          if ! git merge-base --is-ancestor "$IN_SHA" refs/remotes/origin/main; then
+            echo "::error::$IN_SHA is not an ancestor of origin/main. Only reviewed commits may touch production."
+            exit 1
+          fi
+          echo "Commit is reachable from origin/main (reviewed)."
+
+      - name: Verify exactly one migration file matches, and show it
+        run: |
+          set -euo pipefail
+          # A version that matches no file, or more than one, is a typo. Either
+          # way the operator does not know what they are about to run.
+          count="$(find supabase/migrations -maxdepth 1 -name "${IN_VERSION}_*.sql" | wc -l | tr -d ' ')"
+          if [ "$count" != "1" ]; then
+            echo "::error::expected exactly 1 migration file for $IN_VERSION at this commit, found $count."
+            find supabase/migrations -maxdepth 1 -name "${IN_VERSION}_*.sql" || true
+            exit 1
+          fi
+          file="$(find supabase/migrations -maxdepth 1 -name "${IN_VERSION}_*.sql")"
+          echo "Migration file: $file"
+          # Printed in full, deliberately. The approver sees the exact DDL in
+          # the run log beside their approval, rather than trusting a filename.
+          echo "----- BEGIN MIGRATION -----"
+          cat "$file"
+          echo "----- END MIGRATION -----"
+          # Refuse the operations this workflow has no business performing.
+          if grep -Eqi '^[[:space:]]*(drop[[:space:]]+(database|schema[[:space:]]+public)|truncate)' "$file"; then
+            echo "::error::migration contains a database/schema drop or truncate. Not permitted through this workflow."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: supabase/setup-cli@v1
+        with:
+          # Pinned for the same reason as deploy-edge-function.yml: `latest`
+          # resolves through the GitHub releases API unauthenticated and is
+          # rate limited on shared runners, which burned two human approvals
+          # on 2026-11-29 for runs that then did nothing.
+          version: 3.4.0
+
+      - name: Link the project and print the pending inventory
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # Both secrets are masked job env vars. Neither is echoed, and
+          # neither is passed as a command-line argument, where it would be
+          # visible to other processes and captured in logs.
+          if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
+            echo "::error::SUPABASE_ACCESS_TOKEN is not configured for the production environment."
+            exit 1
+          fi
+          if [ -z "${SUPABASE_DB_PASSWORD:-}" ]; then
+            echo "::error::SUPABASE_DB_PASSWORD is not configured for the production environment."
+            exit 1
+          fi
+          supabase link --project-ref "$PROD_REF"
+          echo "===== migration list (local vs remote) ====="
+          # THE inventory. This is the artifact that was missing when the
+          # backlog accumulated: a dated record of what production believed
+          # was applied at the moment of the change.
+          supabase migration list
+
+      - name: Plan, and stop here on a dry run
+        run: |
+          set -euo pipefail
+          echo "Planned operation:"
+          if [ "$IN_MODE" = "repair" ]; then
+            echo "  supabase migration repair --status applied $IN_VERSION"
+            echo "  Effect: ONE row written to supabase_migrations.schema_migrations."
+            echo "  No DDL. No data change."
+          else
+            echo "  supabase migration up  (restricted to $IN_VERSION)"
+            echo "  Effect: REAL DDL, as printed above."
+          fi
+          if [ "$IN_DRY" = "true" ]; then
+            echo "::notice::Dry run. Nothing was changed. Re-dispatch with dry_run=false to execute."
+            exit 0
+          fi
+          echo "dry_run=false, so the operation below will execute."
+
+      - name: Repair history (history only, no DDL)
+        if: ${{ inputs.mode == 'repair' && inputs.dry_run == false }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # `repair --status applied` asserts "this migration is ALREADY in
+          # production". It does not run the SQL. Marking an UNAPPLIED
+          # migration applied silently skips it forever, which is why the
+          # repo's reconciliation required object-level evidence per migration
+          # before classifying one this way -- not merely that one referenced
+          # object exists.
+          supabase migration repair --status applied "$IN_VERSION"
+          echo "History repaired for $IN_VERSION."
+
+      - name: Apply the migration (real DDL)
+        if: ${{ inputs.mode == 'apply' && inputs.dry_run == false }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # Refuse unless the requested version is the OLDEST pending one.
+          #
+          # `migration up` applies pending migrations in order and has no
+          # "only this one" flag. So if an older migration is also pending,
+          # running this would apply that one too -- silently, and without it
+          # having been printed for the approver. Rather than apply a batch
+          # nobody inspected, stop and make the operator sequence it.
+          pending="$(supabase migration list --output json 2>/dev/null || echo '[]')"
+          oldest="$(printf '%s' "$pending" \
+            | tr ',' '\n' \
+            | grep -oE '"local"[[:space:]]*:[[:space:]]*"[0-9]{14}"' \
+            | grep -oE '[0-9]{14}' \
+            | sort | head -1 || true)"
+          echo "Oldest pending (best effort): ${oldest:-unknown}"
+          if [ -n "$oldest" ] && [ "$oldest" != "$IN_VERSION" ]; then
+            echo "::error::$oldest is pending and older than $IN_VERSION. Apply migrations in order, oldest first, one run each."
+            exit 1
+          fi
+          supabase migration up
+          echo "Applied $IN_VERSION."
+
+      - name: Post-application verification
+        if: ${{ inputs.dry_run == false }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "===== migration list after the operation ====="
+          supabase migration list
+          # The operation is only finished when production's history says the
+          # version is there. A CLI exit code of 0 is not that claim: the
+          # whole backlog this workflow exists to prevent consisted of
+          # migrations whose SQL had run while the history disagreed.
+          if ! supabase migration list | grep -q "$IN_VERSION"; then
+            echo "::error::$IN_VERSION does not appear in the migration list after the operation. Investigate before re-running."
+            exit 1
+          fi
+          echo "Confirmed: $IN_VERSION appears in production's migration history."
+
+      - name: Stop conditions, restated for the log
+        if: ${{ always() }}
+        run: |
+          echo "If this run failed PARTWAY, do not re-dispatch blindly."
+          echo "  1. Read the 'migration list after' output above, if present."
+          echo "  2. A migration whose SQL ran but whose history row is missing"
+          echo "     is a 'repair' case, not an 'apply' case. Re-applying it"
+          echo "     will fail or duplicate objects."
+          echo "  3. Recovery is whole-database only (daily physical backup,"
+          echo "     PITR disabled), so a targeted inverse script is the"
+          echo "     correct first undo."

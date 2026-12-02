@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+/**
+ * Proves the input gates in .github/workflows/apply-migration.yml actually
+ * reject bad input.
+ *
+ * WHY THIS EXISTS, AND WHY IT IS NOT A DISPATCH
+ *
+ * `apply-migration.yml` applies production DDL. Dispatching it to see whether
+ * its gates work would mean activating a production deployment workflow, which
+ * is exactly what nobody has approved. So instead this EXTRACTS the validation
+ * shell out of the YAML and runs it locally with deliberately bad inputs.
+ *
+ * It extracts rather than copies on purpose. A copy of the validation logic
+ * would drift from the workflow the moment someone edited one and not the
+ * other, and would then prove something about this file rather than about the
+ * thing that runs in CI. CLAUDE.md records "ratchets that assert a threshold
+ * rather than the subject the threshold governs" as a recurring defect class
+ * here; a copied regex is the same mistake.
+ *
+ * WHAT THIS DOES NOT PROVE
+ *
+ * Only the two steps whose logic is self-contained shell: input validation,
+ * and the one-matching-migration-file check. It says NOTHING about:
+ *
+ *   - the required_reviewers gate      (needs the GitHub API)
+ *   - the ancestor-of-origin-main gate (needs the remote)
+ *   - the oldest-pending check          (needs the production database)
+ *   - whether `migration repair` or `migration up` behave as described
+ *
+ * Those are real gates and they are untested. The first run of this workflow
+ * should be `dry_run=true`, which exercises every one of them and changes
+ * nothing. That is the actual verification step, and it needs a human to
+ * dispatch it.
+ *
+ * Run: node scripts/test-apply-migration-gates.mjs
+ */
+
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const WORKFLOW = '.github/workflows/apply-migration.yml'
+
+/**
+ * Pull one step's `run:` block out of the workflow by its `name:`.
+ * Dedents by the block's own first-line indent so the shell is runnable.
+ */
+function extractRunBlock(yaml, stepName) {
+  const lines = yaml.split(/\r?\n/)
+  const nameIdx = lines.findIndex(l => l.includes(`- name: ${stepName}`))
+  if (nameIdx === -1) {
+    throw new Error(`step not found in ${WORKFLOW}: "${stepName}"`)
+  }
+  let runIdx = -1
+  for (let i = nameIdx; i < Math.min(nameIdx + 12, lines.length); i += 1) {
+    if (/^\s*run:\s*\|\s*$/.test(lines[i])) { runIdx = i; break }
+    if (/^\s*- name:/.test(lines[i]) && i > nameIdx) break
+  }
+  if (runIdx === -1) throw new Error(`no "run: |" block under step "${stepName}"`)
+
+  const body = []
+  const baseIndent = (lines[runIdx + 1].match(/^(\s*)/) ?? ['', ''])[1].length
+  for (let i = runIdx + 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (line.trim() === '') { body.push(''); continue }
+    const indent = (line.match(/^(\s*)/) ?? ['', ''])[1].length
+    if (indent < baseIndent) break
+    body.push(line.slice(baseIndent))
+  }
+  const script = body.join('\n').trimEnd()
+  if (script.length === 0) throw new Error(`empty run block for "${stepName}"`)
+  return script
+}
+
+const yaml = readFileSync(WORKFLOW, 'utf8')
+const validateScript = extractRunBlock(yaml, 'Validate inputs (prod confirmation, version shape, full SHA)')
+const fileScript = extractRunBlock(yaml, 'Verify exactly one migration file matches, and show it')
+
+const work = mkdtempSync(join(tmpdir(), 'apply-migration-gates-'))
+writeFileSync(join(work, 'validate.sh'), validateScript)
+writeFileSync(join(work, 'checkfile.sh'), fileScript)
+
+const PROD_REF = 'wfcebeagznzgeuyysbnt'
+const GOOD = {
+  PROD_REF,
+  IN_MODE: 'repair',
+  IN_VERSION: '20261201090000',
+  IN_SHA: 'a'.repeat(40),
+  IN_CONFIRM: PROD_REF,
+  IN_DRY: 'true',
+}
+
+function runShell(script, env, cwd = work) {
+  try {
+    const out = execFileSync('bash', [script], {
+      cwd,
+      env: { ...process.env, ...env },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    return { code: 0, out }
+  } catch (err) {
+    return { code: err.status ?? 1, out: `${err.stdout ?? ''}${err.stderr ?? ''}` }
+  }
+}
+
+let failures = 0
+function expect(label, got, want) {
+  const ok = got === want
+  if (!ok) failures += 1
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${label}  (exit ${got}, expected ${want})`)
+}
+
+console.log('\nInput validation gate')
+console.log('---------------------')
+console.log('Control: fully valid input must be ACCEPTED, or every rejection below')
+console.log('would prove nothing (a script that always exits 1 "catches" everything).')
+expect('valid input accepted', runShell('validate.sh', GOOD).code, 0)
+
+const REJECTIONS = [
+  ['wrong confirm_prod_ref', { IN_CONFIRM: 'not-the-ref' }],
+  ['empty confirm_prod_ref', { IN_CONFIRM: '' }],
+  ['confirm ref off by one char', { IN_CONFIRM: `${PROD_REF}x` }],
+  ['unknown mode', { IN_MODE: 'reset' }],
+  ['empty mode', { IN_MODE: '' }],
+  ['version too short', { IN_VERSION: '2026120109000' }],
+  ['version too long', { IN_VERSION: '202612010900000' }],
+  ['version non-numeric', { IN_VERSION: '2026120109000x' }],
+  ['version with a path traversal', { IN_VERSION: '../../etc/passwd' }],
+  ['sha too short', { IN_SHA: 'a'.repeat(39) }],
+  ['sha uppercase', { IN_SHA: 'A'.repeat(40) }],
+  ['sha non-hex', { IN_SHA: `${'a'.repeat(39)}z` }],
+  ['sha is a branch name', { IN_SHA: 'main' }],
+]
+for (const [label, override] of REJECTIONS) {
+  expect(label, runShell('validate.sh', { ...GOOD, ...override }).code, 1)
+}
+
+console.log('\nOne-matching-migration-file gate')
+console.log('--------------------------------')
+// A throwaway tree, so this never depends on which migrations happen to be in
+// the repo today -- a test whose expectations shift with unrelated commits is
+// not a gate.
+const tree = mkdtempSync(join(tmpdir(), 'apply-migration-tree-'))
+mkdirSync(join(tree, 'supabase', 'migrations'), { recursive: true })
+writeFileSync(join(tree, 'supabase', 'migrations', '20261201090000_one.sql'), 'select 1;\n')
+writeFileSync(join(tree, 'supabase', 'migrations', '20261201090001_dup.sql'), 'select 1;\n')
+writeFileSync(join(tree, 'supabase', 'migrations', '20261201090001_dup_again.sql'), 'select 1;\n')
+writeFileSync(join(tree, 'supabase', 'migrations', '20261201090002_drops.sql'), 'TRUNCATE accepted_trades;\n')
+writeFileSync(join(tree, 'supabase', 'migrations', '20261201090003_drop_schema.sql'), 'drop schema public cascade;\n')
+writeFileSync(join(tree, 'supabase', 'migrations', '20261201090004_safe_drop.sql'),
+  '-- drops one obsolete index, which is a legitimate migration\ndrop index if exists idx_old;\n')
+
+const checkPath = join(work, 'checkfile.sh')
+function checkFile(version) {
+  return runShell(checkPath, { ...GOOD, IN_VERSION: version }, tree).code
+}
+expect('exactly one match accepted', checkFile('20261201090000'), 0)
+expect('no match rejected', checkFile('20261130000000'), 1)
+expect('two matches rejected', checkFile('20261201090001'), 1)
+expect('TRUNCATE rejected', checkFile('20261201090002'), 1)
+expect('DROP SCHEMA public rejected', checkFile('20261201090003'), 1)
+// The refusal is deliberately narrow. `drop index` and `drop policy` are
+// ordinary migration content, and a gate that blocked every DROP would be
+// turned off by the first person who needed one.
+expect('ordinary DROP INDEX still accepted', checkFile('20261201090004'), 0)
+
+console.log('\n----------------------------------------')
+if (failures > 0) {
+  console.log(`${failures} gate assertion(s) FAILED. The workflow's input gates do not behave as documented.`)
+  process.exit(1)
+}
+console.log('All gate assertions passed.')
+console.log('')
+console.log('Scope reminder: this covers input validation and the migration-file')
+console.log('check only. The required-reviewer gate, the ancestor-of-main gate and')
+console.log('the oldest-pending check are NOT exercised here -- they need the')
+console.log('GitHub API, the remote and the production database. Verify those with')
+console.log('one dry_run=true dispatch, which changes nothing.')
