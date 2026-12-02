@@ -233,3 +233,76 @@ preview is a different origin from the live site so it would open logged out.
 
 The cheapest route is to merge #384 and #385 and then walk the sequence on the
 live site.
+
+---
+
+## 9. Update, 2026-12-02 (overnight release closure)
+
+Incremental. Nothing above is deleted; where a claim has changed it is
+corrected here by name.
+
+### Correction to section 8's closing paragraph
+
+Section 8 says the walkthrough "needs you rather than me" partly because "the
+dev server on :5190 serves a worktree without #385". **That is no longer the
+case.** The canonical :5190 server now serves `C:/dev/_wt-ci-integrity`,
+verified by fetching `/src/lib/holdings/portfolio-context.ts` from it and
+finding tonight's edit in the served module. An authenticated walkthrough from
+:5190 is therefore possible without a second server and without a deploy
+preview, and part of one was done tonight (below).
+
+### Surfaces verified in an authenticated session tonight
+
+| Surface | Commit verified | Demo identity | Portfolio | Pricing basis | Readiness |
+|---|---|---|---|---|---|
+| Explore feed, crowding card | `c361ea8d` via :5190 HMR | Tesseract Demo, Eric Lockenvitz | Concentrated Quality | **market**, stored closes | **Ready** once step 4 of the morning checklist runs |
+| Portfolio lens, position weights | same | same | same | **market**, stored closes | **Ready** once step 4 runs |
+
+Rendered figures, read off the screen in one session:
+
+| Position | Explore feed | Portfolio lens | Production market basis |
+|---|---|---|---|
+| BRK.B | Max **12.6%** | **12.6%** | 12.61% |
+| V | — | **14.4%** | 14.37% |
+| LIN | — | **9.8%** | 9.82% |
+
+Before this change the Explore feed reported BRK.B at **10.00%**, the
+carrying-basis weight. The two surfaces now agree with each other and with the
+canonical basis.
+
+Security posture for both: unchanged. No new table, view, RPC or policy; the
+added reads are `assets` columns already on the same policy path and
+`price_history_cache`, which is global reference data by design.
+
+### Surfaces NOT verified, and therefore not labelled ready
+
+Unchanged from section 2 unless listed above. Specifically still unverified in
+an authenticated session: the MSFT, AAPL and NVDA asset workspaces, target
+proximity, Trade Lab, recommendation sizing, simulation promotion, and Quick
+Thoughts beyond its existing "published and live" status.
+
+### New blocker for the ACT AI capture
+
+**Do not film ACT AI answering a portfolio weight question.** Asked for the
+three largest positions in Concentrated Quality, production ACT AI answers
+`MSFT 14.5%, COST 12.5%, V 11.5%` from carrying prices while the Portfolio
+page shows `MSFT 16.74%, V 14.37%, COST 13.80%`. It names **COST** second when
+**V** is second, so the assistant and the portfolio page contradict each other
+on camera about which position is the firm's second-largest.
+
+Fixed in PR #393. **Not deployed:** production still runs ai-chat v41. This
+needs an Edge Function deploy, which is step 6 of
+`docs/release/morning-action-checklist.md`.
+
+Also on camera, cosmetic but visible: the ACT AI composer footer reads
+"Claude Sonnet 4.6" while the configured and actually-used model is
+`claude-sonnet-5-5`.
+
+### The gate that still governs every row above
+
+`supabase/manual/01-demo-split-basis.sql` has **not** been applied. Until it
+is, NOW and BKNG remain at roughly a fifth and a twenty-fifth of their
+intended size on **both** surfaces, because their share counts are pre-split
+while the price cache is split-adjusted. PR #391 makes the two surfaces agree;
+it does not make them right. **Agreement is not correctness, and these two
+names should not be filmed before that script runs.**
