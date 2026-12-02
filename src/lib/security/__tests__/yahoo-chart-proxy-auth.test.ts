@@ -156,5 +156,21 @@ describe('the browser no longer writes price_history_cache', () => {
     walk('src')
 
     expect(offenders).toEqual([])
-  })
+  /*
+   * 20s, not the default 5s.
+   *
+   * This case reads every .ts/.tsx file under `src/`. About 1.7s idle, and
+   * under a full `--project unit --project unit-node` sweep it shares the
+   * machine with ~880 other test files and exceeds the 5s default:
+   *
+   *     Error: Test timed out in 5000ms
+   *
+   * It passed in isolation every time. A security gate that reds the build at
+   * random is worse than a slow one: it trains people to re-run CI until it
+   * goes green, which is exactly how a genuine unauthorized write would get
+   * waved through.
+   *
+   * The scan is unchanged. Only the wall clock it is allowed is.
+   */
+  }, 20_000)
 })
