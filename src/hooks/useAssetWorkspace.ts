@@ -33,9 +33,10 @@ import { supabase } from '../lib/supabase'
 import { useOrganization } from '../contexts/OrganizationContext'
 import { ASSET_SURFACE_GC_TIME } from '../lib/ui/asset-surface-retention'
 import {
-  buildBook, unrealised,
+  buildBook, unrealised, currentRows,
   type HoldingRow, type Position,
 } from '../lib/portfolio/holdings'
+import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
 import {
   selectCurrentLadders, type TargetRow, type CurrentLadder, type LadderCase,
 } from '../lib/signals/current-ladder'
@@ -453,7 +454,9 @@ export function useAssetWorkspace(
       const books = [...new Set(((mine.data ?? []) as any[]).map(r => r.portfolio_id))]
       if (books.length) {
         const { data: bookRows } = await supabase.from('portfolio_holdings')
-          .select('portfolio_id, asset_id, shares, price, cost, date, assets(symbol, company_name, sector), portfolios(name)')
+          // `current_symbol` is added so a renamed position resolves to the
+          // ticker its closes are stored under.
+          .select('portfolio_id, asset_id, shares, price, cost, date, assets(symbol, current_symbol, company_name, sector), portfolios(name)')
           .in('portfolio_id', books)
         const rows = (bookRows ?? []) as unknown as HoldingRow[]
 
@@ -464,8 +467,16 @@ export function useAssetWorkspace(
           if (r.portfolio_id && r.portfolios?.name) nameOf.set(r.portfolio_id, r.portfolios.name)
         }
 
+        // One set of marks and one clock for every book, so the weight and
+        // the market value this workspace shows for the SAME position in two
+        // books are measured at the same moment.
+        const closes = await fetchLatestClosesForAssets(
+          currentRows(rows).map(r => r.assets ?? {}),
+        ).catch(() => null)
+        const marks = { closes, now: Date.now() }
+
         for (const portfolioId of books) {
-          const book = buildBook(portfolioId, rows)
+          const book = buildBook(portfolioId, rows, marks)
           const line = book.positions.find(p => p.assetId === assetId)
           if (!line) continue
           out.positions.push(toAssetPosition(line, nameOf.get(portfolioId) ?? 'Portfolio', book.totalValue))

@@ -11,7 +11,8 @@
  * harness whose lenses disagree about NVDA is worse than no harness.
  */
 import { useEffect, useState } from 'react'
-import type { Book, Position } from '../src/lib/portfolio/holdings'
+import { buildBook } from '../src/lib/portfolio/holdings'
+import type { Book, Position, HoldingRow, BookMarks } from '../src/lib/portfolio/holdings'
 import type { PositionFrame } from '../src/lib/desktop-portfolio/model'
 import { FRAMEWORK, EXPOSURE } from './fixtures'
 
@@ -54,34 +55,93 @@ const ROWS: Row[] = [
 const TOTAL = 4_820_000_000
 const ago = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString()
 
-const position = (r: Row): Position => ({
-  portfolioId: 'p1',
-  assetId: r.assetId,
-  symbol: r.symbol,
-  companyName: r.name,
-  sector: r.sector,
+/*
+ * ── Why the book is BUILT rather than written ─────────────────────────────
+ *
+ * This used to hand-roll `Position` objects and cast the result
+ * `as unknown as Book`. The cast was load-bearing, and it was hiding things:
+ *
+ *  - Every provenance field F-013 added was ABSENT. `priceOrigin`,
+ *    `priceFreshness`, `priceAgeDays`, `priced` and `priceConcern` were
+ *    undefined on all 23 lines, which is not a state the real `buildBook`
+ *    can produce.
+ *  - `Book.valuationComplete` and `unpricedCount` were absent too, and the
+ *    incomplete-valuation badge renders on `!book.valuationComplete`. With
+ *    that field undefined the badge renders on EVERY book. Measured by
+ *    putting the old shape back and reading the DOM: the label loses its
+ *    number and reads "positions unpriced, not in this total", and the hover
+ *    text reads "undefined of 22 positions could not be priced". So this
+ *    harness could not have shown the badge working; it could only ever have
+ *    shown it broken, on books that were completely valued.
+ *
+ * That is the harness measuring itself, which is the trap this directory's
+ * own comments keep warning about. The book now comes out of the real
+ * `buildBook` over real `HoldingRow`s against real `BookMarks`, so the
+ * figures and the provenance on screen are produced by the code the app runs.
+ *
+ * ── What the fixture deliberately contains ───────────────────────────────
+ *
+ *   fresh         a close dated yesterday. The normal case.
+ *   severely      a close 200 days old, past the 30-day severe-staleness
+ *   stale         threshold, so a return-derived verdict is WITHHELD.
+ *   unpriceable   no close and no carrying mark. Contributes 0 to the book,
+ *                 which is exactly why the badge has to exist: the remaining
+ *                 lines still sum to 100% and the book looks complete.
+ *
+ * BABA and TEL are the unpriceable pair, mirroring the two real production
+ * positions in that state (ZOOM and SQ in Small Cap Growth), so the count on
+ * screen is 2 for the same reason it is 2 on production.
+ */
+const SEVERELY_STALE = new Set(['a-nvda'])
+const UNPRICEABLE = new Set(['a-baba', 'a-tel'])
+
+const holdingRow = (r: Row) => ({
+  portfolio_id: 'p1',
+  asset_id: r.assetId,
   shares: Math.round((TOTAL * (r.weightPct / 100)) / r.price),
-  price: r.price,
-  avgCost: +(r.price * 0.86).toFixed(2),
-  marketValue: TOTAL * (r.weightPct / 100),
-  weightPct: r.weightPct,
-  asOf: ago(1).slice(0, 10),
-  isCash: false,
+  // An unpriceable line has no carrying mark either. A row WITH a mark is
+  // priceable from `book_mark`, which is a different state entirely.
+  price: UNPRICEABLE.has(r.assetId) ? null : r.price,
+  cost: +(r.price * 0.86).toFixed(2),
+  date: ago(1).slice(0, 10),
+  assets: {
+    id: r.assetId, symbol: r.symbol, current_symbol: null,
+    company_name: r.name, sector: r.sector, industry: null,
+  },
 })
 
-const cash: Position = {
-  portfolioId: 'p1', assetId: 'a-cash', symbol: 'CASH', companyName: 'Cash',
-  sector: null, shares: 0, price: 1, avgCost: null,
-  marketValue: TOTAL * 0.575, weightPct: 57.5, asOf: ago(1).slice(0, 10), isCash: true,
+const cashRow = {
+  portfolio_id: 'p1',
+  asset_id: 'a-cash',
+  shares: TOTAL * 0.575,
+  price: 1,
+  cost: 1,
+  date: ago(1).slice(0, 10),
+  assets: {
+    id: 'a-cash', symbol: 'CASH_USD', current_symbol: null,
+    company_name: 'Cash', sector: null, industry: null,
+  },
 }
 
-const BOOK = {
-  portfolioId: 'p1',
-  positions: [...ROWS.map(position), cash],
-  totalValue: TOTAL,
-  cashValue: cash.marketValue,
-  cashPct: 57.5,
-} as unknown as Book
+const HOLDING_ROWS = [...ROWS.map(holdingRow), cashRow] as unknown as HoldingRow[]
+
+/** One clock for the whole fixture. A second reading would be a race. */
+const FIXTURE_NOW = Date.now()
+const closeDate = (d: number) =>
+  new Date(FIXTURE_NOW - d * 86_400_000).toISOString().slice(0, 10)
+
+const CLOSES = new Map<string, { close: number; date: string }>()
+for (const r of ROWS) {
+  if (UNPRICEABLE.has(r.assetId)) continue
+  CLOSES.set(r.symbol, {
+    close: r.price,
+    date: closeDate(SEVERELY_STALE.has(r.assetId) ? 200 : 1),
+  })
+}
+
+const MARKS: BookMarks = { closes: CLOSES, now: FIXTURE_NOW }
+
+const BOOK: Book = buildBook('p1', HOLDING_ROWS, MARKS)
 
 const FRAMES: Record<string, PositionFrame> = Object.fromEntries(ROWS.map(r => {
   const f = FRAMEWORK[r.assetId] as { ladder?: unknown } | undefined
@@ -126,9 +186,25 @@ const BENCH: Record<string, number> = {
 }
 
 export const useActiveWeights = (book: Book | null) => {
+  /*
+   * A state machine, not an array.
+   *
+   * `useActiveWeights` returns `BenchmarkComparison` -- one of loading,
+   * unavailable, none or ready, each carrying `rows`. This stub returned a
+   * bare `ActiveWeight[]`, so `PortfolioWorkspace`'s
+   * `useDayPerformance(book, benchmark.rows)` was handed `undefined` and the
+   * lens threw before it rendered a single row:
+   *
+   *   TypeError: Cannot read properties of undefined (reading 'length')
+   *
+   * The distinction matters beyond the crash: an empty `rows` with state
+   * `ready` means the book matches the index, and with state `unavailable`
+   * means nobody knows. Collapsing both to `[]` is the assumed-zero the
+   * benchmark module exists to prevent.
+   */
   // The benchmark file lands after the book, and before the prices.
   const ready = useReady(1300)
-  if (!book || !ready) return []
+  if (!book || !ready) return { state: 'loading' as const, rows: [] }
   const held = book.positions.filter(p => !p.isCash)
   const seen = new Set(held.map(p => p.assetId))
   const rows = held.map(p => ({
@@ -143,7 +219,10 @@ export const useActiveWeights = (book: Book | null) => {
       weightPct: 0, benchPct: w, activePct: -w,
     })
   }
-  return rows.sort((a, b) => Math.abs(b.activePct) - Math.abs(a.activePct))
+  return {
+    state: 'ready' as const,
+    rows: rows.sort((a, b) => Math.abs(b.activePct) - Math.abs(a.activePct)),
+  }
 }
 
 /*

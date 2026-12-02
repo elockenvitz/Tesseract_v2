@@ -284,11 +284,26 @@ describe('portfolio and organization isolation', () => {
      * would put another portfolio's lines in this denominator, which is the
      * same class of defect one level up.
      */
+    /*
+     * Bounded by the query's OWN end, not by a character count.
+     *
+     * This took a fixed 1,600-character window after the anchor, which made
+     * the assertion depend on how much commentary happened to sit inside the
+     * block: adding three comment lines above the `buildBook` call pushed
+     * that call outside the window and failed a test about portfolio scoping.
+     * A byte budget is not the subject here; the query is.
+     */
     const body = src('components/tabs/AssetTab.tsx')
-    const query = body.slice(body.indexOf("const { data: portfolioBooks }"))
-      .slice(0, 1_600)
+    const start = body.indexOf("const { data: portfolioBooks }")
+    expect(start, 'the portfolioBooks query should still exist').toBeGreaterThan(-1)
+    const end = body.indexOf('enabled: !!portfolioHoldings', start)
+    expect(end, 'the query should still end on its enabled guard').toBeGreaterThan(start)
+    const query = body.slice(start, end)
+
     expect(query).toContain(".eq('portfolio_id', portfolioId)")
     expect(query).toContain('buildBook(portfolioId')
+    // And it must value the book at market rather than at carrying values.
+    expect(query).toContain('fetchLatestClosesForAssets')
   })
 })
 

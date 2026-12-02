@@ -19,7 +19,8 @@ import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { CORE_SECTIONS, type EvidenceItem, type ResearchSubject, type ThesisSection } from '../lib/desktop-research'
-import { largestWeightByAsset, type HoldingRow } from '../lib/portfolio/holdings'
+import { largestWeightByAsset, currentRows, type HoldingRow } from '../lib/portfolio/holdings'
+import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
 import { useHoldingsForAssets } from './useHoldingsForAssets'
 import { useThesisReviews } from './useThesisReview'
 import { useOrganization } from '../contexts/OrganizationContext'
@@ -198,14 +199,19 @@ export function useResearchExposure(subjects: ResearchSubject[]) {
    * asked the identical two-step question under a lens-namespaced key. What
    * stays here is the derivation: Research wants one percentage per name.
    */
-  const { rows, settled } = useHoldingsForAssets(ids)
+  const { rows, marks, settled } = useHoldingsForAssets(ids)
 
   const exposure = useMemo(() => {
-    const all = largestWeightByAsset(rows)
+    // `marks` comes from the shared read rather than a fetch of its own, so
+    // Research and Ideas report the same weight for the same name against the
+    // same clock. Without it this was a weight of carrying values, and a
+    // weight is a ratio, so the staleness distorted both the position and the
+    // NAV it is divided by.
+    const all = largestWeightByAsset(rows, marks)
     const out: Record<string, number> = {}
     for (const id of ids) if (all[id] != null) out[id] = all[id]
     return out
-  }, [rows, ids])
+  }, [rows, marks, ids])
 
   /** `settled` is false until the first real answer for the CURRENT id list has
    *  landed. `weightPct` is a term in `scoreOf`, so it decides `compareSubjects`
@@ -308,9 +314,19 @@ export function useResearchDetail(subject: ResearchSubject | null) {
       }
       if (books.length) {
         const { data: rows } = await supabase.from('portfolio_holdings')
-          .select('portfolio_id, asset_id, shares, price, cost, date')
+          // `assets` is joined for the symbol a close is keyed by, and for
+          // `current_symbol` so a renamed position resolves. See
+          // `fetchLatestClosesForAssets`.
+          .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol, current_symbol)')
           .in('portfolio_id', books)
-        const w = largestWeightByAsset((rows ?? []) as unknown as HoldingRow[])[assetId!]
+        const held = (rows ?? []) as unknown as HoldingRow[]
+        // Price the book at market before taking a weight out of it. A failed
+        // close read falls back to carrying values, which every line then
+        // reports as `book_mark` with its real age.
+        const closes = await fetchLatestClosesForAssets(
+          currentRows(held).map(r => r.assets ?? {}),
+        ).catch(() => null)
+        const w = largestWeightByAsset(held, { closes, now: Date.now() })[assetId!]
         if (w != null && w > 0) out.weightPct = w
       }
 

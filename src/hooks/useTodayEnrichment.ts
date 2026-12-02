@@ -28,7 +28,11 @@ import {
   chunkFor, fetchDailyCloses, type DailyClose,
 } from '../lib/market-data/daily-closes'
 import { selectCurrentLadders, type TargetRow } from '../lib/signals/current-ladder'
-import { buildBook, weightsByAsset, type HoldingRow } from '../lib/portfolio/holdings'
+import {
+  buildBook, weightsByAsset, currentRows,
+  type HoldingRow, type BookMarks,
+} from '../lib/portfolio/holdings'
+import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
 import { useOrganization } from '../contexts/OrganizationContext'
 import type { EnrichmentMap, TodayEnrichment } from '../lib/today'
 import type { TodayItem } from '../lib/today'
@@ -190,7 +194,10 @@ export function useTodayEnrichment(items: TodayItem[]) {
 
       if (books.length) {
         const { data: bookRows } = await supabase.from('portfolio_holdings')
-          .select('portfolio_id, asset_id, shares, price, cost, date, portfolios(name)')
+          // `assets` is joined for the symbol a close is keyed by, and for
+          // `current_symbol` so a renamed position resolves. See
+          // `fetchLatestClosesForAssets`.
+          .select('portfolio_id, asset_id, shares, price, cost, date, portfolios(name), assets(id, symbol, current_symbol)')
           .in('portfolio_id', books)
         const rows = (bookRows ?? []) as unknown as HoldingRow[]
 
@@ -199,14 +206,29 @@ export function useTodayEnrichment(items: TodayItem[]) {
           if (r.portfolio_id && r.portfolios?.name) nameOf.set(r.portfolio_id, r.portfolios.name)
         }
 
+        /*
+         * Price the books at market before any weight or value comes out of
+         * them. A Today card shows a weight AND a market value for the same
+         * position, so both have to come off the same marks and the same
+         * clock -- otherwise the two numbers on one card describe the
+         * position at two different moments.
+         *
+         * A failed close read falls back to carrying values, with every line
+         * reporting `book_mark` and its real age.
+         */
+        const closes = await fetchLatestClosesForAssets(
+          currentRows(rows).map(r => r.assets ?? {}),
+        ).catch(() => null)
+        const marks: BookMarks = { closes, now: Date.now() }
+
         const built = new Map<string, ReturnType<typeof buildBook>>()
         const bookFor = (id: string) => {
           let b = built.get(id)
-          if (!b) { b = buildBook(id, rows); built.set(id, b) }
+          if (!b) { b = buildBook(id, rows, marks); built.set(id, b) }
           return b
         }
 
-        const byAsset = weightsByAsset(rows)
+        const byAsset = weightsByAsset(rows, marks)
         for (const { assetId } of assets) {
           const perPortfolio = byAsset.get(assetId)
           if (!perPortfolio?.size) continue

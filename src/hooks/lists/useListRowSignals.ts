@@ -198,7 +198,11 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
   // Org-wide and cached 60s, shared with Lists home's attention fold — so the
   // Work column learns about live ideas without a query of its own.
   const { ideas } = useIdeaScan()
-  const { rows: holdingRows } = useHoldingsForAssets(ids)
+  // `marks` rides along from the shared read so a list row's weight agrees
+  // with the Ideas tile and the Research tile for the same name, against one
+  // clock. Deriving a weight without them is deriving it from carrying
+  // values, which distorts the ratio on both sides of the division.
+  const { rows: holdingRows, marks: holdingMarks } = useHoldingsForAssets(ids)
   const sparklines = useSparklines(symbols)
   const { scales } = useRatingScales()
   const { data: ratings } = useBatchedRatings(ids)
@@ -240,7 +244,10 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
     return m
   }, [ideas])
 
-  const weights = useMemo(() => largestWeightByAsset(holdingRows), [holdingRows])
+  const weights = useMemo(
+    () => largestWeightByAsset(holdingRows, holdingMarks),
+    [holdingRows, holdingMarks],
+  )
 
   /** portfolio id → its name, from whatever the holdings read joined. */
   const bookNames = useMemo(() => {
@@ -261,7 +268,7 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
    */
   const exposure = useMemo(() => {
     const m = new Map<string, { bookName: string | null; bookCount: number }>()
-    for (const [assetId, perPortfolio] of weightsByAsset(holdingRows)) {
+    for (const [assetId, perPortfolio] of weightsByAsset(holdingRows, holdingMarks)) {
       let topId: string | null = null
       let top = -Infinity
       for (const [pid, w] of perPortfolio) {
@@ -273,7 +280,7 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
       })
     }
     return m
-  }, [holdingRows, bookNames])
+  }, [holdingRows, holdingMarks, bookNames])
 
   /** value → colour, from whatever scale the rating was recorded against. */
   const colorFor = useMemo(() => {

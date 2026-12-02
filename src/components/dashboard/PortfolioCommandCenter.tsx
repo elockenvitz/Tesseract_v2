@@ -27,6 +27,17 @@ import {
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import { currentHoldings } from '../../lib/portfolio/currentHoldings'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
+import type { HoldingRow } from '../../lib/portfolio/holdings'
+
+/**
+ * What this surface selects: a holdings row plus the one extra asset column
+ * `classifyHolding` reads to age a thesis. `HoldingRow` does not carry
+ * `updated_at` because no other consumer of it needs one.
+ */
+type CommandCenterRow = HoldingRow & {
+  assets?: (NonNullable<HoldingRow['assets']> & { updated_at?: string | null }) | null
+}
 import type { CockpitViewModel } from '../../types/cockpit'
 import type { DashboardItem } from '../../types/dashboard-item'
 import {
@@ -84,12 +95,38 @@ export function PortfolioCommandCenter({
     queryFn: async () => {
       const { data, error } = await supabase
         .from('portfolio_holdings')
-        .select(`*, assets(id, symbol, company_name, sector, industry, updated_at)`)
+        // `current_symbol` is selected because a renamed position's closes are
+        // stored under the ticker it trades as today. See
+        // `fetchLatestClosesForAssets`.
+        .select(`*, assets(id, symbol, current_symbol, company_name, sector, industry, updated_at)`)
         .eq('portfolio_id', portfolioId)
         .order('date', { ascending: false, nullsFirst: false })
       if (error) throw error
       // Newest snapshot per asset only; see currentHoldings.
-      return currentHoldings(data as any[])
+      const rows = currentHoldings(data as CommandCenterRow[])
+
+      /*
+       * F-013: the canonical closes, read in the SAME query as the holdings.
+       *
+       * `portfolio_holdings.price` is a carrying value -- median age 186 days
+       * on production -- and this surface derives a market value, a weight, a
+       * return AND an at-risk/opportunity verdict from it. Reading both here
+       * means the price and the position cannot settle at different moments.
+       *
+       * A failed close read is NOT fatal: the lines fall back to carrying
+       * values, and `classifyAllHoldings` then WITHHOLDS the return-derived
+       * verdict rather than stating one from a number it cannot date.
+       *
+       * RLS posture: unchanged. `price_history_cache` carries no
+       * `organization_id` and is not org-scoped -- a close is a fact about a
+       * security, not about a tenant -- and this reads it under its existing
+       * policy. The holdings read is untouched.
+       */
+      const closes = await fetchLatestClosesForAssets(
+        rows.map(r => r.assets ?? {}),
+      ).catch(() => null)
+
+      return { rows, closes }
     },
   })
 
@@ -103,8 +140,9 @@ export function PortfolioCommandCenter({
   }, [viewModel, portfolioId])
 
   const classified = useMemo(() => {
-    if (!rawHoldings || rawHoldings.length === 0) return []
-    return classifyAllHoldings(rawHoldings, portfolioItems)
+    const rows = rawHoldings?.rows
+    if (!rows || rows.length === 0) return []
+    return classifyAllHoldings(rows, portfolioItems, { closes: rawHoldings?.closes ?? null })
   }, [rawHoldings, portfolioItems])
 
   const attentionGroups = useMemo(() => getPortfolioAttentionGroups(classified), [classified])
@@ -134,7 +172,7 @@ export function PortfolioCommandCenter({
     )
   }
 
-  if (!rawHoldings || rawHoldings.length === 0) {
+  if (!rawHoldings || rawHoldings.rows.length === 0) {
     return (
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/60 px-4 py-6 text-center">
         <p className="text-[12px] text-gray-500 dark:text-gray-400">No holdings for {portfolioName}.</p>

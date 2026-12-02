@@ -50,8 +50,10 @@ interface ThemeHeldPositionsProps {
 const SHOWN = 5
 
 export function ThemeHeldPositions({ assetIds, symbolOf, onViewAll }: ThemeHeldPositionsProps) {
-  const { rows, settled } = useHoldingsForAssets(assetIds)
-  const summary = useMemo(() => heldNames(rows, assetIds), [rows, assetIds])
+  const { rows, marks, settled } = useHoldingsForAssets(assetIds)
+  // `marks` is from the shared read, so this band and the context strip
+  // cannot report two different exposures for the same theme.
+  const summary = useMemo(() => heldNames(rows, assetIds, marks), [rows, assetIds, marks])
 
   if (assetIds.length === 0) return null
 

@@ -567,8 +567,44 @@ describe('the holdings read is asked once', () => {
 
   it('leaves each lens its own derivation', () => {
     // Ideas wants rank and the book's distribution; Research wants one number.
-    expect(src('hooks/useDesktopIdeas.ts')).toContain('weightsByAsset(rows)')
-    expect(src('hooks/useDesktopResearch.ts')).toContain('largestWeightByAsset(rows)')
+    expect(src('hooks/useDesktopIdeas.ts')).toContain('weightsByAsset(rows, marks)')
+    expect(src('hooks/useDesktopResearch.ts')).toContain('largestWeightByAsset(rows, marks)')
+  })
+
+  /*
+   * Its own derivation, over the SAME marks.
+   *
+   * Separate derivations were the point above; separate PRICES never were, and
+   * for a while that is what the lenses had. Each valued the book from the
+   * carrying value in `portfolio_holdings.price`, whose median age on
+   * production is 186 days, so Ideas and Research could show one name at two
+   * different weights and both be reporting faithfully. The marks now come
+   * from the one shared read, on one clock reading, so a disagreement between
+   * the lenses is a derivation difference rather than a pricing one.
+   */
+  it('prices every lens from the one shared mark set', () => {
+    expect(shared).toContain('fetchLatestClosesForAssets')
+    // One clock, pinned where the rows are fetched. A `Date.now()` per
+    // consumer is a race that surfaces as two lenses ageing a mark
+    // differently.
+    expect(shared).toContain('now: Date.now()')
+    for (const file of ['hooks/useDesktopIdeas.ts', 'hooks/useDesktopResearch.ts']) {
+      const page = src(file)
+      expect(page, `${file} should take marks from the shared read`)
+        .toContain('useHoldingsForAssets(ids)')
+      /*
+       * At most one clock reading of its own.
+       *
+       * Not zero: the Ideas DETAIL site runs a second query, over whole books
+       * rather than over the scanned assets, so it has a different row set and
+       * must price it. What it must not do is read the clock twice -- two
+       * `Date.now()` calls against one row set age the same mark by different
+       * amounts, which is the race that only ever reds CI.
+       */
+      const clocks = page.split('now: Date.now()').length - 1
+      expect(clocks, `${file} should pin at most one clock of its own`)
+        .toBeLessThanOrEqual(1)
+    }
   })
 })
 

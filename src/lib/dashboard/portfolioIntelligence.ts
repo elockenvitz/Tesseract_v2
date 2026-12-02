@@ -5,10 +5,42 @@
  * surfaces portfolio-related work from the cockpit view model.
  *
  * All functions operate on real data from portfolio_holdings + dashboard items.
+ *
+ * ── A VERDICT must not be computed from a non-market price (F-013) ────────
+ *
+ * This module did more than display a stale number. It read
+ * `portfolio_holdings.price` -- a CARRYING VALUE, median age 186 days on
+ * production, with 1,098 of 1,204 positions marked over 30 days ago -- and
+ * derived `returnPct` from it, and from THAT a status:
+ *
+ *     if (deepLoss)  status = 'at-risk', `${returnPct}% drawdown`
+ *     if (strong)    status = 'opportunity'
+ *
+ * A "-23% drawdown" badge on an analyst's position, computed from a mark
+ * nobody has refreshed since June, is not a stale figure. It is a false
+ * statement about that person's work, rendered with the confidence of a
+ * measurement. It is the same defect that reported Bogey Cap's MSFT trade --
+ * executed at 501.11 against a 497.12 close -- as -23.1% and -$19K.
+ *
+ * Two changes, and the second matters more than the first:
+ *
+ *  1. The price is resolved by the pricing authority, from the canonical
+ *     stored close where one exists. There is no ladder in this file.
+ *
+ *  2. A return-DERIVED verdict is WITHHELD when the price is not a market
+ *     observation. `at-risk` by drawdown and `opportunity` by strong return
+ *     both now require a priced, not-severely-stale line. Thesis-age
+ *     staleness is deliberately unaffected: it is a fact about a document's
+ *     date and owes nothing to the price.
+ *
+ * Withholding is not hiding. The line still shows its value, its weight and
+ * its price provenance. What it stops doing is accusing.
  */
 
 import type { DashboardItem } from '../../types/dashboard-item'
 import type { CockpitViewModel } from '../../types/cockpit'
+import { buildBook, type BookMarks, type HoldingRow } from '../portfolio/holdings'
+import type { PriceFreshness, PriceOrigin } from '../pricing/authority'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -34,6 +66,24 @@ export interface ClassifiedHolding {
   thesisAgeDays: number | null
   /** Related dashboard items for this holding */
   relatedItems: DashboardItem[]
+
+  // ── Price provenance, from the authority ────────────────────────────────
+
+  priceOrigin: PriceOrigin
+  priceAsOf: string | null
+  priceFreshness: PriceFreshness
+  priceAgeDays: number | null
+  /** False when nothing could price this line. `marketValue` is then 0. */
+  priced: boolean
+  /**
+   * True when a return-derived verdict was WITHHELD because the price is not
+   * a market observation.
+   *
+   * `returnPct` is still reported, because a reader comparing it against a
+   * visible as-of date is informed. What is suppressed is the JUDGMENT built
+   * on it -- the badge that says this position is in trouble.
+   */
+  verdictWithheld: boolean
 }
 
 export interface PortfolioAttentionGroup {
@@ -75,20 +125,77 @@ export interface PortfolioNarrative {
 // classifyHolding — Determine status for a single holding
 // ---------------------------------------------------------------------------
 
+/**
+ * The resolved mark for one line, as `classifyAllHoldings` worked it out.
+ *
+ * Passed IN rather than resolved here, so that one book is valued once and
+ * every line in it is judged against the same total and the same clock. A
+ * per-line resolution would let two lines in one book disagree about `now`.
+ */
+export interface ResolvedMark {
+  price: number
+  origin: PriceOrigin
+  asOf: string | null
+  freshness: PriceFreshness
+  ageDays: number | null
+  priced: boolean
+  marketValue: number
+  weightPct: number
+}
+
 export function classifyHolding(
   holding: any,
   totalValue: number,
   relatedItems: DashboardItem[],
   now: Date = new Date(),
+  mark?: ResolvedMark,
 ): ClassifiedHolding {
   const asset = holding.assets || {}
   const symbol = (asset.symbol || '').toLowerCase()
   const isCash = symbol.includes('cash') || symbol.includes('usd') || symbol.includes('money_market')
   const shares = parseFloat(holding.shares) || 0
-  const price = parseFloat(holding.price) || 0
+  const bookPrice = parseFloat(holding.price) || 0
   const cost = parseFloat(holding.cost) || 0
-  const marketValue = isCash ? shares * (price || cost || 1) : shares * price
-  const weight = totalValue > 0 ? (marketValue / totalValue) * 100 : 0
+
+  /*
+   * With a mark, the authority has already decided the price, the market
+   * value and the weight, and this function must not recompute them -- that
+   * is how two surfaces come to disagree. Without one, the previous
+   * behaviour is preserved exactly, so a caller that has not been wired yet
+   * is unchanged rather than half-converted.
+   */
+  const price = mark ? mark.price : bookPrice
+  const marketValue = mark
+    ? mark.marketValue
+    : (isCash ? shares * (bookPrice || cost || 1) : shares * bookPrice)
+  const weight = mark
+    ? mark.weightPct
+    : (totalValue > 0 ? (marketValue / totalValue) * 100 : 0)
+
+  // A line with no mark supplied is a carrying value by construction: the
+  // only number available is `portfolio_holdings.price`, and nothing records
+  // when it was true.
+  const priceOrigin: PriceOrigin = mark?.origin ?? 'book_mark'
+  const priceAsOf = mark ? mark.asOf : null
+  const priceFreshness: PriceFreshness = mark?.freshness ?? 'undated'
+  const priceAgeDays = mark ? mark.ageDays : null
+  const priced = mark ? mark.priced : bookPrice > 0
+
+  /*
+   * Whether a RETURN-DERIVED verdict may be stated.
+   *
+   * Cash is exempt: it has no return to judge and never carried a verdict.
+   * Everything else needs a price that is actually a market observation --
+   * priced at all, from a market source rather than the book's own carrying
+   * value, and not so old that it has stopped being evidence.
+   */
+  const verdictWithheld =
+    !isCash &&
+    (!priced ||
+      priceOrigin === 'book_mark' ||
+      priceOrigin === 'legacy_asset_column' ||
+      priceFreshness === 'undated' ||
+      priceFreshness === 'severely_stale')
   const costBasis = shares * cost
   const unrealizedPnl = isCash || price <= 0 ? 0 : marketValue - costBasis
   // Cash has no return. Otherwise guard: no cost basis or no price → 0%. Clamp -100% (no price data).
@@ -110,10 +217,16 @@ export function classifyHolding(
   const significantLoss = returnPct < -10
   const deepLoss = returnPct < -20
 
-  if (deepLoss) {
+  /*
+   * `hasHighImpactItems` is deliberately NOT gated on the price. A pending
+   * high-impact decision is a fact about the workflow, true whatever the
+   * mark says, and suppressing it would hide real work. Only the two
+   * return-derived branches are withheld.
+   */
+  if (deepLoss && !verdictWithheld) {
     status = 'at-risk'
     statusReason = `${returnPct.toFixed(0)}% drawdown`
-  } else if (significantLoss && (thesisAgeDays != null && thesisAgeDays > 90)) {
+  } else if (significantLoss && !verdictWithheld && (thesisAgeDays != null && thesisAgeDays > 90)) {
     status = 'at-risk'
     statusReason = `${returnPct.toFixed(0)}% loss + thesis ${thesisAgeDays}d stale`
   } else if (hasHighImpactItems) {
@@ -131,9 +244,25 @@ export function classifyHolding(
   }
 
   // Opportunity: strong return + fresh thesis
-  if (status === 'ok' && returnPct > 15 && (thesisAgeDays == null || thesisAgeDays < 60)) {
+  if (status === 'ok' && returnPct > 15 && !verdictWithheld && (thesisAgeDays == null || thesisAgeDays < 60)) {
     status = 'opportunity'
     statusReason = `+${returnPct.toFixed(0)}% — consider adding`
+  }
+
+  /*
+   * Say WHY there is no verdict, rather than leaving "On track".
+   *
+   * "On track" is itself a claim, and on a line nothing can price it is the
+   * wrong one -- it is the reassuring reading of no information. A line whose
+   * verdict was withheld and which has nothing else to report says what is
+   * missing instead, so the reader can act on it.
+   */
+  if (status === 'ok' && statusReason === 'On track' && verdictWithheld) {
+    statusReason = !priced
+      ? 'No price available — cannot assess'
+      : priceAgeDays != null
+        ? `Price ${priceAgeDays}d old — not assessed`
+        : 'Carrying price, undated — not assessed'
   }
 
   return {
@@ -152,6 +281,12 @@ export function classifyHolding(
     statusReason,
     thesisAgeDays,
     relatedItems,
+    priceOrigin,
+    priceAsOf,
+    priceFreshness,
+    priceAgeDays,
+    priced,
+    verdictWithheld,
   }
 }
 
@@ -159,14 +294,83 @@ export function classifyHolding(
 // classifyAllHoldings — Process all holdings for a portfolio
 // ---------------------------------------------------------------------------
 
+/**
+ * Value the rows through the shared path, and index the result by asset.
+ *
+ * `buildBook` is per-portfolio by design, because an asset carries different
+ * weights in different books. The command centre is always looking at ONE
+ * book, so the rows are grouped and each group valued, and the weights that
+ * come back are weights of the right book rather than of a merged pile.
+ */
+function indexMarks(
+  rows: readonly HoldingRow[],
+  marks: BookMarks,
+): { totalValue: number; byAsset: Map<string, ResolvedMark> } {
+  const pinned: BookMarks = { ...marks, now: marks.now ?? Date.now() }
+  const byPortfolio = new Map<string, HoldingRow[]>()
+  for (const r of rows) {
+    if (!r?.portfolio_id) continue
+    const list = byPortfolio.get(r.portfolio_id) ?? []
+    list.push(r)
+    byPortfolio.set(r.portfolio_id, list)
+  }
+
+  const byAsset = new Map<string, ResolvedMark>()
+  let totalValue = 0
+
+  for (const [pid, list] of byPortfolio) {
+    const book = buildBook(pid, list, pinned)
+    totalValue += book.totalValue
+    for (const p of book.positions) {
+      byAsset.set(p.assetId, {
+        price: p.price,
+        origin: p.priceOrigin,
+        asOf: p.priceAsOf,
+        freshness: p.priceFreshness,
+        ageDays: p.priceAgeDays,
+        priced: p.priced,
+        marketValue: p.marketValue,
+        weightPct: p.weightPct,
+      })
+    }
+  }
+
+  return { totalValue, byAsset }
+}
+
+/**
+ * @param marks  Canonical closes the caller already holds. Omitting them
+ *               preserves the previous behaviour EXACTLY -- every line falls
+ *               to its carrying value -- except that the verdict is then
+ *               withheld rather than computed from it, which is the point.
+ */
 export function classifyAllHoldings(
   holdings: any[],
   dashboardItems: DashboardItem[],
+  marks?: BookMarks,
 ): ClassifiedHolding[] {
-  const totalValue = holdings.reduce(
-    (sum, h) => sum + (parseFloat(h.shares) || 0) * (parseFloat(h.price) || 0),
-    0,
-  )
+  /*
+   * Value the book through `buildBook`, which is the shared valuation path
+   * and asks the pricing authority per line. This file used to compute its
+   * own `shares * price` total, which is how the dashboard and the portfolio
+   * page came to show different numbers for the same book.
+   *
+   * `buildBook` expects rows keyed by portfolio and reduces to the newest
+   * snapshot per (portfolio, asset). The caller has already reduced via
+   * `currentHoldings`, so this is idempotent rather than redundant -- and
+   * doing it here means the dashboard cannot regress to summing snapshots
+   * even if a future caller forgets.
+   */
+  const marked = marks
+    ? indexMarks(holdings as unknown as HoldingRow[], marks)
+    : null
+
+  const totalValue = marked
+    ? marked.totalValue
+    : holdings.reduce(
+        (sum, h) => sum + (parseFloat(h.shares) || 0) * (parseFloat(h.price) || 0),
+        0,
+      )
 
   // Index dashboard items by asset ID for fast lookup
   const itemsByAsset = new Map<string, DashboardItem[]>()
@@ -177,10 +381,13 @@ export function classifyAllHoldings(
     }
   }
 
+  // One clock for the whole book, so no two lines age differently.
+  const now = new Date(marks?.now ?? Date.now())
+
   const classified = holdings.map(h => {
     const assetId = h.assets?.id || h.asset_id || ''
     const related = itemsByAsset.get(assetId) ?? []
-    return classifyHolding(h, totalValue, related)
+    return classifyHolding(h, totalValue, related, now, marked?.byAsset.get(assetId))
   })
 
   // Sort: at-risk first, then stale, then opportunity, then ok. Within each: by weight desc.

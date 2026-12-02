@@ -640,6 +640,38 @@ function BookHeader({
             </strong>{' '}
             market value
           </span>
+          {/*
+            The total has to say what it leaves out.
+
+            A position nothing can price contributes 0 to its own value and 0
+            to this total, and the remaining lines then divide a smaller total
+            between them, so their weights still sum to exactly 100%. The
+            arithmetic is right and the CLAIM is wrong: a 95%-valued book
+            renders as a complete, confident one, and before this badge
+            nothing on screen withdrew it.
+
+            Two real cases in production today: AVB's newest close is 99 days
+            old, and ZOOM and SQ are stale tickers whose live symbols are ZM
+            and XYZ, so no close exists under the name the book holds.
+
+            `positionCount` counts the unpriced lines and `totalValue` does
+            not, so without this the two numbers beside each other quietly
+            disagree.
+          */}
+          {!book.valuationComplete && (
+            <span
+              className="inline-flex items-baseline gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+              title={
+                `Not included in the market value: ` +
+                `${book.unpricedCount} of ${book.positionCount} positions could not be priced. ` +
+                `The weights shown are weights of the priced part of the book.`
+              }
+            >
+              <strong className="font-semibold">{book.unpricedCount}</strong>
+              {book.unpricedCount === 1 ? ' position unpriced' : ' positions unpriced'}
+              {', not in this total'}
+            </span>
+          )}
           <span>
             <strong className="font-semibold text-gray-800 dark:text-gray-200">{book.positionCount}</strong> positions
           </span>
