@@ -1,0 +1,283 @@
+# Morning action checklist
+
+One ordered list of every manual approval, command, migration and SQL
+operation outstanding as of 2026-12-02, 04:00. Work top to bottom. Each step
+names its prerequisite, so nothing below should surprise you.
+
+**Nothing in this list has been done for you.** No production migration was
+applied, no migration history was repaired, no production data was modified,
+no frontend was published and no Edge Function was deployed overnight. The MCP
+connection stayed read-only throughout.
+
+---
+
+## Read this before anything else: the one real blocker
+
+**There is no production backup, and point-in-time recovery is disabled.**
+`backups: []` and `pitr_enabled: false` on project `wfcebeagznzgeuyysbnt`.
+There is one database and it is live; there is no staging.
+
+Steps 3, 4 and 5 below write to it. Two of them (`20261128120000` and
+`20261130150000`, already applied) drop and re-add unique constraints and add
+a CHECK constraint, which is why replaying anything is not free.
+
+**Decide this first, because it gates everything after step 2:**
+
+- [ ] Take a manual backup, or enable PITR, **or** consciously accept that
+      steps 3 to 5 have no rollback beyond the hand-written inverse scripts in
+      `supabase/manual/rollback/`.
+
+Those rollback scripts are real and tested in shape, but they are inverses of
+*intended* state. They cannot recover from a step that fails halfway.
+
+---
+
+## Step 0 — Confirm the connection is still read-only (30 seconds)
+
+Prerequisite: none.
+
+```
+npm run guard:mcp-readonly
+```
+
+Then, in the SQL editor:
+
+```sql
+select current_setting('transaction_read_only');
+```
+
+`on` is safe. **`off` means the MCP client is read-write against production:
+stop and fix it before continuing.** Never test this by attempting a write.
+
+---
+
+## Step 1 — Merge the six open pull requests (no production effect)
+
+Prerequisite: none. CI only. Nothing here touches the database.
+
+Merge **#390 first** — the other five will show two intermittent CI failures
+until it lands.
+
+| Order | PR | What it is | Why this order |
+|---|---|---|---|
+| 1 | **#390** | Raises the 5s timeout on two whole-`src/` scanners | They time out under full-suite load and will red the others at random |
+| 2 | **#389** | Migration reconciliation packet + the `supabase/manual/` SQL | You need these files on `main` before steps 3 and 4 |
+| 3 | **#391** | Explore feed and Portfolio lens on one price basis | Frontend only |
+| 4 | **#392** | Pilot seed derives share counts from allocation intent | Frontend only; affects *new* orgs only |
+| 5 | **#393** | ACT AI weight basis + truncation message | Needs an Edge deploy afterwards (step 6) |
+| 6 | **#388** | F-003b: promotion refuses unresolved sizing, atomically | Its migration is applied in step 3 |
+
+- [ ] #390 merged
+- [ ] #389 merged
+- [ ] #391 merged
+- [ ] #392 merged
+- [ ] #393 merged
+- [ ] #388 merged
+
+Required checks are `Unit tests`, `Card layout`, `Type check (cards)`,
+`Invite entry`, `static`. `Tenant policy guard` and
+`db (live role-context verification)` fail pre-existing and are **not**
+required. `UNSTABLE` mergeState means mergeable.
+
+**Merging does not deploy migrations.** Never run `supabase db push`.
+
+---
+
+## Step 2 — Repair migration history (history only, no DDL)
+
+Prerequisite: step 1 complete (#389 merged, so the packet is on `main`).
+
+Six migrations are **fully applied in production but absent from the history
+table**. Each was verified per-object, not by the existence of one object.
+These commands write only to the history table and change no schema.
+
+```
+supabase migration repair --status applied 20261120010000
+supabase migration repair --status applied 20261128120000
+supabase migration repair --status applied 20261129140000
+supabase migration repair --status applied 20261130150000
+supabase migration repair --status applied 20261130150100
+supabase migration repair --status applied 20261130210000
+```
+
+Expected per command:
+`Repaired migration history: [20261120010000] => applied`
+
+- [ ] All six repaired
+
+**Verify:**
+
+```sql
+select version from supabase_migrations.schema_migrations
+where version > '20261116020000' order by version;
+```
+
+Then `supabase migration list`. Expected: `20261125120000`,
+`20261201090000` and `20261202090000` still show as pending.
+
+Full evidence for each classification is in
+`docs/release/stabilization-execution-packet.md` §1.
+
+---
+
+## Step 3 — Apply the two genuinely unapplied migrations (real DDL)
+
+Prerequisite: the backup decision above, and step 2 complete.
+
+These are the only two that should be applied. Order matters.
+
+### 3a — `20261201090000` (#380), the shared-cache source allowlist
+
+Run the prechecks in the packet §2.3 first. Then apply the file
+`supabase/migrations/20261201090000_price_history_cache_shared_source_allowlist.sql`
+through the SQL editor, then record it:
+
+```
+supabase migration repair --status applied 20261201090000
+```
+
+- [ ] Prechecks pass
+- [ ] Applied
+- [ ] Recorded
+
+### 3b — `20261202090000` (#388), the F-003b simulation promotion trigger
+
+Prerequisite: #388 merged (step 1), and 3a done.
+
+Apply
+`supabase/migrations/20261202090000_f003b_simulation_promotion_requires_resolved_sizing.sql`,
+then:
+
+```
+supabase migration repair --status applied 20261202090000
+```
+
+- [ ] Applied
+- [ ] Recorded
+
+### 3c — `20261125120000_terms_acceptances` — **do not apply**
+
+Genuinely unapplied, and deliberately left that way. `TermsAcceptance` is
+referenced only by its own tests and `src/legal/publication.ts`, and is
+mounted on no route, so the missing table breaks nothing. It stays the single
+explained pending migration. Packet §2.5.
+
+---
+
+## Step 4 — Apply the approved demo data corrections (real DML)
+
+Prerequisite: the backup decision, and #389 merged so the files exist.
+
+All four live in `supabase/manual/`. **Each file is one submission.** Paste a
+whole file and run it once. Do not split it: the SQL editor commits each
+submission separately, so a `begin` without its `commit` is discarded and you
+would lose the transaction boundary that makes these safe.
+
+Each script guards its own preconditions and aborts rather than writing
+something unexpected.
+
+| Order | File | What it does |
+|---|---|---|
+| 1 | `01-demo-split-basis.sql` | NOW ×5 → 188.46, BKNG ×25 → 199.40 across exactly 5 rows each |
+| 2 | `02-demo-rounding.sql` | Rounding config for the two demo portfolios |
+| 3 | `03-pilot-default-rounding.sql` | New pilot rounding defaults |
+| 4 | `04-demo-synthetic-benchmarks.sql` | Synthetic benchmark weights for both demo books |
+
+- [ ] 01 run; its post-checks all passed
+- [ ] 02 run
+- [ ] 03 run
+- [ ] 04 run; weights sum to exactly 100 in both books
+
+A standalone `VERIFY` query follows the `commit` in script 01 — run it after.
+
+Reversals: `supabase/manual/rollback/01-demo-split-basis-rollback.sql` and
+`rollback/04-demo-synthetic-benchmarks-rollback.sql`.
+
+⚠️ **Until script 01 runs, NOW and BKNG are undervalued everywhere.** PR #391
+makes the Explore feed and the Portfolio lens *agree* with each other, but
+both will still show these two positions at roughly a fifth and a
+twenty-fifth of their intended size, because the share counts are pre-split
+while the price cache is split-adjusted. **Do not record the commercial
+videos before step 4.**
+
+---
+
+## Step 5 — Correct the 33 already-seeded pilot NOW rows (optional, decide)
+
+Prerequisite: step 4.
+
+PR #392 fixes what *new* pilot orgs get seeded with. It deliberately performs
+**no historical correction**, so roughly 30 existing pilot organizations still
+hold a NOW position at 1500 pre-split shares — a 0.57% weight where 2.45% was
+intended.
+
+- [ ] Decide whether these are worth correcting, or whether they are
+      throwaway pilot tenants. No script has been written for this, because
+      it was never approved.
+
+---
+
+## Step 6 — Deploy (no deployment happened overnight)
+
+Prerequisite: the relevant PR merged.
+
+- [ ] **Frontend** — publish after #391 and #392 merge. Verify by build SHA,
+      not by timestamp: a batch of merges deploys **one** build.
+- [ ] **`ai-chat` Edge Function** — deploy after #393 merges. **Production
+      currently runs v41, which still reports carrying-basis weights and
+      still tells users to rephrase after a truncation.** The fix is
+      committed and tested but not live.
+
+---
+
+## Step 7 — Set the commercial CTA address
+
+Prerequisite: none, but the landing page is useless without it.
+
+- [ ] Set `VITE_ACCESS_REQUEST_EMAIL` in the Netlify environment.
+
+**Every call to action on the commercial landing page and all ten commercial
+docs are inert until this is set.** This is a one-line environment variable,
+not a code change, and it is the single cheapest unblock on this list.
+
+---
+
+## Step 8 — Verification pass after everything above
+
+```sql
+select version from supabase_migrations.schema_migrations
+where version > '20261116020000' order by version;
+-- Expect: the six repaired, plus 20261201090000, plus 20261202090000.
+-- 20261125120000 correctly absent.
+```
+
+- [ ] `supabase migration list` shows no unexplained pending migration
+- [ ] `npm run sec:posture` passes
+- [ ] `npm run sec:edge-authz` passes
+- [ ] Open the mobile Explore feed and one Portfolio lens and confirm the
+      same position reports the same weight on both
+- [ ] Ask ACT AI for the three largest positions in Concentrated Quality and
+      confirm it answers **MSFT, V, COST** in that order, matching the
+      portfolio page. Before the step 6 deploy it will say MSFT, COST, V.
+
+---
+
+## Still open, needing your decision rather than a command
+
+- **Alpha Vantage browser key is still unrotated.** Known, logged, untouched.
+- **`yahoo-chart-proxy` is returning 502 continuously** in production,
+  observed every 30 to 60 seconds. It is the sole writer to
+  `price_history_cache`, so prices are not being refreshed. All 35 pilot
+  template symbols and every Concentrated Quality holding currently have a
+  cached close, so nothing is broken today, but the cache is going stale. Not
+  diagnosed further: two attempts spent, then parked.
+- **ACT AI's composer footer shows "Claude Sonnet 4.6"** while the configured
+  and actually-used model is `claude-sonnet-5-5`. Cosmetic, but it is on
+  camera in the AI video.
+- **`holdings-parity` has a real blind spot** (documented in #390): its regex
+  pairs each `.from('table')` with the next `.select(...)` within 600
+  characters and skips the pair if another `.from(` intervenes, so a holdings
+  query preceded by another table's query inside that window is never
+  checked. Needs a parser, not a wider regex.
+- **`anon` holds a SELECT grant on `portfolio_benchmark_weights`.**
+  Pre-existing, unrelated to tonight's work, and not yet triaged.
