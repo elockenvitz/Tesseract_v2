@@ -25,6 +25,8 @@ import { useClientOnboarding, ONBOARDING_STEPS, type OnboardingStepKey } from '.
 import { useToast } from '../common/Toast'
 import { parseHoldingsCSV, autoDetectMappings, STANDARD_FIELDS, type ParsedPosition } from '../../hooks/useHoldingsUpload'
 import { TEMPLATE_PORTFOLIOS, type TemplatePortfolio } from '../../lib/pilot/template-portfolios'
+import { deriveTemplatePositions } from '../../lib/pilot/derive-template-positions'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 import { seedPilotDemoData } from '../../lib/pilot/seed-demo-data'
 
 // ─── Types ────────────────────────────────────────────────────
@@ -176,8 +178,65 @@ export function ClientOnboardingWizard() {
     const { data: assets } = await supabase.from('assets').select('id, symbol').in('symbol', symbols)
     const assetMap = new Map((assets || []).map(a => [a.symbol, a.id]))
 
+    /*
+     * ── Derive share counts; never seed the template's literals ────────────
+     *
+     * This wizard is the SECOND seeding path. `OpsClientsPage` was corrected
+     * first and this one was missed, which left the defect fully alive on
+     * what is probably the more used route.
+     *
+     * The template carries a `shares` AND a `price` per position, both frozen
+     * when it was written, and nothing kept them in step with the market.
+     * Twelve of the thirty-five symbols have since drifted by 2x or more, in
+     * BOTH directions -- NFLX 12.79x, DECK 10.73x, NOW 9.01x, TTD 7.02x,
+     * NVDA 5.59x, and in the other direction NET at 0.30x and ROKU at 0.43x.
+     * Several are corporate actions: NOW split 5-for-1 and the price cache is
+     * split-adjusted, so a pre-split share count multiplied by an adjusted
+     * close values the position at a fifth of its intent.
+     *
+     * Seeding the literals therefore produced a book whose SHAPE was wrong --
+     * some positions at a tenth of intended size, others two to three times
+     * oversized -- while every weight still summed to 100% and looked fine.
+     *
+     * So the only thing taken from the template is the ALLOCATION INTENT (a
+     * percentage of the book) and the total value. Shares are computed from
+     * that intent against a current stored close. A stale literal then cannot
+     * move a resulting weight, which is the property the unit tests assert.
+     */
+    const closes = await fetchLatestClosesForAssets(
+      tpl.positions.map(p => ({ symbol: p.symbol })),
+    ).catch(() => null)
+
+    const derived = deriveTemplatePositions(tpl, (symbol) => {
+      const close = closes?.get(symbol)
+      // `CachedClose.close` arrives from PostgREST as a numeric STRING. Coerce
+      // once here; `shares * "188.46"` would otherwise produce a number while
+      // any comparison against the string silently misbehaved.
+      const price = Number(close?.close)
+      return close?.date && Number.isFinite(price) && price > 0
+        ? { price, basis: 'stored_close', asOf: close.date }
+        : null
+    })
+
+    if (derived.skipped.length > 0) {
+      console.warn(
+        `Template seed: ${derived.skipped.length} position(s) left as cash for want of a cached price:`,
+        derived.skipped.map(s => `${s.symbol} (${s.intendedWeightPct}%): ${s.reason}`),
+      )
+    }
+    if (derived.mixedBases) {
+      // Mixing bases silently is the original defect. Never do it quietly.
+      console.warn(
+        'Template seed: positions were priced on MORE THAN ONE basis:',
+        derived.basesUsed.join(', '),
+      )
+    }
+
     const snapshotDate = new Date().toISOString().split('T')[0]
-    const totalMV = tpl.positions.reduce((s, p) => s + p.shares * p.price, 0)
+    // The seeded book's value, from the derived positions. Unpriced symbols
+    // land in `residualCash` rather than vanishing, so this still reconciles
+    // to the template's intended total.
+    const totalMV = derived.positions.reduce((s, p) => s + p.shares * p.price, 0)
 
     const { data: snapshot, error: snapErr } = await supabase.from('portfolio_holdings_snapshots').insert({
       portfolio_id: newPortfolio.id,
@@ -185,14 +244,14 @@ export function ClientOnboardingWizard() {
       snapshot_date: snapshotDate,
       source: 'manual_upload',
       total_market_value: totalMV,
-      total_positions: tpl.positions.length,
+      total_positions: derived.positions.length,
       uploaded_by: user!.id,
       notes: `Seeded from template: ${tpl.name}`,
     }).select('id').single()
     if (snapErr) throw snapErr
 
     await supabase.from('portfolio_holdings_positions').insert(
-      tpl.positions.map(p => ({
+      derived.positions.map(p => ({
         snapshot_id: snapshot.id,
         portfolio_id: newPortfolio.id,
         organization_id: currentOrgId,
@@ -201,12 +260,15 @@ export function ClientOnboardingWizard() {
         shares: p.shares,
         price: p.price,
         market_value: p.shares * p.price,
-        weight_pct: p.weight_pct,
+        // The INTENT, not a recomputed figure. The derived shares are floored
+        // to whole units, so a recomputed weight would differ from the
+        // allocation this book was built to express.
+        weight_pct: p.intendedWeightPct,
         sector: p.sector,
       }))
     )
 
-    const holdingsRows = tpl.positions
+    const holdingsRows = derived.positions
       .filter(p => assetMap.has(p.symbol))
       .map(p => ({
         portfolio_id: newPortfolio.id,
@@ -260,7 +322,9 @@ export function ClientOnboardingWizard() {
       } catch {}
     }
 
-    return { portfolioId: newPortfolio.id, positionCount: tpl.positions.length }
+    // The count ACTUALLY seeded, which is lower than the template's when a
+    // symbol had no cached close and became residual cash instead.
+    return { portfolioId: newPortfolio.id, positionCount: derived.positions.length }
   }
 
   // Undo an already-created portfolio (e.g. an accidental click on a
@@ -469,13 +533,42 @@ export function ClientOnboardingWizard() {
       let positions: { symbol: string; shares: number; price: number | null; market_value: number | null; cost_basis: number | null; weight_pct: number | null; sector: string | null }[]
 
       if (holdingsMode === 'template' && selectedTemplate) {
-        positions = selectedTemplate.positions.map(p => ({
+        // Third seeding site in this file, and it needs the same derivation as
+        // `applyTemplatePortfolio`: the template's `shares` literals are stale
+        // against the price cache for twelve of its thirty-five symbols. See
+        // the long note in `applyTemplatePortfolio` for the measurement.
+        const tplCloses = await fetchLatestClosesForAssets(
+          selectedTemplate.positions.map(p => ({ symbol: p.symbol })),
+        ).catch(() => null)
+
+        const tplDerived = deriveTemplatePositions(selectedTemplate, (symbol) => {
+          const close = tplCloses?.get(symbol)
+          const price = Number(close?.close)
+          return close?.date && Number.isFinite(price) && price > 0
+            ? { price, basis: 'stored_close', asOf: close.date }
+            : null
+        })
+
+        if (tplDerived.skipped.length > 0) {
+          console.warn(
+            `Template upload: ${tplDerived.skipped.length} position(s) left as cash for want of a cached price:`,
+            tplDerived.skipped.map(s => `${s.symbol} (${s.intendedWeightPct}%): ${s.reason}`),
+          )
+        }
+        if (tplDerived.mixedBases) {
+          console.warn(
+            'Template upload: positions were priced on MORE THAN ONE basis:',
+            tplDerived.basesUsed.join(', '),
+          )
+        }
+
+        positions = tplDerived.positions.map(p => ({
           symbol: p.symbol,
           shares: p.shares,
           price: p.price,
           market_value: p.shares * p.price,
           cost_basis: null,
-          weight_pct: p.weight_pct,
+          weight_pct: p.intendedWeightPct,
           sector: p.sector,
         }))
       } else if (holdingsMode === 'csv' && parsedPositions.length > 0) {
