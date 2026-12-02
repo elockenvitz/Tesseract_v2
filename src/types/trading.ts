@@ -936,11 +936,35 @@ export type MinLotBehavior = 'allow_zero' | 'round_to_one_lot' | 'round' | 'zero
 
 // Rounding configuration (per portfolio or asset override)
 // v3 spec: weight->shares conversion rounds toward zero (floor for +, ceil for -)
+export type RoundDirection = 'nearest' | 'up' | 'down' | 'toward_zero'
+
 export interface RoundingConfig {
   lot_size: number              // Minimum lot size (e.g., 100 for round lots)
   min_lot_behavior: MinLotBehavior  // What to do when computed shares < lot_size
   zero_threshold?: number       // v3: Below this share count, treat as zero
-  round_direction?: 'nearest' | 'up' | 'down' | 'toward_zero'  // How to round to lot boundaries (default: toward_zero for v3)
+  /**
+   * How to round to a tradeable quantity. Default `toward_zero`.
+   *
+   * Applies at whatever granularity is in force: to a lot boundary when
+   * `lot_size > 1`, and to a whole share when it is 1. It used to be ignored
+   * entirely at `lot_size <= 1`, which is every live configuration in this
+   * product, so it was dead configuration. See `applyLotRounding`.
+   *
+   * On a negative quantity -- a sale -- the four values genuinely differ:
+   * `toward_zero` sells less than computed, `down` sells more, `nearest`
+   * goes to the closer boundary.
+   */
+  round_direction?: RoundDirection
+  /**
+   * Whether a fractional share quantity may be committed. Default false.
+   *
+   * False means quantities are whole shares (or whole lots). True means the
+   * computed quantity is committed as computed, which is correct for a book
+   * that actually trades fractions; it does NOT override a real `lot_size`,
+   * because a lot size plus fractional shares means fractions of a lot are
+   * not tradeable.
+   */
+  allow_fractional?: boolean
 }
 
 // Default rounding config (v3 spec: rounds toward zero)
@@ -949,6 +973,62 @@ export const DEFAULT_ROUNDING_CONFIG: RoundingConfig = {
   min_lot_behavior: 'allow_zero',
   zero_threshold: 0,
   round_direction: 'toward_zero',
+  allow_fractional: false,
+}
+
+// =============================================================================
+// HARD SIZING CONSTRAINTS
+// =============================================================================
+
+/**
+ * Ceilings a sized trade may not pass, as distinct from the target it aims at.
+ *
+ * THE DISTINCTION THIS TYPE EXISTS TO MAKE
+ *
+ * A **target weight** is an aim. "Take AAPL to 40%" is a statement about
+ * where the position should end up, and landing at 39.98% or 40.02% both
+ * satisfy it. Rounding is allowed to put the result on either side of it.
+ *
+ * A **hard maximum** is a limit. "Never above 40%", "commit at most
+ * $250,000", "at most 5,000 shares", "there is $80,000 of cash" are promises
+ * about what will not happen. Rounding is NOT allowed to put the result on
+ * the far side of one, whatever `round_direction` says -- so a ceiling is
+ * clamped after rounding, and the clamped quantity is then re-rounded toward
+ * zero rather than in the configured direction.
+ *
+ * Conflating the two is how a system ends up either refusing legitimate
+ * trades (treating every target as a limit) or quietly breaching mandates
+ * (treating every limit as a target). They are separate inputs here so a
+ * caller has to say which it means.
+ *
+ * Every field is optional and absent means unconstrained. A sale is only
+ * constrained by `max_shares`; a ceiling on exposure cannot be breached by
+ * reducing exposure, and cash is not consumed by raising it.
+ */
+export interface SizingConstraints {
+  /** Hard maximum resulting portfolio weight, in percent. */
+  max_weight_pct?: number | null
+  /** Hard maximum absolute dollar value of this trade. */
+  max_notional?: number | null
+  /** Hard maximum resulting absolute share count. */
+  max_shares?: number | null
+  /** Cash the book actually has. Constrains purchases only. */
+  available_cash?: number | null
+}
+
+export type SizingConstraintCode = keyof SizingConstraints
+
+/** Which ceiling cut the quantity down, and by how much. */
+export interface ConstraintBinding {
+  code: SizingConstraintCode
+  /** The configured limit. */
+  limit: number
+  /** Delta shares the instruction resolved to before the ceiling applied. */
+  requested_delta_shares: number
+  /** Delta shares after the ceiling and re-rounding toward zero. */
+  allowed_delta_shares: number
+  /** Plain-language reason, safe to show a user. */
+  message: string
 }
 
 // Active weight source (where benchmark weight comes from)
@@ -1036,6 +1116,25 @@ export interface NormalizedSizingResult {
    * does not invalidate the result; under `'enforce'` it does.
    */
   price_verdict?: SizingPriceVerdict
+  /**
+   * The hard ceiling that cut this quantity down, or null if none did.
+   *
+   * Present on a VALID result on purpose. A constrained trade is still a
+   * legitimate trade -- "you asked for 40%, cash allows 37.2%" -- and the
+   * caller needs to be able to say so rather than silently showing a smaller
+   * number than the user typed.
+   */
+  constraint_binding?: ConstraintBinding | null
+  /**
+   * True when the instruction was an explicit full exit (`w0` / `#0` against
+   * a held position) and the delta was therefore set to exactly the held
+   * quantity rather than being rounded.
+   *
+   * Rounding a full exit is how a book ends up holding 0.4 shares of
+   * something it was told to sell out of, which then has to be cleaned up by
+   * hand. See `normalizeSizing`.
+   */
+  full_exit?: boolean
 }
 
 // Intent Variant - ephemeral scenario delta in Trade Lab

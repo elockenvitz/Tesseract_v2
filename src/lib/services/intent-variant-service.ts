@@ -18,6 +18,7 @@ import {
   type BatchNormalizationInput,
 } from '../trade-lab/normalize-sizing'
 import { parseSizingInput, toSizingSpec } from '../trade-lab/sizing-parser'
+import { DEFAULT_ROUNDING_CONFIG } from '../../types/trading'
 import type {
   IntentVariant,
   IntentVariantWithDetails,
@@ -26,6 +27,8 @@ import type {
   VariantBatchUpdate,
   TradeSheet,
   RoundingConfig,
+  MinLotBehavior,
+  RoundDirection,
   ActiveWeightConfig,
   AssetPrice,
   ComputedValues,
@@ -1019,8 +1022,12 @@ export async function getRoundingConfig(
     if (override) {
       return {
         lot_size: override.lot_size,
-        min_lot_behavior: override.min_lot_behavior as 'round' | 'zero' | 'warn',
-        round_direction: override.round_direction as 'nearest' | 'up' | 'down',
+        min_lot_behavior: override.min_lot_behavior as MinLotBehavior,
+        // The cast used to omit 'toward_zero', which is the product's stated
+        // default and a legal stored value. A row configured that way was
+        // cast to a type that could not describe it.
+        round_direction: (override.round_direction as RoundDirection | null)
+          ?? DEFAULT_ROUNDING_CONFIG.round_direction,
       }
     }
   }
@@ -1035,18 +1042,26 @@ export async function getRoundingConfig(
   if (portfolio?.rounding_config) {
     const config = portfolio.rounding_config as Record<string, unknown>
     return {
-      lot_size: (config.lot_size as number) ?? 1,
-      min_lot_behavior: (config.min_lot_behavior as 'round' | 'zero' | 'warn') ?? 'round',
-      round_direction: (config.round_direction as 'nearest' | 'up' | 'down') ?? 'nearest',
+      lot_size: (config.lot_size as number) ?? DEFAULT_ROUNDING_CONFIG.lot_size,
+      min_lot_behavior: (config.min_lot_behavior as MinLotBehavior) ?? 'round',
+      round_direction: (config.round_direction as RoundDirection | undefined)
+        ?? DEFAULT_ROUNDING_CONFIG.round_direction,
     }
   }
 
-  // Ultimate fallback
-  return {
-    lot_size: 1,
-    min_lot_behavior: 'round',
-    round_direction: 'nearest',
-  }
+  /*
+   * Ultimate fallback.
+   *
+   * This and the two defaults above said 'nearest' while
+   * `DEFAULT_ROUNDING_CONFIG`, `PILOT_ROUNDING` and all twenty hard-coded
+   * call sites said 'toward_zero'. Two disagreeing defaults for the same
+   * policy is how the same instruction gets two share counts depending on
+   * which screen the user is standing on -- and nobody noticed, because
+   * `round_direction` was dead configuration until this change.
+   *
+   * There is now ONE default: `DEFAULT_ROUNDING_CONFIG`.
+   */
+  return { ...DEFAULT_ROUNDING_CONFIG, min_lot_behavior: 'round' }
 }
 
 export async function setAssetRoundingConfig(
