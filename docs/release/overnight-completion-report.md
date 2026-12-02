@@ -154,7 +154,7 @@ production and the only reversal is a hand-written inverse script.
 | §6 F-020 live verification | **Done, within budget.** $0.026929 of $1, settled, no unresolved reservations. Multi-turn continuity **works**. Thinking/signature handling is **sound** (persisted content is a plain string, so no stale signature can replay). Persistence **works**. The one failure was tool-use continuation: finding 4 above. |
 | §7 Authenticated verification | **Partial.** Explore/Portfolio weight consistency verified live against production. Remaining surfaces not individually walked. |
 | §8 Restricted EODHD | **Not started.** |
-| §9 Commercial surface handoff | **Not updated.** See below. |
+| §9 Commercial surface handoff | **Done.** `docs/commercial-recapture-handoff.md` section 9, on branch `docs/overnight-progress`, commit `5543e983`. Incremental: nothing above it deleted, and it corrects section 8's claim that :5190 serves a worktree without the fix. Adds the two verified surfaces with commit, identity, portfolio, basis and posture; lists the unverified ones as unverified; adds the ACT AI filming blocker. |
 | §10 Authorization boundary | **Respected.** No merges, no deploys, no migrations, no history repair, no production writes. |
 | §11 Scope freeze | **Respected,** with one deliberate interrupt: finding 1, which makes the product contradict itself on camera. |
 | §12 Morning deliverables | **Done.** This report and the checklist. |
@@ -182,11 +182,6 @@ prices" clause that an existing assertion was right to demand.
 
 - **§8, restricted EODHD integration.** Not started. The four surfaces above
   were higher value for the videos, and §8 is the largest remaining piece.
-- **§9, `commercial-recapture-handoff.md`.** Not updated. The file lives on
-  the unmerged `docs/overnight-progress` branch, and a full test sweep was
-  occupying the worktree; switching branches mid-sweep would have corrupted
-  the run I needed as evidence. The per-surface readiness facts are in this
-  report instead.
 - **§7, remaining surfaces.** MSFT/AAPL/NVDA workspaces, target proximity,
   Trade Lab, recommendation sizing, simulation promotion and Quick Thoughts
   were not individually walked in the authenticated app.
