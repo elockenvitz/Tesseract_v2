@@ -340,7 +340,23 @@ const MAX_ERRORS = 0
 // Net +5. Recorded as a follow-up rather than fixed here: five errors across
 // four unrelated features is a separate reviewable change, and the release
 // still lands under the ceiling main is currently enforcing.
-const MAX_REPO_ERRORS = 8567
+//
+// ── Tightened to 8566 on the INTEGRATED base, 2026-12-01 ──────────────────
+//
+// The evening brief asked for 8564. That was the count on #385's branch
+// ALONE. Merging #384 (165c82c2) and #386 (3e8e8e98) alongside it brought the
+// repo-wide total to 8566, so 8564 would have redded the build on the very
+// commit it was meant to hold -- the same "neither branch's number is right
+// for the combination" trap recorded above, one release later.
+//
+// Measured here, on ff793d4c:
+//   NODE_OPTIONS=--max-old-space-size=8192 npm run guard:types
+//   -> repo-wide errors: 8566  (ceiling 8567)   card-surface errors: 0
+//
+// 8566 holds the one error of ground the merge actually gained and nothing it
+// did not. It obscures nothing: the gate prints the live count on every run,
+// and card-surface errors are counted separately and must stay at zero.
+const MAX_REPO_ERRORS = 8566
 
 /**
  * A floor on real source files, now that they are counted as source files.
