@@ -263,7 +263,17 @@ export const isRefusal = (v: AcceptSizingBasis | AcceptSizingRefusal): v is Acce
  * the server side does. The preview says so rather than guessing.
  */
 export function basisFromBook(
-  book: { byKey: Map<string, { shares: number | null; price: number | null; weightPct: number | null }>; byPortfolio: Map<string, { totalValue: number; asOf: string | null }> } | undefined,
+  book: {
+    byKey: Map<string, {
+      shares: number | null
+      price: number | null
+      mark?: number | null
+      markOrigin?: string | null
+      markAsOf?: string | null
+      weightPct: number | null
+    }>
+    byPortfolio: Map<string, { totalValue: number; asOf: string | null }>
+  } | undefined,
   portfolioId: string | null | undefined,
   assetId: string | null | undefined,
 ): AcceptSizingBasis | AcceptSizingRefusal {
@@ -278,21 +288,43 @@ export function basisFromBook(
   if (!position) {
     return { ok: false, reason: 'Not currently held — the share count is computed on approval.' }
   }
-  if (position.price == null || !(position.price > 0)) {
-    return { ok: false, reason: 'The holdings snapshot carries no price for this asset.' }
+  /*
+   * `mark`, NOT `price`.
+   *
+   * `price` is the carrying mark on the holdings row. `totals.totalValue` is
+   * the MARKET total. Dividing one by the other mixed two bases inside a
+   * single division, and the result was sizing a real approval off a wrong
+   * weight: on production's Concentrated Quality this reported MSFT at 19.33%
+   * when the book held 23.87%, and converted a target weight into shares at
+   * 385.20 rather than 475.46 -- roughly 23% too many shares.
+   *
+   * `mark` is the price `marketValue` and `weightPct` were built from, so the
+   * numerator and the denominator are now on one basis by construction.
+   *
+   * No fallback to `price` on purpose. A fallback would restore exactly the
+   * bug above whenever a mark was missing, and silently. Refusing is correct:
+   * an unpriceable position cannot be sized, and the caller already renders
+   * the refusal reason.
+   */
+  const mark = position.mark
+  if (mark == null || !(mark > 0)) {
+    return { ok: false, reason: 'No current price for this asset, so it cannot be sized.' }
   }
   return {
     currentShares: position.shares ?? 0,
-    currentWeight: weightOf(position.shares, position.price, totals.totalValue),
-    price: position.price,
+    currentWeight: weightOf(position.shares, mark, totals.totalValue),
+    price: mark,
     portfolioTotalValue: totals.totalValue,
     asOf: totals.asOf,
     isNewPosition: false,
-    priceBasis: 'book_mark',
-    // Null for the same reason as in `resolveAcceptSizingBasis`: the snapshot
-    // date is not when the mark was true, and a book mark is undated by
-    // construction.
-    priceAsOf: null,
+    // Stated from the mark's real provenance rather than hardcoded. It was
+    // hardcoded to 'book_mark', which became a false provenance claim the
+    // moment the book started pricing at the market close -- and provenance
+    // is enforced in this product, so a wrong label is a defect of its own.
+    priceBasis: position.markOrigin === 'stored_close' ? 'stored_close' : 'book_mark',
+    // Null for a book mark, which is undated by construction: the snapshot
+    // date is when the book asserted the mark, not when it was true.
+    priceAsOf: position.markAsOf ?? null,
   }
 }
 

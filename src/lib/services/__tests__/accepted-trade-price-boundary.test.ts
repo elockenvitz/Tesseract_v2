@@ -76,6 +76,7 @@ vi.mock('../../supabase', () => {
 })
 
 import { createAcceptedTrade } from '../accepted-trade-service'
+import { basisFromBook, isRefusal } from '../../decisions/accept-sizing'
 
 beforeEach(() => {
   calls.length = 0
@@ -341,18 +342,83 @@ describe('the gate sits where every path must pass', () => {
 describe('accept-sizing no longer dates a mark with the snapshot date', () => {
   const acceptSizing = src('lib/decisions/accept-sizing.ts')
 
-  it('passes no date for a book mark, on both basis builders', () => {
+  it('passes no date for a book mark — asserted by CALLING it', () => {
     /*
-     * There are two places that build a `book_mark` basis --
-     * `resolveAcceptSizingBasis` and `basisFromBook` -- and both used to pass
-     * `totals.asOf`, the holdings snapshot date. Neither may now.
+     * This used to count source text: two occurrences of
+     * `priceBasis: 'book_mark'`, each followed by `priceAsOf: null`.
+     *
+     * It broke the moment `basisFromBook` stopped hardcoding that basis and
+     * began stating the mark's real provenance -- a CORRECT change, because a
+     * hardcoded 'book_mark' became a false provenance claim once the book
+     * priced at the close. A test that fails on a correct change is measuring
+     * the wrong thing, and this repo carries the scar: a source regex that
+     * passed for the entire life of the bug it was meant to catch.
+     *
+     * So the property is now asserted by calling the function. `basisFromBook`
+     * is pure, which is the whole reason it was written that way.
      */
-    const marks = acceptSizing.match(/priceBasis: 'book_mark',[\s\S]{0,900}?priceAsOf: [^\n]+/g) ?? []
-    expect(marks).toHaveLength(2)
-    for (const m of marks) expect(m).toMatch(/priceAsOf: null/)
+    const book = {
+      byKey: new Map([['p1:a1', {
+        shares: 1000,
+        price: 82.4,
+        mark: 82.4,
+        markOrigin: 'book_mark',
+        // `currentBook` nulls this for a book mark by construction: the
+        // snapshot date is when the BOOK asserted the mark, not when it was
+        // true of the market.
+        markAsOf: null,
+        weightPct: 2.5,
+      }]]),
+      byPortfolio: new Map([['p1', { totalValue: 32_960_000, asOf: '2026-09-29' }]]),
+    }
+
+    const basis = basisFromBook(book as never, 'p1', 'a1')
+    if (isRefusal(basis)) throw new Error(`expected a basis, got: ${basis.reason}`)
+
+    expect(basis.priceBasis).toBe('book_mark')
+    // THE assertion: 2026-09-29 is right there on the book, and must NOT have
+    // been adopted as the price date.
+    expect(basis.priceAsOf).toBeNull()
+    expect(basis.price).toBe(82.4)
   })
 
-  it('does not pass totals.asOf as a price date anywhere', () => {
+  it('does date a mark that really is a dated market observation', () => {
+    // The other half. Without it, the test above also passes for a function
+    // that simply always returns null.
+    const book = {
+      byKey: new Map([['p1:a1', {
+        shares: 1000, price: 82.4, mark: 95.5,
+        markOrigin: 'stored_close', markAsOf: '2026-12-01', weightPct: 2.9,
+      }]]),
+      byPortfolio: new Map([['p1', { totalValue: 32_960_000, asOf: '2026-09-29' }]]),
+    }
+    const basis = basisFromBook(book as never, 'p1', 'a1')
+    if (isRefusal(basis)) throw new Error('expected a basis')
+
+    expect(basis.priceBasis).toBe('stored_close')
+    expect(basis.priceAsOf).toBe('2026-12-01')
+    // And it sizes off the MARK, not the carrying price -- the defect that
+    // reported MSFT at 19.33% against a book holding 23.87%.
+    expect(basis.price).toBe(95.5)
+  })
+
+  it('refuses rather than sizing a position it cannot price', () => {
+    // No fallback to the carrying price. A fallback would silently restore
+    // the mixed-basis division whenever a mark was missing.
+    const book = {
+      byKey: new Map([['p1:a1', {
+        shares: 1000, price: 82.4, mark: null,
+        markOrigin: null, markAsOf: null, weightPct: null,
+      }]]),
+      byPortfolio: new Map([['p1', { totalValue: 32_960_000, asOf: '2026-09-29' }]]),
+    }
+    expect(isRefusal(basisFromBook(book as never, 'p1', 'a1'))).toBe(true)
+  })
+
+  it('still never passes a snapshot date as a price date in the source', () => {
+    // Kept as a source check because `resolveAcceptSizingBasis` needs a
+    // database client and is not callable here. Narrow, and about a literal
+    // that must never reappear rather than about a shape that may change.
     expect(acceptSizing).not.toMatch(/priceAsOf: totals\.asOf/)
   })
 })
