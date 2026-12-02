@@ -41,20 +41,47 @@ tool at all, which is how the wrong weights reached the user.
 **Production still runs ai-chat v41 with this defect.** It needs a deliberate
 Edge Function deploy (checklist step 6).
 
-### 2. Every new pilot organization was seeded with a 5x-wrong position
+### 2. Every seeded pilot book is wrong across TWELVE positions, not one
 
-Severity: high. 33 rows across roughly 30 organizations.
+Severity: high. Roughly 30 organizations.
 
-`{ symbol: 'NOW', shares: 1500, price: 815.70, weight_pct: 2.45 }` is
-internally exact and sits on a pre-split ServiceNow price. NOW split 5-for-1
-on 2025-12-17 and the cache is split-adjusted, so the application valued the
-seeded position at $282,690 against an intended $1,225,000. A 0.57% weight
-where 2.45% was meant.
+**This is a correction to my own earlier framing.** I first reported this as a
+single bad NOW position, 33 rows. The audit added in PR #395 measured it
+properly: **12 of the 35 pilot template symbols are off by 2x or more, in
+both directions.**
 
-Fixed in PR #392 for *new* organizations, by deriving share counts from
-allocation intent rather than from a hardcoded literal. **No historical
-correction was performed** and none was approved; the ~30 existing tenants
-still hold the wrong position (checklist step 5 asks you to decide).
+| Symbol | Template | Cache close | Factor |
+|---|---|---|---|
+| NFLX | 780.20 | 61.02 | **12.79x** |
+| DECK | 895.20 | 83.42 | 10.73x |
+| NOW | 815.70 | 90.58 | 9.01x |
+| TTD | 102.50 | 14.60 | 7.02x |
+| NVDA | 875.30 | 156.67 | 5.59x |
+| LULU | 298.40 | 101.06 | 2.95x |
+| HUBS | 565.30 | 198.99 | 2.84x |
+| DUOL | 385.20 | 151.73 | 2.54x |
+| NKE | 78.60 | 35.36 | 2.22x |
+| ADBE | 485.60 | 223.14 | 2.18x |
+| ROKU | 68.90 | 160.52 | **0.43x** |
+| NET | 98.70 | 331.75 | **0.30x** |
+
+So a seeded pilot book does not have one bad line. It has twelve: some
+positions at a tenth of their intended size, others two to three times
+oversized. The portfolio's shape, its concentration and every weight derived
+from it are wrong, not just one row.
+
+The mechanism is the same throughout. The template hardcoded `shares`
+alongside a `price` that has since gone stale, and nothing kept the two in
+step. `{ symbol: 'NOW', shares: 1500, price: 815.70, weight_pct: 2.45 }` is
+internally exact and sits on a pre-split ServiceNow price.
+
+PR #392 fixes **all twelve** for *new* organizations, because it derives every
+share count from the cache rather than from the literals. The fix was already
+right; only my account of the severity was wrong.
+
+**No historical correction was performed** and none was approved; the ~30
+existing tenants still hold all twelve (checklist step 5 asks you to decide,
+and it is a bigger decision than I first made it sound).
 
 ### 3. The Explore feed and the Portfolio page disagreed about the same position
 
@@ -153,7 +180,7 @@ production and the only reversal is a hand-written inverse script.
 | §5 Pilot onboarding seed | **Done.** Finding 2 above. Prices come from our own cache, so no unauthorized market data consumption. Existing tenants preserved. |
 | §6 F-020 live verification | **Done, within budget.** $0.026929 of $1, settled, no unresolved reservations. Multi-turn continuity **works**. Thinking/signature handling is **sound** (persisted content is a plain string, so no stale signature can replay). Persistence **works**. The one failure was tool-use continuation: finding 4 above. |
 | §7 Authenticated verification | **Partial.** Explore/Portfolio weight consistency verified live against production. Remaining surfaces not individually walked. |
-| §8 Restricted EODHD | **Not started.** |
+| §8 Restricted EODHD | **Partial.** Its central requirement, that raw and split-adjusted observations cannot be silently mixed, is now measurable: PR #395 adds a read-only audit and settles the question it rested on. **The cache is split-adjusted** (325 NOW rows from 2025-08-18 spanning the 2025-12-17 5-for-1, max close 192.23, nothing near 940), so the mixing is between holdings and cache, not inside the cache. Nothing else in §8 was done: no entitlement work, no provider request, no persistence, no ingestion. |
 | §9 Commercial surface handoff | **Done.** `docs/commercial-recapture-handoff.md` section 9, on branch `docs/overnight-progress`, commit `5543e983`. Incremental: nothing above it deleted, and it corrects section 8's claim that :5190 serves a worktree without the fix. Adds the two verified surfaces with commit, identity, portfolio, basis and posture; lists the unverified ones as unverified; adds the ACT AI filming blocker. |
 | §10 Authorization boundary | **Respected.** No merges, no deploys, no migrations, no history repair, no production writes. |
 | §11 Scope freeze | **Respected,** with one deliberate interrupt: finding 1, which makes the product contradict itself on camera. |
@@ -167,6 +194,8 @@ production and the only reversal is a hand-written inverse script.
 | #391 | Put the Explore feed and the Portfolio lens on one price basis |
 | #392 | Derive seeded pilot share counts from allocation intent, not stale literals |
 | #393 | Stop ACT AI misreporting portfolio weights and misreading its own silence |
+| #394 | The morning checklist and this report |
+| #395 | Read-only audit for holdings valued across two corporate-action bases |
 
 Plus #388 (F-003b) and #389 (packet) from earlier.
 
@@ -180,12 +209,22 @@ prices" clause that an existing assertion was right to demand.
 
 ## What was not done, and why
 
-- **§8, restricted EODHD integration.** Not started. The four surfaces above
-  were higher value for the videos, and §8 is the largest remaining piece.
+- **§8, most of restricted EODHD.** Only the "cannot be silently mixed" half
+  was done, as a read-only audit (#395). No entitlement work, no provider
+  request, no persistence and no ingestion: those need decisions rather than
+  code, and several are explicitly prohibited without approval.
+- **The `adjustment_basis` column.** The durable fix for §8 is an explicit
+  basis column on `price_history_cache` with a CHECK, making the mixing
+  structurally impossible rather than merely detectable. Recommended, **not
+  built**: it is a schema change to the central price table requiring a
+  hand-applied production migration, on the night before a release whose main
+  blocker is an unapplied-migration backlog. That is a decision to take
+  deliberately, not one to discover in a pull request.
 - **§7, remaining surfaces.** MSFT/AAPL/NVDA workspaces, target proximity,
   Trade Lab, recommendation sizing, simulation promotion and Quick Thoughts
   were not individually walked in the authenticated app.
-- **Correcting the 33 seeded NOW rows.** Never approved, so no script exists.
+- **Correcting the twelve bad positions in ~30 seeded pilot books.** Never
+  approved, so no script exists.
 - **`yahoo-chart-proxy` 502s.** Two attempts, then parked per the time
   budget. It is the sole writer to `price_history_cache`, so prices are going
   stale, but every symbol the product currently needs has a cached close.

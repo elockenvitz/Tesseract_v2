@@ -73,6 +73,9 @@ until it lands.
 - [ ] #392 merged
 - [ ] #393 merged
 - [ ] #388 merged
+- [ ] #395 merged (read-only audit for mixed corporate-action bases; operator
+      tool, writes nothing, not wired into CI)
+- [ ] #394 merged (this checklist and the completion report; docs only)
 
 Required checks are `Unit tests`, `Card layout`, `Type check (cards)`,
 `Invite entry`, `static`. `Tenant policy guard` and
@@ -207,9 +210,17 @@ videos before step 4.**
 Prerequisite: step 4.
 
 PR #392 fixes what *new* pilot orgs get seeded with. It deliberately performs
-**no historical correction**, so roughly 30 existing pilot organizations still
-hold a NOW position at 1500 pre-split shares — a 0.57% weight where 2.45% was
-intended.
+**no historical correction**, so roughly 30 existing pilot organizations are
+still affected.
+
+**This is bigger than first reported.** The audit in #395 measured it: **12 of
+the 35 template symbols are off by 2x or more, in both directions** — NFLX at
+12.79x, DECK 10.73x, NOW 9.01x, TTD 7.02x, NVDA 5.59x, down to ADBE 2.18x,
+and in the other direction NET at 0.30x and ROKU at 0.43x.
+
+So a seeded pilot book does not have one bad line. It has twelve, and its
+shape, concentration and every derived weight are wrong rather than one row.
+Run `npm run audit:price-basis` after merging #395 for the current list.
 
 - [ ] Decide whether these are worth correcting, or whether they are
       throwaway pilot tenants. No script has been written for this, because
