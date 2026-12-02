@@ -169,10 +169,39 @@ function isNewer(a: string | null, b: string | null): boolean {
 /**
  * Derive weights for one portfolio's current snapshot.
  *
- * Weight is `shares * price` over the snapshot total, which is what
- * `PortfolioTab` computes and therefore what the reader has already seen on
- * screen. Anything else would put two different numbers in front of them for
- * the same holding.
+ * ── The basis, and why it changed ─────────────────────────────────────────
+ *
+ * This used to be `shares * price` -- the stored CARRYING price -- and the
+ * reason given was consistency: it was "what `PortfolioTab` computes and
+ * therefore what the reader has already seen on screen."
+ *
+ * That premise was wrong, and the wrongness was measured in production on
+ * 2026-12-01 against Concentrated Quality. Asked for its three largest
+ * positions by weight, ACT AI answered
+ *
+ *     MSFT 14.5%,  COST 12.5%,  V 11.5%
+ *
+ * which are exactly the CARRYING weights. On the basis the Portfolio lens
+ * renders -- stored closes, through the pricing authority -- the same three
+ * positions on the same day are
+ *
+ *     MSFT 16.74%,  V 14.37%,  COST 13.80%
+ *
+ * So the assistant understated MSFT by 2.2pp and V by 2.9pp. Worse, it got
+ * the ORDER wrong: it named COST the second-largest position when V is. A
+ * user reading the portfolio page and then asking the assistant about it was
+ * told two different things about the same book, and the RANKING disagreed,
+ * not merely the decimals.
+ *
+ * So `closes` is now accepted and preferred, exactly as the frontend prefers
+ * a stored close over a carrying value. Cash is par. A symbol with no close
+ * falls back to its carrying price rather than becoming unpriced, because a
+ * position the desk owns must not vanish from the list for want of a mark.
+ *
+ * `closes` is OPTIONAL, and omitting it reproduces the old arithmetic so a
+ * caller with no cache read is not silently broken. The `weight_basis` prose
+ * then states which marks were actually used, because a weight whose basis
+ * is unstated is the thing that caused this.
  *
  * An unpriced row keeps its place in the list with `weight_pct: null` rather
  * than being dropped or counted as zero: a holding the desk owns and has no
@@ -182,6 +211,8 @@ function isNewer(a: string | null, b: string | null): boolean {
 export function weightHoldings(
   rows: readonly HoldingRow[] | null | undefined,
   limit = 15,
+  /** symbol -> stored close, as `price_history_cache` holds it. */
+  closes?: ReadonlyMap<string, { close: number; date: string | null }> | null,
 ): HoldingsSnapshot {
   const { kept, superseded, withoutAsset } = currentSnapshot(rows);
 
@@ -193,9 +224,30 @@ export function weightHoldings(
     };
   }
 
+  /*
+   * Prefer the stored close, fall back to the carrying price. Cash is par --
+   * asking for a market price for CASH_USD would leave a 100%-cash book
+   * reporting no value at all.
+   */
+  let usedClose = 0;
+  let usedCarrying = 0;
   const priced = kept.map((row) => {
     const shares = num(row.shares);
-    const price = num(row.price);
+    const carrying = num(row.price);
+    const symbol = row.asset?.symbol ?? null;
+    const isCash = !!symbol && /^CASH([_-]|$)/i.test(symbol);
+
+    let price = carrying;
+    if (!isCash && symbol) {
+      const close = closes?.get(symbol);
+      if (close && Number.isFinite(close.close) && close.close > 0) {
+        price = close.close;
+        usedClose += 1;
+      } else if (carrying !== null) {
+        usedCarrying += 1;
+      }
+    }
+
     const mv = shares !== null && price !== null ? shares * price : null;
     return { row, shares, price, mv };
   });
@@ -232,10 +284,65 @@ export function weightHoldings(
     rows_without_asset: withoutAsset,
     rows_without_price: priced.filter((p) => p.mv === null).length,
     superseded_rows: superseded,
+    /*
+     * Name the marks that were actually used. The previous wording said only
+     * "the stored marks", which was true of a carrying price and of a close
+     * alike -- so it could not reveal that the assistant and the portfolio
+     * page were on different bases.
+     */
     weight_basis: haveTotal
-      ? `Weights are shares x price over the portfolio's total market value on its stored snapshot${asOf ? ` of ${asOf}` : ""}. These are the stored marks on that date, not live prices.`
+      ? `Weights are shares x price over the portfolio's total market value on its stored snapshot${asOf ? ` of ${asOf}` : ""}. ` +
+        (usedClose > 0
+          ? `${usedClose} position${usedClose === 1 ? " is" : "s are"} marked at ${usedClose === 1 ? "its" : "their"} latest stored close` +
+            (usedCarrying > 0
+              ? `, and ${usedCarrying} at the carrying price from the snapshot because no close was available.`
+              : ", the same basis the portfolio page shows.")
+          : "All positions are marked at the carrying price from the snapshot, which can differ from the portfolio page if a later close exists.") +
+        // A stored close is still a CLOSE. Keeping this sentence means the
+        // model can never present a weight as intraday, which is a separate
+        // claim from which basis it is on.
+        " These are stored marks, not live prices."
       : null,
   };
+}
+
+/**
+ * Build the `closes` map `weightHoldings` takes, from `price_history_cache`
+ * rows ordered NEWEST FIRST.
+ *
+ * Shared deliberately. ACT AI derives portfolio weights in two places -- the
+ * `get_portfolio` tool AND the system prompt's TOP HOLDINGS block -- and if
+ * only one of them were given closes, the assistant would contradict its own
+ * context window rather than just the portfolio page. One builder, used by
+ * both, is what keeps that from happening again.
+ *
+ * Relies on the caller's `.order("date", { ascending: false })`: the first row
+ * seen for a symbol is its latest close, so later rows for that symbol are
+ * skipped.
+ */
+export function closesFromCacheRows(
+  rows: ReadonlyArray<{ symbol?: string | null; close?: number | null; date?: string | null }> | null | undefined,
+): Map<string, { close: number; date: string | null }> {
+  const out = new Map<string, { close: number; date: string | null }>();
+  for (const row of rows ?? []) {
+    const symbol = row?.symbol;
+    if (!symbol || out.has(symbol)) continue;
+    const close = typeof row.close === "number" ? row.close : Number(row.close);
+    if (!Number.isFinite(close) || !(close > 0)) continue;
+    out.set(symbol, { close, date: row.date ?? null });
+  }
+  return out;
+}
+
+/** The symbols worth asking the cache about: held, named, and not cash. */
+export function pricedSymbolsOf(
+  rows: readonly HoldingRow[] | null | undefined,
+): string[] {
+  return [...new Set(
+    (rows ?? [])
+      .map((r) => r.asset?.symbol)
+      .filter((s): s is string => !!s && !/^CASH([_-]|$)/i.test(s)),
+  )];
 }
 
 /** Sector weights over the same snapshot, so the two cannot disagree. */
