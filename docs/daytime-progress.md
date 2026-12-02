@@ -213,8 +213,13 @@ read-only against production, of 149 held symbols:
 
 So the gate can fire on at most **1 of 149**. `CASH_USD` is exempt by design.
 **ZOOM and SQ are stale tickers, not provider failures** — the live symbols are
-`ZM` and `XYZ`. That is a symbol-mapping problem, which is exactly what the
-EODHD work (§7) has to solve anyway.
+`ZM` and `XYZ`.
+
+**Update: that is now 1 of 149, not 3.** The counts above were measured by the
+recorded symbol, which is the same mistake the application was making. Both
+`ZM` and `XYZ` have 323 closes current to 30 Nov, and production already
+records the aliases, so both lines are priceable the moment the lookup
+resolves the ticker. #385 does that.
 
 ---
 
@@ -418,6 +423,57 @@ So in-app verification of #385 needs you, and the cheapest route is simply to
 merge it and look — or to push one commit carrying `[preview]` if you want to
 see it before merging.
 
+### Update, that evening: the surface WAS rendered and inspected
+
+Two of the three blockers above were mine to remove, and both are gone. The
+third still needs you, but it is now narrower than "no screen was inspected".
+
+- **Blocker 1 is removed.** You authorised restarting the dev server I
+  control, so :5190 now serves `_wt-f013seq`. The served modules contain
+  `valuationComplete` and `fetchLatestClosesForAssets`.
+- **The real surface was rendered, through the repo's own desktop harness**
+  (`npm run harness:desktop`, `?surface=dashboard&lens=portfolio`), which
+  mounts the actual `PortfolioWorkspace` inside the actual `DashboardShell`
+  over fixtures. Read from the live DOM:
+
+  > **2** positions unpriced, not in this total
+
+  with the hover text *"Not included in the market value: 2 of 22 positions
+  could not be priced. The weights shown are weights of the priced part of the
+  book."* No `undefined`, no `NaN`, the market value still shown beside it.
+  Recorded as `desktop-harness/probe-valuation.mjs`, and proven non-vacuous:
+  pricing every line drops the badge and fails 7 of its checks.
+
+- **The harness was itself broken, on `main`, and nothing noticed.** Three
+  separate faults, each of which took down *every* harness surface rather than
+  one:
+  1. `main.tsx` statically imported `AssetWorkPane`, which no longer exists in
+     `src/components/asset/work/`. A failed import in the entry module means
+     every surface served HTTP 500.
+  2. `stub-day.ts` lacked the `DAY_WINDOW_DAYS` export the real module gained
+     — a `SyntaxError` at module evaluation.
+  3. `stub-portfolio.ts` returned a bare array where `useActiveWeights` now
+     returns a `{state, rows}` machine, so the lens threw
+     `Cannot read properties of undefined (reading 'length')`.
+
+  And the fixture book was a hand-rolled object cast `as unknown as Book`, so
+  `valuationComplete` was `undefined` on it. Since the badge renders on
+  `!book.valuationComplete`, the harness could only ever have shown the badge
+  *broken*: measured by restoring that shape, it renders on a fully valued
+  book, its label loses its number, and its tooltip reads *"undefined of 22
+  positions could not be priced"*. The fixture is now built by the real
+  `buildBook`. **The tool that exists so a surface cannot ship unlooked-at had
+  itself been unviewable, and no CI job observes it.**
+
+- **Blocker 3 stands and is yours.** :5190 renders the public landing page
+  with a Sign in button: this Chrome profile has no Supabase session on that
+  origin (checked by key presence only, no token value read). I will not sign
+  in — your real password is out of bounds, and the local-dev credential
+  exception does not apply because this local frontend authenticates against
+  the **production** project `wfcebeagznzgeuyysbnt`. There is no e2e auth
+  fixture in the repo to borrow. One sign-in from you unblocks the full
+  authenticated pass, including the MSFT/AAPL/NVDA consistency check.
+
 ### Adjacent problems found, deliberately NOT fixed
 
 - **`src/lib/portfolio/holdings-parity.test.ts` has a load-dependent timeout.**
@@ -427,12 +483,16 @@ see it before merging.
   `65f70575`); it passes in CI, and it got closer to the edge today only
   because the suite gained test files. The fix is a `testTimeout` on that one
   case, which weakens no assertion — but it is unbundled work.
-- **`ZOOM` and `SQ` are stale tickers in production holdings.** The live
-  symbols are `ZM` and `XYZ`, so no close will ever exist under the names the
-  book holds, and those two lines are permanently unpriceable. Correcting them
-  is production data mutation (§19) and needs approval; a symbol-alias layer
-  would be the non-mutating alternative. EODHD will not fix this — the lookup
-  key is wrong, not the provider.
+- ~~**`ZOOM` and `SQ` are stale tickers in production holdings.**~~
+  **CORRECTED, and the correction removes an approval from your list.** This
+  said the two lines were "permanently unpriceable" and that fixing them was
+  production data mutation needing approval. Both parts were wrong. Production
+  already records the aliases (`SQ` → `current_symbol = 'XYZ'`, `ZOOM` →
+  `'ZM'`, both `lifecycle_status = 'renamed'`), the closes already exist (323
+  rows each under `ZM` and `XYZ`, current to 30 Nov), and a resolver already
+  existed (`pricingSymbolOf`). The real defect was that the valuation path
+  looked closes up by the recorded symbol and never called the resolver.
+  Fixed in #385; no production row is touched and no approval is needed.
 - **`PortfolioCommandCenter.tsx` has 7 pre-existing eslint errors** (mostly
   `no-explicit-any`). 0 on lines this change added; the two `any`s the change
   did introduce were removed with a narrow `CommandCenterRow` type.

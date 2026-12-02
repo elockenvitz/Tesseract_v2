@@ -87,9 +87,14 @@ Measured on production right now, of 149 held symbols:
 | no close at all | 3 — **ZOOM**, **SQ**, `CASH_USD` |
 
 `CASH_USD` is correctly exempt — a dollar is worth a dollar. **ZOOM and SQ are
-stale tickers**: the live symbols are `ZM` and `XYZ`. So two real securities in
-the book cannot be valued, and any portfolio holding them will quietly
-under-report.
+stale tickers**: the live symbols are `ZM` and `XYZ`.
+
+**Update: "cannot be valued" was wrong — "were not being valued" is right.**
+The table above was measured by the recorded symbol, which is the same mistake
+the application was making. `ZM` and `XYZ` each hold 323 closes current to
+30 Nov, and production already records the aliases, so both lines price
+correctly once the lookup resolves the ticker. #385 does that; the
+under-reporting was real, but it was a code defect, not missing data.
 
 `Book.valuationComplete`, `unpricedCount` and `unpricedAssetIds` carry this,
 and `Position.priceConcern` carries a sentence per line.
@@ -183,12 +188,25 @@ because changing it changes committed share counts on every trade.
 Steps 1 and 2 are yours. Step 4 is one approval, and it now carries step 3
 with it. Step 5 is the largest remaining piece of engineering.
 
-Note on ZOOM and SQ: these will not be fixed by merging anything. The book
-holds symbols that no longer trade under those names (`ZM` and `XYZ` do), so
-the lookup key is wrong rather than the price source. Correcting the holdings
-rows is production data mutation and needs your approval; a symbol-alias layer
-would avoid touching the records. Either way, a book that holds neither is the
-better thing to film.
+Note on ZOOM and SQ — **this entry was wrong, and the correction matters
+because it removes a decision from your list.** It said correcting the
+holdings rows was production data mutation needing your approval. It is not,
+because nothing needs correcting:
+
+- Production ALREADY records the aliases. `assets` holds `SQ` with
+  `current_symbol = 'XYZ'` and `ZOOM` with `current_symbol = 'ZM'`, both at
+  `lifecycle_status = 'renamed'`.
+- The closes already exist. 323 rows each under `ZM` and `XYZ`, current to
+  30 Nov.
+- A resolver already existed too: `pricingSymbolOf` in
+  `src/lib/market-data/identity.ts`.
+
+The defect was narrower than reported: the valuation path looked closes up by
+the RECORDED symbol and never called the resolver, so two fully priceable
+positions were reported unpriceable. Fixed in #385 by
+`fetchLatestClosesForAssets`, which resolves each row to its traded ticker
+before the lookup and keys the result back under both. No production row is
+touched, no approval is needed, and the original tickers stay as recorded.
 
 ---
 
