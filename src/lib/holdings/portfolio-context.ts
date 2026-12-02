@@ -1,6 +1,7 @@
 import { isCashLine } from '../signals/instruments'
 import { latestSnapshotRows, type DatedHolding } from './latest-snapshot'
 import { markFor, type BookMarks } from '../portfolio/holdings'
+import type { PriceOrigin } from '../pricing/authority'
 
 /**
  * What is true about ONE asset in ONE book, right now.
@@ -73,8 +74,40 @@ export interface PortfolioPositionContext {
   held: true
 
   shares: number | null
+  /**
+   * The BOOK price: the carrying mark stored on the holdings row.
+   *
+   * Deliberately NOT the price `marketValue` is computed from, and callers
+   * must not assume `shares × price === marketValue` -- it generally does not.
+   * `PortfolioWorkspace` labels this field "Book price" on screen, which is
+   * the correct reading of it.
+   *
+   * For anything that needs the price this book was VALUED at, use `mark`.
+   */
   price: number | null
-  /** `shares × price`, or null when either half is missing. */
+  /**
+   * The resolved CURRENT price this position was valued at: the output of the
+   * canonical `markFor` authority, which is the same number `marketValue` and
+   * `weightPct` are built from. `shares × mark === marketValue` holds.
+   *
+   * This exists because its absence caused a real defect. `basisFromBook` in
+   * `decisions/accept-sizing.ts` computed a recommendation's current weight as
+   * `shares × price ÷ book total` -- a CARRYING numerator over a MARKET
+   * denominator. On production's Concentrated Quality that reported MSFT at
+   * 19.33% when the book held 23.87%, and it converted a target weight into
+   * shares at 385.20 instead of 475.46: about 23% too many shares on a real
+   * approval. The mark was computed inside this function all along and simply
+   * thrown away, so every caller that wanted it had to re-derive it or reach
+   * for `price` and be wrong.
+   *
+   * Null exactly when the position could not be priced.
+   */
+  mark: number | null
+  /** Where `mark` came from, so a reader can state provenance. */
+  markOrigin: PriceOrigin | null
+  /** When `mark` was true. Null for a book mark, which is undated by construction. */
+  markAsOf: string | null
+  /** `shares × mark`, or null when either half is missing. */
   marketValue: number | null
 
   /**
@@ -232,14 +265,34 @@ export function currentBook(
    * With an empty `marks` there is no stored close to outrank it, so this
    * returns the carrying value and matches the arithmetic it replaced.
    */
-  const value = (h: HoldingRow): number | null => {
+  /**
+   * One `markFor` call per row, whose result serves BOTH the value and the
+   * exposed `mark`. Resolving twice would be two chances to diverge, which is
+   * the whole defect class this file keeps meeting.
+   */
+  const valuation = (h: HoldingRow): {
+    marketValue: number | null
+    mark: number | null
+    markOrigin: PriceOrigin | null
+    markAsOf: string | null
+  } => {
     const s = num(h.shares)
-    if (s == null) return null
     const symbol = h.assets?.symbol ?? null
-    const mark = markFor(h as never, symbol, marks, now)
-    if (!mark.priced || !(mark.price > 0)) return null
-    return s * mark.price
+    const resolved = markFor(h as never, symbol, marks, now)
+    if (!resolved.priced || !(resolved.price > 0)) {
+      return { marketValue: null, mark: null, markOrigin: null, markAsOf: null }
+    }
+    return {
+      marketValue: s == null ? null : s * resolved.price,
+      mark: resolved.price,
+      markOrigin: resolved.origin,
+      // A book mark is undated by construction: the snapshot date is when the
+      // book asserted the mark, not when it was true of the market.
+      markAsOf: resolved.origin === 'book_mark' ? null : resolved.asOf,
+    }
   }
+
+  const value = (h: HoldingRow): number | null => valuation(h).marketValue
 
   /**
    * One row per (portfolio, asset).
@@ -285,7 +338,8 @@ export function currentBook(
     const portfolioId = (h.portfolio_id ?? h.portfolios?.id) as string
     const assetId = h.asset_id as string
     const book = byPortfolio.get(portfolioId)!
-    const mv = value(h)
+    const valued = valuation(h)
+    const mv = valued.marketValue
     const symbol = h.assets?.symbol ?? null
 
     positions.push({
@@ -296,6 +350,9 @@ export function currentBook(
       held: true,
       shares: num(h.shares),
       price: num(h.price),
+      mark: valued.mark,
+      markOrigin: valued.markOrigin,
+      markAsOf: valued.markAsOf,
       marketValue: mv,
       // Null unless BOTH the position is measurable and the book can carry the
       // claim. A number here is a number a card may print.

@@ -223,7 +223,25 @@ jobs:
           # was applied at the moment of the change.
           supabase migration list
 
-      - name: Plan, and stop here on a dry run
+      # WHAT ACTUALLY PROTECTS A DRY RUN.
+      #
+      # The `exit 0` below ends THIS STEP successfully. It does NOT end the
+      # job -- GitHub Actions continues to the next step. So the thing that
+      # makes `dry_run: true` non-mutating is NOT this step; it is the
+      # `inputs.dry_run == false` guard on every step after it.
+      #
+      # This step used to be called "Plan, and stop here on a dry run", which
+      # is wrong in a way that invites a real defect: someone adding a step
+      # below, trusting that name, would make dry runs mutate.
+      # `npm run test:migration-gates` now asserts that every step after this
+      # one either carries that guard or runs nothing mutating, so the claim
+      # is enforced rather than described.
+      #
+      # The guard also fails CLOSED on a malformed boolean, which is the
+      # direction that matters: were `dry_run` to arrive as the STRING
+      # "false", `"false" == false` is not equal, so the mutating step is
+      # SKIPPED rather than run.
+      - name: Print the plan (the guards below, not this step, stop a dry run)
         run: |
           set -euo pipefail
           echo "Planned operation:"

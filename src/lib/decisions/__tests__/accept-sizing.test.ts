@@ -169,8 +169,27 @@ describe('refusal, never invention', () => {
 })
 
 describe('basisFromBook — the preview uses the commit’s inputs', () => {
+  /*
+   * `mark` is what sizing reads; `price` is the BOOK price. They hold the same
+   * number here because this fixture's book was valued at its carrying mark,
+   * which is the ordinary case for a position with no close on file.
+   *
+   * They are separate fields because conflating them caused a real defect:
+   * sizing divided `price` (carrying) by `byPortfolio.totalValue` (market),
+   * reporting MSFT at 19.33% on a book holding 23.87% and converting a target
+   * weight into shares at 385.20 instead of 475.46. A fixture that omits
+   * `mark` now makes sizing REFUSE, which is the intended fail-closed
+   * behaviour rather than a silent fallback to the wrong basis.
+   */
   const book = {
-    byKey: new Map([[`p1:${ASSET}`, { shares: 12000, price: 82.4, weightPct: 2.8430576072247433 }]]),
+    byKey: new Map([[`p1:${ASSET}`, {
+      shares: 12000,
+      price: 82.4,
+      mark: 82.4,
+      markOrigin: 'book_mark',
+      markAsOf: null,
+      weightPct: 2.8430576072247433,
+    }]]),
     byPortfolio: new Map([['p1', { totalValue: 34779457.0707, asOf: '2026-09-29' }]]),
   }
 
@@ -193,7 +212,9 @@ describe('basisFromBook — the preview uses the commit’s inputs', () => {
     // rule about whether a percentage is MEANINGFUL to show, not whether it
     // is computable. A two-name book still sizes correctly.
     const thin = {
-      byKey: new Map([[`p1:${ASSET}`, { shares: 100, price: 10, weightPct: null }]]),
+      byKey: new Map([[`p1:${ASSET}`, {
+        shares: 100, price: 10, mark: 10, markOrigin: 'book_mark', markAsOf: null, weightPct: null,
+      }]]),
       byPortfolio: new Map([['p1', { totalValue: 4000, asOf: '2026-09-29' }]]),
     }
     const b = basisFromBook(thin, 'p1', ASSET)

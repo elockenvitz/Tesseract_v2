@@ -166,6 +166,72 @@ expect('DROP SCHEMA public rejected', checkFile('20261201090003'), 1)
 // turned off by the first person who needed one.
 expect('ordinary DROP INDEX still accepted', checkFile('20261201090004'), 0)
 
+console.log('\nDry-run containment gate')
+console.log('------------------------')
+/*
+ * The question this answers is the one that must be settled BEFORE anyone
+ * dispatches this workflow: can `dry_run: true` change production?
+ *
+ * The honest answer depends on a detail that is easy to get wrong. The plan
+ * step ends with `exit 0`, which ends that STEP, not the job -- Actions
+ * continues to the next step. So a dry run is non-mutating only because
+ * every step after the plan carries `inputs.dry_run == false`. A step added
+ * later without that guard would silently make dry runs mutate, and the step
+ * name alone used to imply otherwise.
+ *
+ * So this asserts the property structurally: after the plan step, a step
+ * either runs nothing that could change production, or it is guarded.
+ */
+const parsed = (await import('js-yaml')).default.load(readFileSync(WORKFLOW, 'utf8'))
+const job = parsed.jobs.migrate
+const steps = job.steps
+
+// Trigger surface: a dispatch-only workflow cannot fire on a merge.
+expect('workflow_dispatch is the ONLY trigger', Object.keys(parsed.on).join(',') === 'workflow_dispatch' ? 0 : 1, 0)
+expect('job is pinned to the production environment', job.environment === 'production' ? 0 : 1, 0)
+expect('token permissions are contents: read', parsed.permissions?.contents === 'read' ? 0 : 1, 0)
+expect('db push is never invoked', /db\s+push/.test(JSON.stringify(steps)) ? 1 : 0, 0)
+
+const planIdx = steps.findIndex(s => /Print the plan/.test(s.name ?? ''))
+expect('the plan step is present', planIdx >= 0 ? 0 : 1, 0)
+
+// Lines that would actually change production. `echo`-ed text and comments
+// are excluded: the plan step PRINTS these commands on purpose, and a gate
+// that could not tell printing from running would force that text out of the
+// log, which is where the approver reads it.
+function mutatingLines(run) {
+  return String(run ?? '')
+    .split('\n')
+    .filter(l => !/^\s*(#|echo\b)/.test(l))
+    .filter(l => /(^|[;&|(]|\s)(supabase\s+(migration\s+(repair|up)|db\s+push)|psql)\b/.test(l))
+}
+
+let guardedCount = 0
+for (let i = planIdx + 1; i < steps.length; i += 1) {
+  const s = steps[i]
+  const label = (s.name ?? s.uses ?? `step ${i}`).slice(0, 44)
+  const mutates = mutatingLines(s.run).length > 0
+  if (!mutates) continue
+  const guarded = /inputs\.dry_run\s*==\s*false/.test(String(s.if ?? ''))
+  expect(`mutating step guarded: ${label}`, guarded ? 0 : 1, 0)
+  guardedCount += 1
+}
+// Without this, the loop above proves nothing when it finds no mutating step
+// -- which is exactly what a refactor that renamed the commands would cause.
+expect('at least two mutating steps were found and checked',
+  guardedCount >= 2 ? 0 : 1, 0)
+console.log(`  (checked ${guardedCount} mutating step(s) after the plan step)`)
+
+// The plan step itself must not run a mutation, since it is UNguarded.
+expect('the plan step itself runs nothing mutating',
+  mutatingLines(steps[planIdx]?.run).length === 0 ? 0 : 1, 0)
+
+// Steps BEFORE the plan are unguarded by design, so they must be read-only
+// too. `supabase link` and `migration list` are reads and are allowed.
+let preMutating = 0
+for (let i = 0; i < planIdx; i += 1) preMutating += mutatingLines(steps[i].run).length
+expect('no step before the plan mutates', preMutating === 0 ? 0 : 1, 0)
+
 console.log('\n----------------------------------------')
 if (failures > 0) {
   console.log(`${failures} gate assertion(s) FAILED. The workflow's input gates do not behave as documented.`)
@@ -173,8 +239,12 @@ if (failures > 0) {
 }
 console.log('All gate assertions passed.')
 console.log('')
-console.log('Scope reminder: this covers input validation and the migration-file')
-console.log('check only. The required-reviewer gate, the ancestor-of-main gate and')
-console.log('the oldest-pending check are NOT exercised here -- they need the')
-console.log('GitHub API, the remote and the production database. Verify those with')
-console.log('one dry_run=true dispatch, which changes nothing.')
+console.log('Covered here: input validation, the one-migration-file check, and')
+console.log('dry-run containment (every mutating step is guarded, nothing before')
+console.log('the plan mutates, dispatch-only trigger, production environment).')
+console.log('')
+console.log('NOT covered, because each needs a network: the required-reviewer gate')
+console.log('(GitHub API), the ancestor-of-origin-main gate (the remote) and the')
+console.log('oldest-pending check (the production database). Those three are what a')
+console.log('single dry_run=true dispatch exercises -- and the containment')
+console.log('assertions above are the evidence that such a dispatch cannot write.')
