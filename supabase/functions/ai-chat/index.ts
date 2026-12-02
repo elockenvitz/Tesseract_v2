@@ -52,6 +52,7 @@ import {
   userFacingProviderError,
 } from "../_shared/anthropic-blocks.ts";
 import { gradeTradesFromEvidence, PROOF_PHRASE } from "../_shared/execution-proof.ts";
+import { describeEmptyResponse } from "../_shared/empty-response.ts";
 import {
   type ToolStatus,
   type ToolSourceRef,
@@ -81,6 +82,8 @@ import {
 import {
   type HoldingRow,
   weightHoldings,
+  closesFromCacheRows,
+  pricedSymbolsOf,
   sectorBreakdown,
   categorizeIdeas,
   degradedNote,
@@ -699,6 +702,11 @@ Deno.serve(async (req) => {
             console.log("ai-chat timings", JSON.stringify({
               purpose: purpose ?? "chat", verbosity, structured, streamed: canStream,
               provider: aiConfig.provider, model: effectiveModel, tags: tags.length, ...timings,
+              // See the JSON path below: this is the field that identifies a
+              // truncated turn. The streaming path is the one real chat
+              // traffic takes, so leaving it out here would mean the log is
+              // only useful for the requests nobody makes.
+              stop_reason: result.stopReason ?? null,
             }));
 
             send("final", {
@@ -865,11 +873,25 @@ Deno.serve(async (req) => {
     timings.total = Date.now() - t0;
     timings.output_chars = result.response.length;
     timings.tool_iterations = result.tool_calls?.length ?? 0;
+    /*
+     * `stop_reason` in the log line.
+     *
+     * Diagnosing the v41 "try rephrasing" case took the timings line plus the
+     * stored conversation plus the tool_calls JSON, because the one field that
+     * identified the failure -- a truncated final turn -- was never recorded.
+     * `output_chars: 70` was the only hint, and it only means anything if you
+     * already know the fallback string is 70 characters long.
+     *
+     * One field makes `stop_reason: "max_tokens"` greppable directly. It is
+     * passed alongside `timings` rather than into it, because `timings` is
+     * `Record<string, number>` and every other field in it is a duration.
+     */
     // One structured line per request. Cheap, greppable in the function log,
     // and the only way a latency regression shows up before a user reports it.
     console.log("ai-chat timings", JSON.stringify({
       purpose: purpose ?? "chat", verbosity, structured, provider: aiConfig.provider,
       model: effectiveModel, tags: tags.length, ...timings,
+      stop_reason: result.stopReason ?? null,
     }));
 
     return new Response(
@@ -1864,7 +1886,26 @@ async function buildContextPrompt(
       .order("date", { ascending: false, nullsFirst: false })
       .limit(500);
 
-    const snapshot = weightHoldings(holdings as HoldingRow[] | null, 10);
+    /*
+     * Same closes as `get_portfolio`. This block puts weights into the SYSTEM
+     * PROMPT, so the model can answer "largest positions" straight from here
+     * without calling the tool at all -- which is how the carrying-basis
+     * weights reached the user in the first place. Giving only the tool its
+     * closes would have left the prompt disagreeing with it.
+     */
+    const promptSymbols = pricedSymbolsOf(holdings as HoldingRow[] | null);
+    let promptCloses: Map<string, { close: number; date: string | null }> | null = null;
+    if (promptSymbols.length > 0) {
+      const { data: cacheRows } = await supabase
+        .from("price_history_cache")
+        .select("symbol, close, date")
+        .in("symbol", promptSymbols)
+        .order("date", { ascending: false, nullsFirst: false })
+        .limit(2000);
+      promptCloses = closesFromCacheRows(cacheRows as any[]);
+    }
+
+    const snapshot = weightHoldings(holdings as HoldingRow[] | null, 10, promptCloses);
     if (snapshot.holdings.length) {
       prompt += `\nTOP HOLDINGS${snapshot.as_of ? ` (as of ${snapshot.as_of})` : ""}:\n`;
       snapshot.holdings.forEach((h) => {
@@ -1914,6 +1955,14 @@ interface CallResult {
   usageRaw:  any;
   citations: MessageCitation[];
   tool_calls?: ToolCall[];
+  /**
+   * The provider's last `stop_reason`. Carried so a truncated turn is
+   * distinguishable from a turn that simply had nothing to say -- the two
+   * were indistinguishable in v41, which is how a question that HAD been
+   * answered by 8 retrieved sources came back as "try rephrasing".
+   * Logged in timings; `max_tokens` is the one worth alerting on.
+   */
+  stopReason?: string | null;
 }
 
 interface SourceDocument {
@@ -2330,9 +2379,34 @@ async function executeResearchTool(
           .order("date", { ascending: false, nullsFirst: false })
           .limit(500));
 
+      /*
+       * The stored closes, so the assistant's weights match the portfolio
+       * page's. Without this the weights were `shares * carrying_price`,
+       * which on Concentrated Quality named COST the second-largest position
+       * when the page showed V. See `weightHoldings` for the measurement.
+       *
+       * Reads the project's OWN cache -- no provider request, and nothing is
+       * written. A failure degrades to carrying prices rather than failing
+       * the tool, and `weight_basis` then says so.
+       */
+      const heldRows = (held.failed ? null : held.data) as HoldingRow[] | null;
+      const wantSymbols = pricedSymbolsOf(heldRows);
+
+      let closesBySymbol: Map<string, { close: number; date: string | null }> | null = null;
+      if (wantSymbols.length > 0) {
+        const cached = await runQuery<any[]>("get_portfolio", "price_history_cache",
+          supabase
+            .from("price_history_cache")
+            .select("symbol, close, date")
+            .in("symbol", wantSymbols)
+            .order("date", { ascending: false, nullsFirst: false })
+            .limit(2000));
+        if (!cached.failed) closesBySymbol = closesFromCacheRows(cached.data as any[]);
+      }
+
       const snapshot = held.failed
         ? null
-        : weightHoldings(held.data as HoldingRow[] | null, 15);
+        : weightHoldings(heldRows, 15, closesBySymbol);
       const holdings = snapshot?.holdings ?? [];
 
       return toolOk("get_portfolio", {
@@ -3931,6 +4005,40 @@ async function callAnthropicWithLoop(opts: {
   const tool_calls: ToolCall[] = [];
   let totals = { input: 0, output: 0, cache_write: 0, cache_read: 0 };
   let lastUsageRaw: any = {};
+  /*
+   * Why the last stop_reason is kept.
+   *
+   * Measured in production 2026-12-02, conversation 7712bb80, ai-chat v41.
+   * A two-turn exchange: "list the three largest positions in Concentrated
+   * Quality" answered correctly, then "for the largest of those three, what
+   * open decisions exist?".
+   *
+   * The follow-up worked right up to the last step. It resolved "the largest
+   * of those three" to MSFT from conversation history, called get_portfolio,
+   * get_decisions and get_pending_decisions, and retrieved 8 sources --
+   * including the ADD MSFT recommendation awaiting a ruling, which IS the
+   * answer. Then it returned:
+   *
+   *     "I wasn't able to put together a response. Try rephrasing the
+   *      question."
+   *
+   * and the client rendered that next to "8 sources". The evidence was in
+   * hand and thrown away, and the advice was wrong: rephrasing does not help.
+   *
+   * The loop had exited through the `stop_reason !== "tool_use"` break with
+   * no text accumulated. That break cannot tell the difference between "the
+   * model finished and said nothing" and "the model was CUT OFF mid-answer",
+   * because `stop_reason` was read, used for the one comparison, and
+   * discarded. With thinking enabled and max_tokens at 4096, a turn carrying
+   * a 13.8k-char prompt plus three tool results can spend what is left of its
+   * budget before emitting any prose -- `stop_reason: "max_tokens"`.
+   *
+   * So it is recorded, reported to the caller, and logged in timings. The
+   * distinction is the whole point: one case is a model that had nothing to
+   * say, the other is a truncation, and only the second has a remedy the
+   * reader can act on.
+   */
+  let lastStopReason: string | null = null;
 
   for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
     const body: any = {
@@ -3969,6 +4077,7 @@ async function callAnthropicWithLoop(opts: {
 
     const u = data.usage || {};
     lastUsageRaw = u;
+    lastStopReason = data.stop_reason;
     totals.input       += u.input_tokens ?? 0;
     totals.output      += u.output_tokens ?? 0;
     totals.cache_write += u.cache_creation_input_tokens ?? 0;
@@ -4014,7 +4123,16 @@ async function callAnthropicWithLoop(opts: {
     // and break with what we have plus a hint to the user.
     if (iter === MAX_TOOL_ITERATIONS - 1) {
       if (!combinedText) {
-        combinedText = "I started looking up additional context but ran out of time. Try a more specific question, or open the asset/portfolio directly.";
+        // Name what was already retrieved. The client renders those sources
+        // regardless, so a message that does not mention them reads as
+        // "found nothing" when the opposite is true.
+        const found = tool_calls.reduce(
+          (n, c) => n + (Array.isArray(c.sources) ? c.sources.length : 0),
+          0,
+        );
+        combinedText = found > 0
+          ? `I looked up ${found} relevant ${found === 1 ? "record" : "records"} but ran out of lookup steps before writing the answer. The sources below are what I retrieved. Ask about one of them specifically, or open them directly.`
+          : "I started looking up additional context but ran out of lookup steps. Try a more specific question, or open the asset/portfolio directly.";
       }
       break;
     }
@@ -4065,11 +4183,33 @@ async function callAnthropicWithLoop(opts: {
     // Loop back — model gets the tool results and can answer or call more.
   }
 
-  // Defensive: if for any reason we exited with no text (model returned
-  // only tool_use blocks every iteration, etc.), give the user something
-  // back instead of an empty bubble.
+  /*
+   * Exited with no prose. Say which of the two reasons it was, because they
+   * call for opposite things from the reader.
+   *
+   * The old single message -- "I wasn't able to put together a response. Try
+   * rephrasing the question." -- was rendered beside "8 sources" in the
+   * measured production case, after the model had already retrieved the
+   * recommendation that answered the question. It was wrong twice: it implied
+   * nothing was found, and it advised a rephrase that cannot help a
+   * truncation.
+   *
+   * A reader who is told the answer was cut off can shorten the question or
+   * open the records directly. A reader told to rephrase will rephrase, spend
+   * another request, and hit the same ceiling.
+   */
   if (!combinedText) {
-    combinedText = "I wasn't able to put together a response. Try rephrasing the question.";
+    const found = tool_calls.reduce(
+      (n, c) => n + (Array.isArray(c.sources) ? c.sources.length : 0),
+      0,
+    );
+    const verdict = describeEmptyResponse({ stopReason: lastStopReason, sourceCount: found });
+    combinedText = verdict.text;
+
+    console.error(
+      "ai-chat: finished with no prose (cause=%s, stop_reason=%s, tool_calls=%d, sources=%d)",
+      verdict.cause, lastStopReason ?? "null", tool_calls.length, found,
+    );
   }
 
   return {
@@ -4078,6 +4218,7 @@ async function callAnthropicWithLoop(opts: {
     usageRaw: lastUsageRaw,
     citations,
     tool_calls: tool_calls.length > 0 ? tool_calls : undefined,
+    stopReason: lastStopReason,
   };
 }
 
