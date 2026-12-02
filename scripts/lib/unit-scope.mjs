@@ -253,6 +253,20 @@ export const GATED_DIRS = [
   'src/components/notes',
   'src/components/tabs',
   /*
+   * `src/components/portfolio-v2/__tests__` — why the benchmark slot is blank.
+   *
+   * Gated rather than deferred because what it holds is a FINANCIAL honesty
+   * case, not a layout one: the Portfolio lens printed "Benchmark · 0% priced"
+   * for two books that have no benchmark on file at all, which reads as a
+   * market-data failure that is not happening. The suite pins the two causes
+   * to two different sentences, and pins the case that must NOT change -- a
+   * real index, none of it priceable, still reads "0% priced".
+   *
+   * Losing it silently would let the absent case go back to borrowing the
+   * unpriced case's words, which is the defect, so it belongs inside the gate.
+   */
+  'src/components/portfolio-v2/__tests__',
+  /*
    * `src/components/common` — the shared company mark.
    *
    * Gated rather than deferred because the suite's load-bearing case is a
