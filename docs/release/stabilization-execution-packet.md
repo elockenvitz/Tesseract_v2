@@ -18,13 +18,54 @@ file.
 
 ## ⚠ Read first: backup and recovery prerequisites
 
-**There is no production backup and no point-in-time recovery.** Measured
-previously: `backups: []` and `pitr_enabled: false`. Confirm this is still the
-case before executing anything, because it changes what "rollback" means here:
+**A daily physical backup exists. Point-in-time recovery does not.**
 
-> Every script's own `rollback/` counterpart is the **only** recovery
-> mechanism. There is no snapshot to restore to. A script that commits
-> something wrong cannot be undone by the platform.
+This corrects an earlier statement in this packet that said there was no
+backup at all. That statement was wrong, and the way it was wrong is worth
+recording so the same mistake is not repeated:
+
+> The Management API endpoint `/v1/projects/{ref}/database/backups` returned
+> `{"backups": [], "pitr_enabled": false}`, and that was read as "no backups
+> exist". It does not mean that. On the Pro plan that array enumerates
+> **logical** backups and the PITR window; it does **not** enumerate the
+> managed **physical** daily backups, which appear only in the dashboard.
+> An empty array there is therefore consistent with daily physical backups
+> running normally.
+
+Verified from the Supabase dashboard (operator-confirmed, 2026-12-02): the
+project is on **Pro**, with scheduled physical backups, the latest at
+**2026-12-02 08:52:36 UTC** and daily backups visible back to 2026-11-25.
+
+**Is that recovery point sufficient for this release? Yes.** Measured
+read-only at 2026-12-02 12:32:06 UTC, after that backup was taken:
+
+| Check | Value | Reading |
+|---|---|---|
+| Latest `price_history_cache.fetched_at` | 2026-12-02 00:19:14 UTC | before the backup |
+| Cache rows written after the backup | **0** | none |
+| Latest `accepted_trades.created_at` | 2026-11-30 18:16:00 UTC | before the backup |
+| Latest `portfolio_holdings.created_at` | 2026-11-30 18:16:01 UTC | before the backup |
+
+So **no material production change has occurred since the recovery point**.
+The backup is a faithful image of the state these scripts will act on, and no
+fresh logical backup is required before executing them.
+
+**What the managed backup does and does not give you.** It is a daily
+snapshot, so the worst case is losing up to a day of writes — which, given
+the table above, is currently almost nothing. But recovery is whole-database:
+there is no way to restore one table or one tenant from it, and restoring
+would roll back every organization, not just Tesseract Demo. A platform
+restore is therefore the wrong instrument for a five-row data correction even
+though it now exists.
+
+> So each script's own `rollback/` counterpart remains the **correct** first
+> recovery mechanism, because it is targeted and reversible at row level. The
+> physical backup is the outer safety net for a catastrophic error, not the
+> routine undo.
+
+**And availability is not restorability.** Nothing here has been
+test-restored; a backup is only proven by a restore, which would itself be a
+production operation. Treat the snapshot as probable, not certain, recovery.
 
 This is why every script in `supabase/manual/` asserts its pre-state, asserts
 its blast radius, and ships a tested inverse. It is also why **§2 (schema) and

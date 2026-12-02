@@ -11,24 +11,47 @@ connection stayed read-only throughout.
 
 ---
 
-## Read this before anything else: the one real blocker
+## Read this first: the backup position, corrected
 
-**There is no production backup, and point-in-time recovery is disabled.**
-`backups: []` and `pitr_enabled: false` on project `wfcebeagznzgeuyysbnt`.
-There is one database and it is live; there is no staging.
+**A daily physical backup exists. This list previously said none did, and
+that was wrong.**
 
-Steps 3, 4 and 5 below write to it. Two of them (`20261128120000` and
-`20261130150000`, already applied) drop and re-add unique constraints and add
-a CHECK constraint, which is why replaying anything is not free.
+You verified the dashboard: the project is on **Pro**, with scheduled physical
+backups, latest **2026-12-02 08:52:36 UTC**, daily back to 2026-11-25.
 
-**Decide this first, because it gates everything after step 2:**
+My error came from reading `/v1/projects/{ref}/database/backups`, which
+returned `{"backups": [], "pitr_enabled": false}`. That array enumerates
+*logical* backups and the PITR window. It does **not** list the managed
+*physical* daily backups. An empty array there is perfectly consistent with
+daily backups running, so the conclusion did not follow from the evidence.
 
-- [ ] Take a manual backup, or enable PITR, **or** consciously accept that
-      steps 3 to 5 have no rollback beyond the hand-written inverse scripts in
-      `supabase/manual/rollback/`.
+**The recovery point is sufficient and you need no fresh backup.** Measured
+read-only at 2026-12-02 12:32:06 UTC, after that snapshot:
 
-Those rollback scripts are real and tested in shape, but they are inverses of
-*intended* state. They cannot recover from a step that fails halfway.
+| Check | Value |
+|---|---|
+| Rows written to `price_history_cache` since the backup | **0** |
+| Latest cache write | 2026-12-02 00:19:14 UTC (before it) |
+| Latest accepted trade | 2026-11-30 18:16:00 UTC |
+| Latest holdings write | 2026-11-30 18:16:01 UTC |
+
+Nothing material has changed since the snapshot, so it is a faithful image of
+the state these steps will act on.
+
+**Two limits that still matter**, so this is not a licence to be casual:
+
+1. **Recovery is whole-database.** You cannot restore one table or one tenant.
+   Restoring to fix five demo rows would roll back *every* organization. So
+   the targeted `supabase/manual/rollback/` scripts remain the correct first
+   undo; the snapshot is the outer net for a catastrophe, not the routine one.
+2. **Availability is not restorability.** No restore has been tested, and
+   testing one is itself a production operation. Treat recovery as probable,
+   not proven.
+
+PITR is still off, so the granularity is one day, not one second. Given the
+table above that currently costs almost nothing.
+
+There is still one database and it is live; there is no staging.
 
 ---
 
@@ -51,38 +74,45 @@ stop and fix it before continuing.** Never test this by attempting a write.
 
 ---
 
-## Step 1 — Merge the six open pull requests (no production effect)
+## Step 1 — ~~Merge the pull requests~~ DONE, nothing for you here
 
-Prerequisite: none. CI only. Nothing here touches the database.
+You authorized these merges, and all seven are merged. **No action required.**
 
-Merge **#390 first** — the other five will show two intermittent CI failures
-until it lands.
+| PR | What it is | Merged as |
+|---|---|---|
+| **#390** | Raises the 5s timeout on two whole-`src/` scanners | `1e3af59a` |
+| **#389** | Migration reconciliation packet + `supabase/manual/` SQL | `119186b8` |
+| **#391** | Explore feed and Portfolio lens on one price basis | `fa9b9f99` |
+| **#392** | Pilot seed derives share counts from allocation intent | `a4d654e7` |
+| **#393** | ACT AI weight basis + truncation message | `6d06e21b` |
+| **#388** | F-003b: promotion refuses unresolved sizing, atomically | `88089972` |
+| **#395** | Read-only audit for mixed corporate-action bases | `662cfb1e` |
 
-| Order | PR | What it is | Why this order |
-|---|---|---|---|
-| 1 | **#390** | Raises the 5s timeout on two whole-`src/` scanners | They time out under full-suite load and will red the others at random |
-| 2 | **#389** | Migration reconciliation packet + the `supabase/manual/` SQL | You need these files on `main` before steps 3 and 4 |
-| 3 | **#391** | Explore feed and Portfolio lens on one price basis | Frontend only |
-| 4 | **#392** | Pilot seed derives share counts from allocation intent | Frontend only; affects *new* orgs only |
-| 5 | **#393** | ACT AI weight basis + truncation message | Needs an Edge deploy afterwards (step 6) |
-| 6 | **#388** | F-003b: promotion refuses unresolved sizing, atomically | Its migration is applied in step 3 |
+All five required checks (`Unit tests`, `Card layout`, `Type check (cards)`,
+`Invite entry`, `static`) passed on every one before merging, and no two of
+them touched the same file, so there were no conflicts to resolve.
 
-- [ ] #390 merged
-- [ ] #389 merged
-- [ ] #391 merged
-- [ ] #392 merged
-- [ ] #393 merged
-- [ ] #388 merged
-- [ ] #395 merged (read-only audit for mixed corporate-action bases; operator
-      tool, writes nothing, not wired into CI)
-- [ ] #394 merged (this checklist and the completion report; docs only)
+**Release candidate: `662cfb1e`** on `main`, plus this docs PR (#394).
 
-Required checks are `Unit tests`, `Card layout`, `Type check (cards)`,
-`Invite entry`, `static`. `Tenant policy guard` and
-`db (live role-context verification)` fail pre-existing and are **not**
-required. `UNSTABLE` mergeState means mergeable.
+**Verified before merging that none of this could reach production:**
+
+- `deploy-edge-function.yml` is `workflow_dispatch` only, and runs in the
+  `production` GitHub environment. No workflow deploys a function on push.
+- No workflow runs `supabase db push`, `migration up`, or any migration
+  command. `ci.yml` and `security.yml` run on push to `main` but only test.
+- Netlify auto-publish is **locked** (`"locked": true`), and the proof is
+  observable rather than asserted: the published deploy is still on commit
+  `a319ec89` (#380) while `main` had already advanced to #387 before these
+  merges. The lock held through a real divergence.
+
+So `main` now contains #388's migration file and #393's Edge Function change,
+and **production is running neither**. That is the intended state: steps 3
+and 6 are what activate them.
 
 **Merging does not deploy migrations.** Never run `supabase db push`.
+
+- [ ] #394 merged (this checklist and the completion report; docs only —
+      merge it whenever, it changes no behaviour)
 
 ---
 
@@ -205,7 +235,7 @@ videos before step 4.**
 
 ---
 
-## Step 5 — Correct the 33 already-seeded pilot NOW rows (optional, decide)
+## Step 5 — Decide on the twelve bad positions in ~30 seeded pilot books (optional)
 
 Prerequisite: step 4.
 
