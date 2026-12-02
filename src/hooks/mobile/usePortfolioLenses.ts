@@ -14,6 +14,41 @@ import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 /**
  * Four questions about the book that no existing screen asks.
  *
+ * ── PRICE BASIS: this hook values at MARKET, and used not to ─────────────
+ *
+ * Every line here was valued as `shares * price` -- the stored CARRYING
+ * price -- for both the numerator and the denominator, while the Portfolio
+ * lens valued the same rows through the pricing authority. Both were
+ * internally consistent, which is exactly why neither was caught: the
+ * weights summed to 100% and looked entirely reasonable. They were answering
+ * different questions about the same position under the same label.
+ *
+ * Measured on production Concentrated Quality, 2026-12-01:
+ *
+ *     Explore feed    BRK.B  10.00%   (carrying basis)
+ *     Portfolio lens  BRK.B  12.61%   (market basis)
+ *
+ * So the holdings read below joins `assets.id` and `current_symbol`, the
+ * closes are fetched once, and BOTH the per-line `value()` and the
+ * `currentBook` denominator are given the same `marks`. A numerator on one
+ * basis over a denominator on another is how this started.
+ *
+ * A failed close read degrades to carrying values, which then report as
+ * `book_mark` with their real age -- the same degradation the Portfolio lens
+ * already has. A feed that renders nothing is worse than one that renders
+ * honestly dated marks, which is why that read is `.catch(() => null)`.
+ *
+ * NOTE for whoever edits the query block below: `npm run guard:holdings`
+ * only recognises a snapshot reducer (`currentRows`, `currentBook`, ...)
+ * within 2500 characters of the holdings table read. A long comment
+ * inserted between them pushes the reducer out of that window and the gate
+ * reports a NEW undated aggregating query. That is why the reasoning lives
+ * up here instead of beside the code it describes.
+ *
+ * Do not name that table in full here either: the audit scans for the
+ * literal call text, so spelling it out in a comment invents a phantom
+ * query site at this line.
+ *
  * Everything else in the product reports a portfolio one portfolio at a time,
  * and reports what a position *is*. These ask something instead — is the size
  * consistent with the view, is a name a bigger bet than any single portfolio
@@ -493,11 +528,9 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
 
       const { data: holdingsRaw } = await supabase
         .from('portfolio_holdings')
-        // `assets.id` and `current_symbol` are joined for
-        // `fetchLatestClosesForAssets`: a close is keyed by symbol, and a
-        // renamed position resolves only through `current_symbol`. Without
-        // them every line falls back to its carrying price, which is the
-        // basis mismatch this hook exists to have stopped having.
+        // `assets.id` and `current_symbol` are joined for the closes lookup:
+        // a close is keyed by symbol, and a renamed position resolves only
+        // through `current_symbol`.
         .select('portfolio_id, asset_id, shares, price, date, assets(id, symbol, current_symbol, company_name), portfolios!inner(name, organization_id)')
         .eq('portfolios.organization_id', currentOrgId!)
         // Newest first, so the per-portfolio latest date is the first row seen
@@ -535,31 +568,15 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
       )
       if (!holdings.length) return empty
 
-      /*
-       * Price the book at MARKET before taking any weight out of it.
-       *
-       * This hook feeds the Explore/Research feed. It valued every line as
-       * `shares * price` -- the stored CARRYING price -- while the Portfolio
-       * lens valued the same rows through the pricing authority. Both were
-       * internally consistent, and they disagreed about the same position:
-       *
-       *     Explore feed    NOW  0.6% of Concentrated Quality
-       *     Portfolio lens  NOW  3.1% of Concentrated Quality
-       *
-       * A failed close read falls back to carrying values, which then report
-       * as `book_mark` with their real age -- the same degradation the
-       * Portfolio lens already has. That is why this is `.catch(() => null)`
-       * and not a hard failure: a feed that renders nothing is worse than a
-       * feed that renders honestly dated marks.
-       */
+      // Price the book at MARKET before taking any weight out of it. See the
+      // PRICE BASIS note in this file's header for the measurement; a failed
+      // close read degrades to carrying values rather than failing the feed.
       const closes = await fetchLatestClosesForAssets(
         currentRows(all as never).map(r => (r as { assets?: unknown }).assets ?? {}),
       ).catch(() => null)
-      /*
-       * ONE clock reading for the whole derivation. Two `Date.now()` calls
-       * would let two lines age differently inside a single render, which is
-       * a 1ms race that only ever shows up as a flaky test.
-       */
+      // ONE clock reading for the whole derivation: two `Date.now()` calls
+      // would let two lines age differently inside a single render, a 1ms
+      // race that only ever shows up as a flaky test.
       const marks = { closes, now: Date.now() }
 
       const value = (h: HoldingRow) => {
@@ -586,7 +603,7 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
       // Same `marks` the numerator above uses. A denominator on one basis and
       // a numerator on another is how the two feeds came to disagree in the
       // first place, so they are deliberately the same object.
-      const book: CurrentBook = currentBook(all as any, marks as never)
+      const book: CurrentBook = currentBook(all as never, marks as never)
       const totals = new Map<string, number>(
         [...book.byPortfolio].map(([id, b]) => [id, b.totalValue]),
       )
