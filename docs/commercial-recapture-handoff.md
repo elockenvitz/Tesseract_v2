@@ -403,3 +403,117 @@ multi-turn ACT AI continuity.
 Treat each as unverified rather than broken. Several are very likely fine; the
 point is that nobody has looked, and a harness pass is not an authenticated
 application pass.
+
+---
+
+## 11. Update, 2026-12-02 late — the integrated release candidate
+
+**Supersedes section 10's release-candidate line.** Everything below was
+measured today, not estimated.
+
+### The release candidate
+
+| | |
+|---|---|
+| Candidate | `main` after **#401** merges |
+| Merged today | #388, #390, #391, #392, #393, #394, #395, #397, **#398**, #399, #400 |
+| Open and green on all five required checks | **#401** |
+| Full suite on the candidate | **889 files, 16,001 tests, 0 failures** (`--project unit-node` 504 files / 9,404 tests; `--project unit` 385 files / 6,597 tests) |
+| Published | **nothing.** Netlify is still locked, serving `a319ec89` from 2026-12-01 |
+
+**The eleven merges published nothing.** The lock was re-verified after them:
+`"locked": true`, live deploy unchanged. So no fix from today is on screen
+yet, and the whole capture plan depends on step 6a of
+`docs/release/RELEASE-EXECUTION-PACKET.md`.
+
+### #398 status — Trade Lab price basis
+
+**Merged. Not deployed. And it does not retroactively fix anything.**
+
+#398 put the Trade Lab simulation baseline on the canonical market basis. It
+was a fifth independent valuation: the holdings table showed `MSFT 14.50%`
+beside `Sim $ $44,744,114`, which is 94,107 x 475.46 — a carrying weight next
+to a market dollar figure in the same row.
+
+**The part that affects filming:** `baseline_holdings` is **persisted** into
+the `simulations` row. Deploying #398 does **not** correct a baseline that was
+already written. Measured across production:
+
+| | |
+|---|---|
+| Simulations holding a baseline | **31** |
+| More than 90% on the carrying basis | **20** |
+| Oldest | 2025-11-26 |
+| Baselines with an inflated position count | **0** |
+
+So: **every Trade Lab capture must use a simulation created after #398
+deploys.** No existing simulation is safe to film, including the stray
+`Workbench` row I created at 12:59 UTC (`83d5e518-f61a-49fe-a46d-db757a2ea2ee`),
+whose remediation is step 2 of the execution packet.
+
+### A seventh defect, found by the consistency test and fixed in #401
+
+Recommendation sizing computed a weight as carrying-price ÷ market-total —
+two bases inside one division. On Concentrated Quality it reported MSFT at
+**19.33%** against a book holding **23.87%**, and converted a target weight
+into shares at **385.20** instead of **475.46**: roughly **23% too many
+shares** on a real approval. This is the approval path, so it is a financial
+defect rather than a display one.
+
+Fixed in #401, which also adds the cross-surface agreement test and a
+structural guard that fails when a new unregistered valuation engine appears.
+
+### Four surfaces to keep off camera until their defect closes
+
+The guard in #401 found these. They are registered and **unfixed**, because a
+coordinated edit across the main Portfolio page and the trade-entry path is
+not a release-eve change.
+
+| Keep off camera | Why |
+|---|---|
+| The desktop Portfolio tab's **Overview / Positions / Performance** | weights computed inline from `parseFloat(h.price)` over a carrying total from `PortfolioTab.tsx:360`. Internally consistent, so nothing on the tab contradicts itself, but it disagrees with every other surface |
+| **Add / Detail / Quick** trade-idea capture | same carrying basis. `TradeIdeaDetailModal:660` also converts a share count to a weight at the carrying price, so a typed target weight implies the wrong quantity |
+| **Any pre-existing simulation** | carrying-basis baseline, persisted |
+| **Any seeded pilot org book** | 12 of 35 template symbols mis-sized by >=2x in both directions |
+
+The Explore / Research surfaces, the Portfolio **lens**, the asset workspace
+and the decision narrative are unaffected by all four and remain the strongest
+material.
+
+### Capture availability, by production operation
+
+| After this packet step | Captures unlocked |
+|---|---|
+| **5d script 01** | anything showing NOW or BKNG. **Film nothing financial before this** — they appear at ~1/5 and ~1/25 of intended size today |
+| **5d script 04** | benchmark and active-weight surfaces, labelled synthetic |
+| **6a** frontend publish | Portfolio-lens weights on the market basis, Explore↔Portfolio agreement, and Trade Lab **once a fresh simulation exists** |
+| **6b** `ai-chat` deploy | ACT AI financial answers and correct ranking. Production still runs v41, which answers `MSFT 14.5, COST 12.5, V 11.5` and names COST second when V is second |
+| **7** CTA address | the landing page and all ten commercial docs, inert until `VITE_ACCESS_REQUEST_EMAIL` is set |
+
+### Filmable today, before any production change
+
+Concentrated Quality's priced completeness (11/11; Global Equity Core 59/59),
+the Explore-to-Portfolio consistency story, cash held at par, and the
+batch-atomicity guarantee. A real shot list exists now — it must simply avoid
+NOW, BKNG, Trade Lab, ACT AI financial answers and the four surfaces above.
+
+### One navigation fact for the scripts
+
+There is no `/asset/:symbol` route and no `/trade-lab` route. `src/App.tsx`
+routes `/login`, `/signup`, `/reset-password`, `/update-password`,
+`/auth/sso/callback`, `/invite/:token`, `/legal`, `/legal/:documentId`,
+`/setup`, `/ops/*`, then `/*` — which catches everything else and renders the
+dashboard feed. `/asset/AAPL` silently shows the **dashboard**. Every
+navigation must be shown as clicks, and there is no link to send a colleague
+for an asset or an idea.
+
+### How the remaining verification must be done
+
+Not in a personal Chrome session. That was my error today, and it is also how
+the stray `simulations` row came to be written. Use a dedicated demo login in
+**Tesseract Demo** (`af5ca65e-e645-4ec9-8d78-f7ead9ec6832`), never the
+personal **Tesseract** org (`4b4713e8-d5da-4dc9-a465-c06a71248a12`).
+
+And treat page loads as writes until proven otherwise: opening Trade Lab
+auto-creates a simulation. The execution packet's step 9 carries the
+row-count baseline to take before and after any walk.
