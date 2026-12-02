@@ -111,8 +111,58 @@ and 6 are what activate them.
 
 **Merging does not deploy migrations.** Never run `supabase db push`.
 
-- [ ] #394 merged (this checklist and the completion report; docs only —
-      merge it whenever, it changes no behaviour)
+- [ ] **#398 merged** — Trade Lab baseline on the canonical price basis. A
+      **fifth** valuation engine, found on screen: Trade Lab showed MSFT at
+      14.50% (carrying) beside `$44,744,114` (market) in the same row. Written,
+      tested, 12 assertions, gate proven non-vacuous. Frontend only.
+- [ ] #394 merged (this checklist and the reports; docs only — merge it
+      whenever, it changes no behaviour)
+
+---
+
+## Step 1b — Delete one stray simulation row I created (2 minutes)
+
+**I have to own this one.** Opening Trade Lab to inspect it **auto-creates** a
+`Workbench` simulation, so looking at the page wrote a row. I did not expect a
+page visit to write, and it breaks the read-only posture you asked me to hold.
+
+Audited blast radius — exactly one row, no financial record touched:
+
+| Table | Rows written since 12:30 UTC |
+|---|---|
+| `simulations` | **1** |
+| `portfolio_holdings`, `accepted_trades`, `portfolios`, `portfolio_holdings_snapshots`, `trade_queue_items`, `price_history_cache` | **0** |
+
+I did not delete it myself, because that is another production write.
+
+**Why it matters beyond tidiness:** that row has carrying-basis weights
+persisted into `baseline_holdings` (`MSFT 14.5, COST 12.5, V 11.5, BRK.B 10`).
+A persisted baseline is **not** corrected by deploying #398 — so if you film
+Trade Lab against this row it will still show MSFT at 14.50%. Delete it and
+let the fixed code rebuild the baseline.
+
+```sql
+-- Confirm it is the one, and an untouched draft, BEFORE deleting.
+select id, name, status, created_at,
+       jsonb_array_length(baseline_holdings) as positions
+from simulations
+where id = '83d5e518-f61a-49fe-a46d-db757a2ea2ee';
+-- Expect: 1 row, name 'Workbench', status 'draft', 11 positions,
+--         created_at 2026-12-02 12:59:24 UTC.
+```
+
+- [ ] Confirmed the row above matches exactly
+- [ ] Deleted it:
+
+```sql
+delete from simulations
+where id = '83d5e518-f61a-49fe-a46d-db757a2ea2ee'
+  and status = 'draft';
+-- Expect: DELETE 1. If it reports 0 the status changed; stop and tell me.
+```
+
+Safe because it is a draft workbench holding no committed trade. Leaving it is
+also fine — just do not film Trade Lab against it.
 
 ---
 

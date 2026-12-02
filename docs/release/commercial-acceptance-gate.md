@@ -47,7 +47,7 @@ the end of `daytime-closure-report.md`.
 | # | Criterion | Objective test | Status |
 |---|---|---|---|
 | 3.1 | Explore and the Portfolio lens report the same weight for the same position | read both for one name; they match to the displayed precision | **PASS** — BRK.B 12.6% on both, authenticated, after #391 |
-| 3.2 | All four valuation engines use one basis | `buildBook`, `currentBook`, `usePortfolioLenses`, `weightHoldings` resolve through the same marks | **PASS** in code (#391, #393); **BLOCKED** live — ACT AI runs v41 |
+| 3.2 | **All five** valuation engines use one basis | `buildBook`, `currentBook`, `usePortfolioLenses`, `weightHoldings` **and the Trade Lab baseline** resolve through the same marks | **BLOCKED** — a **fifth** engine was found today on the carrying basis; fixed in **#398**, which needs merging. Then still blocked live while ACT AI runs v41 |
 | 3.3 | Weights sum to 100% with a stated denominator | sum of displayed weights = 100 ± displayed rounding | **PASS** — computed from production |
 | 3.4 | Concentration figures derive from the same book as the weights | one `CurrentBook` feeds both | **PASS** — same derivation, asserted in `explore-portfolio-weight-agreement.test.ts` |
 
@@ -55,12 +55,22 @@ the end of `daytime-closure-report.md`.
 
 | # | Criterion | Objective test | Status |
 |---|---|---|---|
-| 4.1 | Trade Lab impact is mathematically consistent with the book | post-trade weight = (shares ± traded) × price ÷ new total | **UNTESTED** |
-| 4.2 | Recommendation sizing is accurate | displayed shares × price = displayed dollar amount | **UNTESTED** |
+| 4.1 | Trade Lab impact is mathematically consistent with the book | post-trade weight = (shares ± traded) × price ÷ new total | **BLOCKED** — the baseline was on the carrying basis while `Sim $` was on the market basis, so deltas compared different money. Fixed in **#398**; see the note below |
+| 4.2 | Recommendation sizing is accurate | displayed shares × price = displayed dollar amount | **UNTESTED** — verifying it on screen requires adding a trade, which is a production write |
 | 4.3 | Rounding honours configuration and hard limits | a portfolio set to `toward_zero` never rounds away from zero | **BLOCKED** — demo portfolios not yet set (step 4, script 02) |
 | 4.4 | A simulation cannot be promoted on unresolved sizing | promotion is refused in the application **and** by a database trigger | **PASS** in code (#388, 8 tests); **BLOCKED** live — trigger not applied (step 3) |
 | 4.5 | A failed batch promotion leaves no partial financial write | inject a DB failure on insert 2 of 3; no holdings move | **PASS** — proven, and proven non-vacuous (reverting the deferral moves trade 1's money) |
 | 4.6 | Historical invalid records remain cancellable | the existing stuck MSFT record can still be remediated | **PASS** — trigger is `BEFORE INSERT` only; no UPDATE or DELETE path is constrained |
+
+> **Two notes on row 4.1.** First, the fix is in code but the baseline is
+> **persisted**: an existing simulation keeps its carrying-basis weights until
+> it is recreated, so the Workbench row currently in production will still
+> show MSFT at 14.50% after #398 deploys. Remove it (checklist step 1b) and
+> let the fixed code rebuild it.
+>
+> Second, rows 4.1 and 4.2 cannot be fully verified on screen without
+> **adding a trade**, which writes to production. They are covered by unit
+> tests instead, and that difference is deliberately not hidden here.
 
 ## 5. ACT AI
 
@@ -106,15 +116,23 @@ the end of `daytime-closure-report.md`.
 | Status | Rows |
 |---|---|
 | **PASS** | 17 |
-| **BLOCKED** on an operator action | 15 |
-| **UNTESTED** | 8 |
+| **BLOCKED** on an operator action | 16 |
+| **UNTESTED** | 7 |
 
-**Nothing in this gate is blocked on engineering.** Every BLOCKED row clears
-through checklist steps 3, 4, 6 or 7 — roughly an hour of operator work.
+**Almost nothing in this gate is blocked on engineering.** Every BLOCKED row
+clears through checklist steps 1b, 3, 4, 6 or 7 — roughly an hour of operator
+work — with one exception: row 3.2 and row 4.1 also need **#398 merged**,
+which is written, tested and open.
 
-The 8 UNTESTED rows are the honest remaining risk: they concentrate in Trade
-Lab (4.1, 4.2), ACT AI continuity (5.6) and the decision narrative (6.1-6.3).
-Each needs an authenticated walk-through, not code.
+Row 4.1 moved from UNTESTED to BLOCKED today, and not because it was checked
+off: walking Trade Lab in an authenticated session **found a defect**. That is
+the argument for finishing the remaining 7 rows rather than assuming them.
+
+The 7 UNTESTED rows are the honest remaining risk: recommendation sizing
+(4.2), ACT AI continuity (5.6), the decision narrative (6.1-6.3), live-price
+copy (1.3). Two of them — 4.2 and parts of 4.1 — **cannot** be verified on
+screen without a production write, so they rest on unit tests, and that
+difference is stated rather than hidden.
 
 **Minimum set for a credible first capture**, if you want to film before
 everything clears: rows 2.1, 2.3, 3.1, 3.3 and 8.2 already pass, which covers
