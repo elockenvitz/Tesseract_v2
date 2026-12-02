@@ -40,6 +40,21 @@ const RET: Record<string, number> = {
 
 const asOf = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
 
+/**
+ * Re-exported, because a stub has to satisfy the module's WHOLE contract.
+ *
+ * `useDayPerformance.ts` gained this export and the stub did not, so every
+ * consumer importing it through the stubbed path died at module evaluation:
+ *
+ *   SyntaxError: The requested module '/stub-day.ts' does not provide an
+ *   export named 'DAY_WINDOW_DAYS'
+ *
+ * That is a page-level failure rather than a missing number: the harness
+ * rendered nothing at all. Kept equal to the real value instead of invented,
+ * so the window the fixture draws is the window the app draws.
+ */
+export const DAY_WINDOW_DAYS = 45
+
 export function useDayPerformance(
   book: Book | null, active: ActiveWeight[],
 ): DayPerformance | null {

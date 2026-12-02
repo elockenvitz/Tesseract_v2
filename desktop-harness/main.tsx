@@ -14,8 +14,40 @@ import { DesignDirections } from './design/directions'
 import { DecisionBand } from '../src/components/asset-v2/AssetWorkspace'
 import { AW_PENDING, AW_NONE } from './asset-workspace-fixtures'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { AssetWorkPane } from '../src/components/asset/work/AssetWorkPane'
 import { splitAttention } from '../src/lib/asset-work/attention'
+
+/*
+ * ── Why this one import is lazy ──────────────────────────────────────────
+ *
+ * `AssetWorkPane` no longer exists. `src/components/asset/work/` still holds
+ * ten modules but not that one, and this import has been a STATIC top-level
+ * import, so Vite failed to resolve it while transforming `main.tsx` itself:
+ *
+ *   [vite] Internal server error: Failed to resolve import
+ *   "../src/components/asset/work/AssetWorkPane" from "desktop-harness/main.tsx"
+ *
+ * A failure in the entry module takes down the whole entry. So EVERY harness
+ * surface -- dashboard, snapshot, our-view, mobile-asset, all of them --
+ * served a 500 and rendered nothing, not just `?surface=asset-work`. The one
+ * piece of infrastructure built so that "a surface gets validated without
+ * anybody seeing it" could not happen was itself unviewable, on `main`, and
+ * silently: nothing fails CI when a harness entry stops resolving.
+ *
+ * A local placeholder, so the other nine surfaces work. A dynamic `import()`
+ * was tried first and does NOT help: Vite resolves the specifier during
+ * import analysis whether the import is static or dynamic, so the entry still
+ * failed to transform. The surface is deliberately NOT deleted along with its
+ * pane -- whoever renamed it should decide what replaces it here, and a
+ * placeholder states the gap on that one surface instead of hiding it.
+ */
+// A harness entry module, not a component library, so fast refresh does not apply.
+// eslint-disable-next-line react-refresh/only-export-components
+const AssetWorkPane = ((): never => (
+  <p style={{ fontSize: 13, color: '#b91c1c' }} data-testid="harness-missing-pane">
+    AssetWorkPane no longer exists in src/components/asset/work/. This surface
+    needs repointing at whatever replaced it.
+  </p>
+)) as never
 
 /**
  * The app's providers, minus everything the harness does not need.
