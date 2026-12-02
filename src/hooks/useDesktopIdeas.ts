@@ -19,9 +19,10 @@ import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { selectCurrentLadders, type TargetRow } from '../lib/signals/current-ladder'
 import {
-  weightsByAsset, largestWeightByAsset, buildBook, currentRows,
-  type HoldingRow, type Book,
+  weightsByAsset, buildBook, currentRows,
+  type HoldingRow, type Book, type BookMarks,
 } from '../lib/portfolio/holdings'
+import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
 import { maturityOf, type IdeaEnrichment, type IdeaRow } from '../lib/desktop-ideas'
 import { isParked } from '../lib/memory/obligations'
 import { useOrganization } from '../contexts/OrganizationContext'
@@ -150,21 +151,25 @@ export function useScanExposure(ideas: IdeaRow[]) {
    * What stays here is the derivation: Ideas wants the stake, its rank in the
    * book, and the book's own distribution.
    */
-  const { rows, settled } = useHoldingsForAssets(ids)
+  const { rows, marks, settled } = useHoldingsForAssets(ids)
 
   const exposure = useMemo<Record<string, ScanExposure>>(() => {
     if (!rows.length) return {}
     {
       // The largest single-book stake, not a sum: an idea's exposure question
       // is "how much does this matter in the book it matters most in".
-      const byAsset = weightsByAsset(rows)
+      //
+      // `marks` comes from the shared read, not from a fetch of its own, so
+      // the weight on an Ideas tile and the weight on the Research tile for
+      // the same name are the same number against the same clock.
+      const byAsset = weightsByAsset(rows, marks)
 
       // Rank needs the book the stake sits in, so each book is built once and
       // reused across every idea that lands in it.
       const built = new Map<string, Book>()
       const book = (id: string) => {
         let b = built.get(id)
-        if (!b) { b = buildBook(id, rows); built.set(id, b) }
+        if (!b) { b = buildBook(id, rows, marks); built.set(id, b) }
         return b
       }
 
@@ -199,7 +204,7 @@ export function useScanExposure(ideas: IdeaRow[]) {
       }
       return out
     }
-  }, [rows, ids])
+  }, [rows, marks, ids])
 
   /** `settled` is false until the first real answer for the CURRENT id list has
    *  landed. The lens uses it to hold final geometry, because this map feeds
@@ -537,14 +542,59 @@ export function useIdeaDetail(idea: IdeaRow | null) {
       const books = [...new Set(((holdings.data ?? []) as any[]).map(h => h.portfolio_id))]
       if (books.length) {
         const { data: bookRows } = await supabase.from('portfolio_holdings')
-          .select('portfolio_id, asset_id, shares, price, cost, date')
+          // `assets` is joined for the SYMBOL, which is what a close is keyed
+          // by. Without it this read has no way to ask for a market price and
+          // the weight below can only be a carrying-value weight.
+          .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol, current_symbol)')
           .in('portfolio_id', books)
         const rows = (bookRows ?? []) as unknown as HoldingRow[]
-        const w = largestWeightByAsset(rows)[assetId!]
-        if (w != null && w > 0) out.weightPct = w
-        const mine = currentRows(rows).find(r => r.asset_id === assetId)
-        const mv = mine ? (Number(mine.shares) || 0) * (Number(mine.price) || 0) : 0
-        if (mv > 0) out.marketValue = mv
+        const held = currentRows(rows)
+
+        /*
+         * Price the book at market BEFORE deriving a weight or a value.
+         *
+         * Both numbers here used to come off `portfolio_holdings.price`, a
+         * carrying value with a median age of 186 days on production. A
+         * weight is a RATIO, so a stale mark distorts it twice -- once in
+         * this position's value and once in the book NAV it is divided by --
+         * and the error does not cancel, because the other lines went stale
+         * by different amounts. `marketValue` was worse still: it was
+         * `shares * price` read straight off the row, so an idea card
+         * reported a dollar figure as of whenever the book was last marked
+         * and labelled it as the position's value today.
+         *
+         * A failed close read is not fatal. Every line then reports
+         * `book_mark` with its real age, which is the same degradation this
+         * surface always had, except visible.
+         */
+        const closes = await fetchLatestClosesForAssets(
+          held.map(r => r.assets ?? {}),
+        ).catch(() => null)
+        // One clock for every book, so the same asset in two portfolios
+        // cannot be judged against two different "now"s.
+        const marks: BookMarks = { closes, now: Date.now() }
+
+        /*
+         * The largest single-book stake, not a sum across books: 25.3% of one
+         * fund plus 4.0% of another is not 29.3% of anything. The market
+         * value reported is the one from THAT book, so the weight and the
+         * dollar figure on the card describe the same position.
+         */
+        let best: { weightPct: number; marketValue: number; priced: boolean } | null = null
+        for (const pid of books) {
+          const pos = buildBook(pid, held.filter(r => r.portfolio_id === pid), marks)
+            .positions.find(p => p.assetId === assetId)
+          if (!pos) continue
+          if (!best || pos.weightPct > best.weightPct) {
+            best = { weightPct: pos.weightPct, marketValue: pos.marketValue, priced: pos.priced }
+          }
+        }
+
+        if (best && best.weightPct > 0) out.weightPct = best.weightPct
+        // An unpriceable line is 0/0 from `buildBook` -- not because it is
+        // worth nothing, but because nothing could say what it is worth. It
+        // is left ABSENT rather than reported as zero exposure.
+        if (best?.priced && best.marketValue > 0) out.marketValue = best.marketValue
       }
 
       const count = (research.data ?? []).length

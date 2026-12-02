@@ -29,14 +29,45 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
-import type { HoldingRow } from '../lib/portfolio/holdings'
+import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
+import { currentRows, type HoldingRow, type BookMarks } from '../lib/portfolio/holdings'
 
 export interface HoldingsForAssets {
   rows: HoldingRow[]
+  /**
+   * The market marks these rows are to be valued against.
+   *
+   * ── Why the marks come back from HERE ────────────────────────────────
+   *
+   * Ideas and Research both derive a weight from these rows, and a weight
+   * derived without marks is a weight of CARRYING values -- a median 186 days
+   * old on production. That is worse than a stale price, because a weight is a
+   * RATIO: the staleness distorts this position's value AND the book NAV it is
+   * divided by, and the two errors do not cancel, because the other lines in
+   * the book went stale by different amounts.
+   *
+   * Each lens could have fetched its own closes. They must not, and that is
+   * why this is a field rather than a second hook: two lenses fetching
+   * independently would pin two different clocks, and the same name would
+   * show one weight on an Ideas tile and a different one on a Research tile.
+   * That is exactly the drift this hook was created to stop, now applied to
+   * the price as well as to the rows.
+   *
+   * `closes` is null when the read fails. Every line then reports `book_mark`
+   * with its real age -- the behaviour this surface always had, except visible
+   * rather than silent.
+   */
+  marks: BookMarks
   /** False until the first real answer for the CURRENT id list has landed.
    *  Both lenses gate their final geometry on this, because the weight it
    *  produces is a sort input. */
   settled: boolean
+}
+
+/** What the query resolves to: the rows and the clock they were priced on. */
+interface HoldingsPayload {
+  rows: HoldingRow[]
+  marks: BookMarks
 }
 
 /** Sorted and de-duplicated, so the key is the question rather than the order
@@ -48,7 +79,7 @@ export function assetIdKey(ids: Array<string | null | undefined>): string[] {
 export function useHoldingsForAssets(assetIds: string[]): HoldingsForAssets {
   const ids = useMemo(() => assetIdKey(assetIds), [assetIds])
 
-  const { data, isFetching } = useQuery<HoldingRow[]>({
+  const { data, isFetching } = useQuery<HoldingsPayload>({
     // Canonical: not namespaced to a lens, because the answer is not.
     queryKey: ['portfolio-holdings', 'for-assets', ids.join('|')],
     enabled: ids.length > 0,
@@ -68,7 +99,7 @@ export function useHoldingsForAssets(assetIds: string[]): HoldingsForAssets {
       if (error) throw new Error(error.message)
 
       const books = [...new Set(((mine ?? []) as any[]).map(r => r.portfolio_id))]
-      if (!books.length) return []
+      if (!books.length) return { rows: [], marks: { closes: null, now: Date.now() } }
 
       /*
        * The book's NAME comes along for the ride.
@@ -86,16 +117,39 @@ export function useHoldingsForAssets(assetIds: string[]): HoldingsForAssets {
        */
       const { data: rows, error: e2 } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id, asset_id, shares, price, cost, date, portfolios(name)')
+        // `assets` is joined for the SYMBOL, which is what a stored close is
+        // keyed by, and for `current_symbol`, because a renamed position's
+        // closes sit under the ticker it trades as today. Without both, this
+        // read has no way to ask for a market price and every weight derived
+        // from it can only be a carrying-value weight.
+        .select('portfolio_id, asset_id, shares, price, cost, date, portfolios(name), assets(id, symbol, current_symbol, company_name, sector, industry)')
         .in('portfolio_id', books)
       if (e2) throw new Error(e2.message)
 
-      return (rows ?? []) as unknown as HoldingRow[]
+      const held = (rows ?? []) as unknown as HoldingRow[]
+
+      /*
+       * A failed close read is NOT fatal, and must not be: a weight is a sort
+       * input on both lenses, and throwing here would empty the gallery
+       * rather than degrade it. The book falls back to carrying values, and
+       * every line reports `book_mark` with its real age.
+       */
+      const closes = await fetchLatestClosesForAssets(
+        currentRows(held).map(r => r.assets ?? {}),
+      ).catch(() => null)
+
+      // One clock, read once, shared by both lenses and every book in the
+      // answer. Two readings would be a race that can only ever disagree.
+      return { rows: held, marks: { closes, now: Date.now() } }
     },
   })
 
   return {
-    rows: data ?? [],
+    rows: data?.rows ?? [],
+    // An absent payload means no marks, not stale marks from a previous
+    // question. `closes: null` is the honest answer and `buildBook` handles it
+    // by reporting `book_mark`.
+    marks: data?.marks ?? { closes: null },
     settled: ids.length === 0 || (data !== undefined && !isFetching),
   }
 }

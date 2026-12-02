@@ -390,7 +390,9 @@ export function useDecisionDetail(decision: DecisionRecord | null) {
           .eq('organization_id', currentOrgId!)
           .eq('asset_id', assetId!).eq('is_deleted', false),
         supabase.from('portfolio_holdings')
-          .select('portfolio_id, asset_id, shares, price, cost, date')
+          // `assets` is joined for the symbol a stored close is keyed by, and
+          // for `current_symbol` so a renamed position resolves.
+          .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol, current_symbol)')
           .eq('portfolio_id', decision!.portfolioId),
         decision?.ideaId
           ? supabase.from('trade_queue_items').select('stage, status, outcome')
@@ -422,10 +424,24 @@ export function useDecisionDetail(decision: DecisionRecord | null) {
       out.currentThesisUpdatedAt = newest
       out.currentEvidenceCount = ((notes.data ?? []) as any[]).length
 
-      // Weight is derived through the shared holdings module, so Decisions,
-      // Portfolio, Research and Ideas cannot disagree about what a name weighs.
-      const { buildBook } = await import('../lib/portfolio/holdings')
-      const book = buildBook(decision!.portfolioId, (holdings.data ?? []) as any[])
+      /*
+       * Weight is derived through the shared holdings module, so Decisions,
+       * Portfolio, Research and Ideas cannot disagree about what a name
+       * weighs -- and it is derived against MARKET marks, because sharing the
+       * module while passing no marks only guarantees they agree on the same
+       * wrong number.
+       *
+       * This one matters more than the others on this list: it is the weight
+       * shown beside a decision a PM is about to approve.
+       */
+      const { buildBook, currentRows } = await import('../lib/portfolio/holdings')
+      type HoldingRow = Parameters<typeof buildBook>[1][number]
+      const { fetchLatestClosesForAssets } = await import('../lib/market-data/latest-closes')
+      const bookRows = (holdings.data ?? []) as unknown as HoldingRow[]
+      const closes = await fetchLatestClosesForAssets(
+        currentRows(bookRows).map(r => r.assets ?? {}),
+      ).catch(() => null)
+      const book = buildBook(decision!.portfolioId, bookRows, { closes, now: Date.now() })
       const pos = book.positions.find(p => p.assetId === assetId)
       if (pos) out.currentWeightPct = pos.weightPct
 

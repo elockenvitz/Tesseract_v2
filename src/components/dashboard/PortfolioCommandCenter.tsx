@@ -27,7 +27,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import { currentHoldings } from '../../lib/portfolio/currentHoldings'
-import { fetchLatestCloses } from '../../lib/market-data/latest-closes'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 import type { HoldingRow } from '../../lib/portfolio/holdings'
 
 /**
@@ -95,7 +95,10 @@ export function PortfolioCommandCenter({
     queryFn: async () => {
       const { data, error } = await supabase
         .from('portfolio_holdings')
-        .select(`*, assets(id, symbol, company_name, sector, industry, updated_at)`)
+        // `current_symbol` is selected because a renamed position's closes are
+        // stored under the ticker it trades as today. See
+        // `fetchLatestClosesForAssets`.
+        .select(`*, assets(id, symbol, current_symbol, company_name, sector, industry, updated_at)`)
         .eq('portfolio_id', portfolioId)
         .order('date', { ascending: false, nullsFirst: false })
       if (error) throw error
@@ -119,14 +122,9 @@ export function PortfolioCommandCenter({
        * security, not about a tenant -- and this reads it under its existing
        * policy. The holdings read is untouched.
        */
-      const symbols = [
-        ...new Set(
-          rows
-            .map(r => r.assets?.symbol)
-            .filter((s): s is string => typeof s === 'string' && s.length > 0),
-        ),
-      ]
-      const closes = await fetchLatestCloses(symbols).catch(() => null)
+      const closes = await fetchLatestClosesForAssets(
+        rows.map(r => r.assets ?? {}),
+      ).catch(() => null)
 
       return { rows, closes }
     },

@@ -87,7 +87,22 @@ export interface HoldingRow {
   price: number | string | null
   cost: number | string | null
   date: string | null
-  assets?: { id?: string; symbol?: string | null; company_name?: string | null; sector?: string | null; industry?: string | null } | null
+  assets?: {
+    id?: string
+    symbol?: string | null
+    /**
+     * The ticker the instrument trades under NOW, where that differs.
+     *
+     * Optional because most callers do not select it. A caller that wants a
+     * renamed position priced MUST select it and pass the row through
+     * `fetchLatestClosesForAssets`, because `price_history_cache` is keyed by
+     * the traded ticker while this row says what the holdings file recorded.
+     */
+    current_symbol?: string | null
+    company_name?: string | null
+    sector?: string | null
+    industry?: string | null
+  } | null
   /**
    * The book this line belongs to, where the caller joined it.
    *

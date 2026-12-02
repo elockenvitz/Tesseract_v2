@@ -23,7 +23,7 @@
  * max over the same per-book map.
  */
 
-import { currentRows, weightsByAsset, type HoldingRow } from '../portfolio/holdings'
+import { currentRows, weightsByAsset, type HoldingRow, type BookMarks } from '../portfolio/holdings'
 
 export interface HeldBook {
   portfolioId: string
@@ -78,9 +78,21 @@ function bookNames(rows: readonly HoldingRow[]): Map<string, string | null> {
 export function heldNames(
   rows: readonly HoldingRow[],
   themeAssetIds: readonly string[],
+  /**
+   * The market marks to value the books against, as `useHoldingsForAssets`
+   * returns them.
+   *
+   * Optional so a caller without marks still gets the previous behaviour
+   * rather than a crash, but a caller that HAS them must pass them. A theme's
+   * exposure is a SUM of weights, so valuing it from carrying values
+   * compounds the staleness across every name in the theme -- and the theme
+   * band and the Portfolio tab would then report different numbers for the
+   * same book, which is the drift this whole lane exists to remove.
+   */
+  marks: BookMarks = {},
 ): HeldSummary {
   const wanted = new Set(themeAssetIds.filter(Boolean))
-  const weights = weightsByAsset(rows)
+  const weights = weightsByAsset(rows, marks)
   const names = bookNames(rows)
 
   const held: HeldName[] = []

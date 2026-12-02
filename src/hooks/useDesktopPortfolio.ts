@@ -25,7 +25,7 @@ import { useAuth } from './useAuth'
 import { useOrganization } from '../contexts/OrganizationContext'
 import { buildBook, currentRows, type Book, type HoldingRow, type Position } from '../lib/portfolio/holdings'
 import { selectCurrentLadders, type TargetRow } from '../lib/signals/current-ladder'
-import { fetchLatestCloses } from '../lib/market-data/latest-closes'
+import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
 import { CORE_SECTIONS } from '../lib/desktop-research'
 import { EMPTY_FRAME, type PositionFrame } from '../lib/desktop-portfolio/model'
 import { fetchLatestBenchmarkWeights } from '../lib/holdings/benchmark-latest-query'
@@ -124,7 +124,10 @@ export function useBook(portfolioId: string | null) {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol, company_name, sector, industry)')
+        // `current_symbol` is selected because a renamed position's closes are
+        // stored under the ticker it trades as today, not the one the holdings
+        // file recorded. See `fetchLatestClosesForAssets`.
+        .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol, current_symbol, company_name, sector, industry)')
         .eq('portfolio_id', portfolioId!)
         .order('date', { ascending: false, nullsFirst: false })
       if (error) throw new Error(error.message)
@@ -132,20 +135,15 @@ export function useBook(portfolioId: string | null) {
       const rows = (data ?? []) as unknown as HoldingRow[]
       // Only the names actually held now: a superseded snapshot's symbol does
       // not need a price, and asking for one widens the read for nothing.
-      const symbols = [
-        ...new Set(
-          currentRows(rows)
-            .filter(r => r.portfolio_id === portfolioId)
-            .map(r => r.assets?.symbol)
-            .filter((s): s is string => !!s),
-        ),
-      ]
+      const held = currentRows(rows).filter(r => r.portfolio_id === portfolioId)
 
       // A failed close read is NOT fatal, and must not be. The book falls back
       // to its carrying values -- what it did before F-013 -- except that every
       // line now reports `book_mark` and its real age, so the degradation is
       // visible rather than silent.
-      const closes = await fetchLatestCloses(symbols).catch(() => null)
+      const closes = await fetchLatestClosesForAssets(
+        held.map(r => r.assets ?? {}),
+      ).catch(() => null)
 
       return buildBook(portfolioId!, rows, { closes })
     },

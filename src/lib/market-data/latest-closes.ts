@@ -38,6 +38,7 @@
  */
 import { supabase } from '../supabase'
 import type { CachedClose } from '../outcomes/current-price'
+import { pricingSymbolOf } from './identity'
 
 /** How far back a close may sit and still count as "the latest". */
 export const LATEST_CLOSE_WINDOW_DAYS = 10
@@ -80,6 +81,101 @@ export async function fetchLatestCloses(
     const close = Number((row as { close: number | string | null }).close)
     if (!Number.isFinite(close) || close <= 0) continue
     out.set(symbol, { close, date: (row as { date: string }).date })
+  }
+
+  return out
+}
+
+/** The two identity fields a close lookup needs. A subset of an `assets` row. */
+export interface ClosesLookupRow {
+  symbol?: string | null
+  /** The ticker it trades under NOW, when that differs from `symbol`. */
+  current_symbol?: string | null
+}
+
+/**
+ * Latest close per RECORDED symbol, asked for under the TRADED symbol.
+ *
+ * ── The bug this closes ───────────────────────────────────────────────────
+ *
+ * `price_history_cache` is keyed by what an instrument trades as TODAY.
+ * `portfolio_holdings` joins `assets`, and a book line says what the holdings
+ * file said when it was loaded. Those are different strings whenever a ticker
+ * has been renamed, and `buildBook` looks a mark up by the recorded one --
+ * `marks.closes?.get(symbol)` where `symbol` is `assets.symbol`.
+ *
+ * So a renamed position asks the cache a question it cannot answer, gets
+ * nothing, and is reported UNPRICEABLE. Two live positions in the Small Cap
+ * Growth book are in exactly that state:
+ *
+ *   recorded   trades as   closes stored   what the book showed
+ *   ZOOM       ZM          323, to Nov 30  unpriceable
+ *   SQ         XYZ         323, to Nov 30  unpriceable
+ *
+ * Nothing was missing. The data was there, current, under the right name, and
+ * the book asked for the wrong one. `assets.current_symbol` already carries
+ * `ZM` and `XYZ` on those rows with `lifecycle_status: 'renamed'`, and
+ * `pricingSymbolOf` -- which is `coalesce(current_symbol, symbol)` -- has been
+ * the stated rule for this since the identity module was written. The desktop
+ * valuation path simply never called it. Mobile does, at
+ * `MobileDashboard.tsx:1642`, which is why this surfaced on one shell and not
+ * the other.
+ *
+ * ── Why the map is keyed by the RECORDED symbol ───────────────────────────
+ *
+ * Because that is what the book holds, and `buildBook` should not have to
+ * learn the rename rule to value a line. Resolving in one place is the whole
+ * point of `lib/market-data/identity`; the alternative is a second alias
+ * mapping beside the existing one, which that module's own header records
+ * having already happened once and having disagreed with itself.
+ *
+ * The traded symbol is ALSO keyed, so a caller that holds a traded ticker
+ * still resolves. Both keys point at the same `CachedClose` object -- one
+ * close, two names for the instrument, not two prices.
+ *
+ * ── What it does NOT do ──────────────────────────────────────────────────
+ *
+ * It does not rewrite a holdings row, an asset row, or a recorded symbol.
+ * `assets.symbol` stays as the source said; the rename lives in
+ * `current_symbol` where the schema put it. A card still shows what the book
+ * says it holds, and only the PRICE lookup travels under the new name.
+ *
+ * It also does not invent a rename. A row with no `current_symbol` resolves to
+ * its own symbol, so this is a no-op for the other 147 held symbols.
+ *
+ * RLS posture: unchanged. Delegates to `fetchLatestCloses`, which reads
+ * `price_history_cache` under its existing policy; that table carries no
+ * `organization_id` and is not org-scoped by design.
+ */
+export async function fetchLatestClosesForAssets(
+  rows: readonly ClosesLookupRow[],
+): Promise<Map<string, CachedClose>> {
+  // recorded symbol -> traded symbol, for the rows that carry both.
+  const recordedToTraded = new Map<string, string>()
+
+  for (const row of rows) {
+    const recorded = (row.symbol ?? '').trim().toUpperCase()
+    if (!recorded) continue
+    // `pricingSymbolOf` wants an `id`; identity is irrelevant to the rule
+    // itself, which reads only the two symbol fields.
+    const traded = pricingSymbolOf({
+      id: '',
+      symbol: row.symbol ?? null,
+      current_symbol: row.current_symbol ?? null,
+    })
+    if (traded) recordedToTraded.set(recorded, traded)
+  }
+
+  if (recordedToTraded.size === 0) return new Map()
+
+  const byTraded = await fetchLatestCloses(Array.from(new Set(recordedToTraded.values())))
+
+  const out = new Map<string, CachedClose>()
+  for (const [recorded, traded] of recordedToTraded) {
+    const close = byTraded.get(traded)
+    if (!close) continue // absent still means "we do not know this price"
+    out.set(recorded, close)
+    out.set(traded, close)
   }
 
   return out

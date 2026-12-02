@@ -96,9 +96,10 @@ export function ThemeContextStrip({
 }: Props) {
   const { joined } = useThemeWorkflows(themeId)
   const { contributors } = useThemeContributionsV2(themeId)
-  const { rows, settled } = useHoldingsForAssets(assetIds)
+  const { rows, marks, settled } = useHoldingsForAssets(assetIds)
 
-  const held = React.useMemo(() => heldNames(rows, assetIds), [rows, assetIds])
+  // Same shared marks as the Overview band, so the strip and the band agree.
+  const held = React.useMemo(() => heldNames(rows, assetIds, marks), [rows, assetIds, marks])
 
   /* Open means joined, started and not finished. A joined-but-unstarted
      process is not work in progress, and counting it would make every theme

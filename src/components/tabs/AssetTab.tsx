@@ -191,6 +191,7 @@ import { calculateAssetCompleteness } from '../../utils/assetCompleteness'
 // asset-level entry point is withdrawn (see the note at its old site). Both
 // remain exported and in use from seven other surfaces.
 import { currentRows, buildBook, type HoldingRow, type Book } from '../../lib/portfolio/holdings'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 import { ASSET_REFERENCE_SELECT } from '../../lib/assets/asset-columns'
 
 // Visibility options for thesis sections
@@ -2285,11 +2286,21 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
          */
         const { data: bookRows, error } = await supabase
           .from('portfolio_holdings')
-          .select('portfolio_id, asset_id, shares, cost, price, date, assets ( symbol )')
+          // `current_symbol` is added so a renamed position resolves to the
+          // ticker its closes are stored under. See
+          // `fetchLatestClosesForAssets`.
+          .select('portfolio_id, asset_id, shares, cost, price, date, assets ( symbol, current_symbol )')
           .eq('portfolio_id', portfolioId)
 
         if (error) throw error
-        books[portfolioId] = buildBook(portfolioId, (bookRows ?? []) as unknown as HoldingRow[])
+        const rows = (bookRows ?? []) as unknown as HoldingRow[]
+        // Value the book at market. Without marks every weight and market
+        // value on this tab came off `portfolio_holdings.price`, a carrying
+        // value with a median age of 186 days on production.
+        const closes = await fetchLatestClosesForAssets(
+          currentRows(rows).map(r => r.assets ?? {}),
+        ).catch(() => null)
+        books[portfolioId] = buildBook(portfolioId, rows, { closes, now: Date.now() })
       }
 
       return books
