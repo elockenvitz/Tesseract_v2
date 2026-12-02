@@ -10,6 +10,8 @@ import { supabase } from '../../lib/supabase'
 import { inviteUrl } from '../../lib/invites'
 import { useToast } from '../../components/common/Toast'
 import { TEMPLATE_PORTFOLIOS } from '../../lib/pilot/template-portfolios'
+import { deriveTemplatePositions } from '../../lib/pilot/derive-template-positions'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 
 interface ClientOrg {
   id: string
@@ -101,11 +103,65 @@ export function OpsClientsPage() {
       if (form.isPilot && data?.organization_id) {
         const tpl = TEMPLATE_PORTFOLIOS.find(t => t.id === 'tpl-tech-consumer-growth')
         if (tpl) {
-          const positions = tpl.positions.map(p => ({
+          /*
+           * Derive the share counts. Do NOT seed the template's literals.
+           *
+           * The template declared `shares`, `price`, `weight_pct` and a
+           * portfolio `total_value` -- three of which are redundant, and the
+           * redundancy rotted. `{ NOW, shares: 1500, price: 815.70 }` is
+           * internally exact and sits on a PRE-SPLIT ServiceNow price; NOW
+           * split 5-for-1 on 2025-12-17 and the price cache is split-adjusted.
+           * Every new pilot org was therefore seeded with a NOW position the
+           * application then valued at one fifth of its intended weight --
+           * 0.49% against 2.45%, and 33 such rows exist across ~30 orgs.
+           *
+           * `weight_pct` and `total_value` are the intent and do not go stale.
+           * Prices come from the project's OWN `price_history_cache`, never a
+           * live provider request: automated onboarding is not an authorized
+           * consumer of licensed market data. All 35 template symbols have a
+           * cached close (verified 2026-12-02), and a symbol without one is
+           * skipped rather than seeded from the stale literal -- its
+           * allocation stays as cash.
+           *
+           * Existing organizations are untouched. This changes what a NEW
+           * pilot org is seeded with, and performs no historical correction.
+           */
+          const closes = await fetchLatestClosesForAssets(
+            tpl.positions.map(p => ({ symbol: p.symbol })),
+          ).catch(() => null)
+
+          const derived = deriveTemplatePositions(tpl, (symbol) => {
+            const close = closes?.get(symbol)
+            // `CachedClose.close` is typed `string | number | null` because it
+            // comes back from PostgREST as a numeric string. Coerce once here
+            // rather than letting a string reach the arithmetic, where
+            // `shares * "188.46"` would silently produce a number and a
+            // comparison against it would not.
+            const price = Number(close?.close)
+            return close?.date && Number.isFinite(price) && price > 0
+              ? { price, basis: 'stored_close', asOf: close.date }
+              : null
+          })
+
+          if (derived.skipped.length > 0) {
+            console.warn(
+              `Template seed: ${derived.skipped.length} position(s) left as cash for want of a cached price:`,
+              derived.skipped.map(s => `${s.symbol} (${s.intendedWeightPct}%): ${s.reason}`),
+            )
+          }
+          if (derived.mixedBases) {
+            // Mixing bases silently is the original defect. Never do it quietly.
+            console.warn(
+              'Template seed: positions were priced on MORE THAN ONE basis:',
+              derived.basesUsed.join(', '),
+            )
+          }
+
+          const positions = derived.positions.map(p => ({
             symbol: p.symbol,
             shares: p.shares,
             price: p.price,
-            weight_pct: p.weight_pct,
+            weight_pct: p.intendedWeightPct,
             sector: p.sector,
           }))
 
