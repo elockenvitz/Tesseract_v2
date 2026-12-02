@@ -48,8 +48,27 @@ export interface DayPerformance {
   portfolioPct: number
   /** Null when too little of the index can be priced to say. */
   benchmarkPct: number | null
-  /** Share of index weight that could be priced, 0-1. */
-  coverage: number
+  /**
+   * Share of index weight that could be priced, 0-1 -- or NULL when there is
+   * no index to cover.
+   *
+   * The distinction is the whole point. This was forced to `0` whenever
+   * `benchTotal` was zero, which made "this book has no benchmark on file"
+   * indistinguishable from "a benchmark exists and not one of its
+   * constituents could be priced". The panel then printed the second
+   * explanation for the first cause: both Tesseract Demo books, which hold
+   * zero rows in `portfolio_benchmark_weights`, rendered
+   *
+   *     Benchmark · 0% priced
+   *
+   * beside a strip that correctly said "No benchmark on file". Two different
+   * explanations for one emptiness, and the visible one reads as a
+   * market-data failure that is not happening.
+   *
+   * Null means there is nothing to price. A number means there is, and says
+   * how much of it we managed.
+   */
+  coverage: number | null
   /** Every held name that moved, best first. */
   movers: DayMove[]
   /**
@@ -246,14 +265,16 @@ export function useDayPerformance(book: Book | null, active: ActiveWeight[]) {
       }
     }
 
-    const coverage = benchTotal > 0 ? priced / benchTotal : 0
+    // Null, not zero: no index weight at all means there is nothing to cover,
+    // which is a different fact from having covered none of it.
+    const coverage = benchTotal > 0 ? priced / benchTotal : null
     const lagDays = asOf
       ? Math.max(0, Math.floor((Date.now() - Date.parse(`${asOf}T00:00:00Z`)) / 86_400_000))
       : null
     return {
       asOf,
       portfolioPct,
-      benchmarkPct: coverage >= BENCH_COVERAGE_FLOOR ? benchPct : null,
+      benchmarkPct: coverage != null && coverage >= BENCH_COVERAGE_FLOOR ? benchPct : null,
       coverage,
       movers: movers.sort((a, b) => b.contribPct - a.contribPct),
       lagDays,

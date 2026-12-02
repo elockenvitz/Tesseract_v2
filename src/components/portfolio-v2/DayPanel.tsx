@@ -122,13 +122,27 @@ export function DayPanel({
           <Figure label="Benchmark" value={day.benchmarkPct} />
         ) : (
           /* Stated, not hidden. A blank where a benchmark should be reads as
-             a bug; this reads as the limit it is. */
+             a bug; this reads as the limit it is.
+
+             TWO limits, though, and they are not the same sentence. A book
+             with no index file on record has nothing to price. A book whose
+             index could not be priced has something, and we failed at it.
+             This slot printed the second for both causes, so both Tesseract
+             Demo books read "Benchmark · 0% priced" -- a market-data failure
+             that was not happening, on the surface a CIO is meant to read,
+             and directly contradicting the "No benchmark on file" the active
+             strip prints two inches away. */
           <div data-testid="bench-unpriced">
             {/* Same rung as the benchmark figure it stands in for, so the
                 row does not change shape when a book has no index file. */}
             <div className="font-mono text-[19px] font-semibold leading-none text-gray-400">—</div>
-            <div className="mt-1 text-[9px] font-medium uppercase tracking-[0.08em] text-gray-400">
-              Benchmark · {Math.round(day.coverage * 100)}% priced
+            <div
+              className="mt-1 text-[9px] font-medium uppercase tracking-[0.08em] text-gray-400"
+              data-bench-reason={day.coverage == null ? 'none-on-file' : 'partly-priced'}
+            >
+              {day.coverage == null
+                ? 'Benchmark · none on file'
+                : `Benchmark · ${Math.round(day.coverage * 100)}% priced`}
             </div>
           </div>
         )}

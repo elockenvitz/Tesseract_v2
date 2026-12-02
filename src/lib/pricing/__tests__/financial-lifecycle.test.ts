@@ -309,35 +309,58 @@ describe('7-9. proposing, sizing and simulating a trade', () => {
   })
 
   /**
-   * ⚠️ FINDING, asserted as it BEHAVES and not as it is configured.
+   * An approved target weight is a CEILING, and it is now enforced as one.
    *
-   * `PILOT_ROUNDING` sets `round_direction: 'toward_zero'`, and
-   * `applyLotRounding`'s own docblock states the v3 spec as "Weight->shares
-   * conversion rounds toward zero". Neither happens. The function opens with
+   * ── The finding this test used to pin, and its correction ────────────────
+   *
+   * These assertions ran the other way until #386. `applyLotRounding` opened
+   * with
    *
    *     if (lot_size <= 1) return [Math.round(shares), false]
    *
-   * and `PILOT_ROUNDING.lot_size` is 1. So the whole `round_direction`
-   * configuration is unreachable on every live call, and sizing rounds to
-   * NEAREST.
+   * and `PILOT_ROUNDING.lot_size` is 1, so `round_direction` was unreachable
+   * on every live call and sizing rounded to NEAREST. The consequence was
+   * small per trade and the wrong SHAPE: an approved target weight could be
+   * EXCEEDED -- 40% became 40.043%, one extra share of AAPL, roughly $166
+   * more than the approval authorized. An approval reads as a ceiling, and
+   * nearest-rounding made it an estimate.
    *
-   * The consequence is small per trade and the wrong shape: an approved
-   * target weight can be EXCEEDED. Here 40% becomes 40.043% -- one extra
-   * share of AAPL, about $166 more than the approved weight authorized. An
-   * approval reads as a ceiling, and this makes it an estimate.
+   * The old test deliberately asserted the BUGGY behaviour, with the note
+   * "this test pins the ACTUAL behaviour so the day it changes, it changes
+   * visibly". #386 corrected the engine -- `normalize-sizing.ts` now says
+   * "lot_size 1 is not 'no rounding' -- it is rounding to whole shares, and
+   * the direction is the configured one" -- so the day came, and the gate
+   * did its job by going red on the integrated base instead of letting a
+   * financial behaviour change land unobserved.
    *
-   * NOT corrected here. Changing it changes committed share counts on every
-   * trade, which is a financial policy decision rather than a bug fix, and
-   * it belongs in its own reviewed change. This test pins the ACTUAL
-   * behaviour so the day it changes, it changes visibly.
+   * The first assertion is now the financial constraint rather than a
+   * description of the arithmetic, which makes this test strictly stronger
+   * than the one it replaces.
    */
-  it('rounds to NEAREST whole share, so a target weight can be overshot', () => {
-    const c = sizeToTargetWeight(pos(ASSETS.AAPL).price, book.totalValue).computed!
-    const impliedWeight = ((c.target_shares ?? 0) * 332.89 / book.totalValue) * 100
+  it('never exceeds the approved target weight, rounding the share count down', () => {
+    const price = pos(ASSETS.AAPL).price
+    const c = sizeToTargetWeight(price, book.totalValue).computed!
+    const shares = c.target_shares ?? 0
+    const impliedWeight = (shares * 332.89 / book.totalValue) * 100
+    const oneShareInWeight = (332.89 / book.totalValue) * 100
 
-    expect(impliedWeight).toBeGreaterThan(40)
-    // And by less than one share, which is what bounds the error.
-    expect(impliedWeight).toBeLessThan(40 + (332.89 / book.totalValue) * 100)
+    // THE constraint. An approval authorizes at most this much of the book.
+    expect(impliedWeight, 'an approved weight is a ceiling').toBeLessThanOrEqual(40)
+
+    // And the undershoot is bounded by one share, so the ceiling is not
+    // being respected by sizing far too small.
+    expect(impliedWeight).toBeGreaterThan(40 - oneShareInWeight)
+
+    /*
+     * Rounded DOWN, not to nearest -- the assertion that actually
+     * distinguishes the corrected engine from the old one. Derive the exact
+     * fractional share count the target weight implies and require its
+     * floor. Under the old nearest-rounding this fixture rounded UP, which
+     * is why the suite caught the change at all.
+     */
+    const exactShares = (0.40 * book.totalValue) / price
+    expect(shares, 'weight to shares rounds toward zero').toBe(Math.floor(exactShares))
+    expect(shares).toBeLessThan(exactShares)
   })
 
   it('flags an ADD whose sizing actually reduces the position', () => {
