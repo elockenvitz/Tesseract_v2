@@ -115,8 +115,13 @@ and 6 are what activate them.
       **fifth** valuation engine, found on screen: Trade Lab showed MSFT at
       14.50% (carrying) beside `$44,744,114` (market) in the same row. Written,
       tested, 12 assertions, gate proven non-vacuous. Frontend only.
-- [ ] #394 merged (this checklist and the reports; docs only — merge it
-      whenever, it changes no behaviour)
+- [x] #394 merged (this checklist and the reports; docs only)
+- [ ] **#399 reviewed** — the gated migration workflow for step 2 below. It is
+      **not active**: `workflow_dispatch` only, `production` environment,
+      fails closed without required reviewers, one migration per run, and it
+      never calls `supabase db push`. Merging it activates nothing. Its first
+      dispatch should be `dry_run=true`, which changes nothing and is what
+      actually proves its three network gates.
 
 ---
 

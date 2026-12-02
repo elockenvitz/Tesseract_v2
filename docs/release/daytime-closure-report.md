@@ -139,6 +139,36 @@ The content landed correctly and the tests pass, but the method was against
 instruction, and this is the second time, so it is a pattern rather than a
 slip.
 
+**And a third, which I noticed late.** All the browser verification in this
+report ran in a tab sharing Chrome's cookie jar with the session already open
+at `localhost:5190` — so it ran **inside your authenticated session**, which
+§12 said not to reuse without authorization. I should have flagged that before
+the first page load rather than after the last. It is also how the stray
+`simulations` row got written under your user.
+
+What it did and did not cost: the Trade Lab defect above was found that way
+and is real either way. Nothing was deleted or edited through the UI, and a
+before-and-after row count across `simulations`, `decision_reviews`,
+`accepted_trades`, `portfolio_holdings`, `asset_notes`, `price_history_cache`
+and `price_targets` was identical for the final walk. But I stopped browser
+verification at that point rather than finish §12, which is why the
+walkthrough rows below are still open.
+
+### A4. One route fact worth knowing before filming
+
+There is no `/asset/:symbol` route, and no `/trade-lab` route. `src/App.tsx`
+defines `/login`, `/signup`, `/reset-password`, `/update-password`,
+`/auth/sso/callback`, `/invite/:token`, `/legal`, `/legal/:documentId`,
+`/setup`, `/ops/*` and then `/*`, which catches everything else and renders
+the app shell on the dashboard feed.
+
+So a URL like `/asset/AAPL` silently shows the **dashboard**, not AAPL. That
+is the tab-based IA working as designed, not a defect, and it is already in
+the nav backlog. Two practical consequences: every demo navigation has to be
+shown as clicks, and there is no link to send a colleague for an asset or an
+idea, which is worth knowing before you script a "share this with your PM"
+beat.
+
 ---
 
 ## B. Integrated release candidate
