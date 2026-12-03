@@ -102,8 +102,50 @@ when there is none, so a missing mark cannot become a quantity.
 A **seventh** site surfaced and was deleted rather than converted: a second
 carrying-basis valuation inside AddTradeIdeaModal with no consumer at all.
 
-- [ ] #403 green on all five required checks
-- [ ] #403 merged
+- [x] #403 green on all five required checks
+- [x] **#403 merged** — `main` is at `ace485fa`
+
+### The final integrated release candidate
+
+| | |
+|---|---|
+| Candidate | **`main` at `ace485fa`** |
+| Merged this cycle | #388, #390, #391, #392, #393, #394, #395, #397, #398, #399, #400, #401, #402, #403 — **fourteen** |
+| Valuation exception count | **0** (was 6) |
+| Suites | 889 files, **16,010 tests, 0 failures**, both vitest projects |
+| Typecheck | **8496** repo-wide (ceiling lowered from 8532), card-surface **0** |
+| Published | **nothing.** Netlify locked, live deploy `a319ec89` from 2026-12-01 |
+
+The two red checks on #403 were `Tenant policy guard` and `db`. Neither is
+required, both fail identically on `main`, and `db` is the documented
+staging-blocked job. All five required checks passed.
+
+**Nothing in this candidate is live.** Step 6a is the only thing that changes
+that.
+
+### Addendum, read after step 5
+
+`docs/release/packet-addendum-coverage-and-nvda.md` carries four things that
+arrived after this packet was first written. It is an appendix to this
+document, not a second checklist:
+
+| § | Subject |
+|---|---|
+| **A** | The NVDA dashboard target discrepancy — **NOT fixed** by the valuation PRs, and the decision it needs from you |
+| **B/C** | Coverage roles and org structure: verified pre-state, three statements, tenant safeguards, verification, rollback |
+| **D** | Confirmation that an obsolete draft **cannot** produce a wrongly sized trade, and where the remaining boundary actually is |
+| **E** | The procedure for a fresh, financially verified demo simulation, with the carrying-basis tell |
+| **F** | The ledger after #403 and the single remaining engineering defect |
+
+`docs/release/packet-addendum-target-proximity.md` **supersedes section A
+above.** Option A was selected, and the target proximity calculation is
+corrected in **#405**: the dashboard no longer measures a target against the
+book's carrying price. Read it for what changed, the three injections that
+proved the new gate, and the capture re-check it adds to step 7.
+
+**Uncorrected engineering defects after #405: 0.** Everything still outstanding
+is data, an unapplied migration, or low severity. Production-verified closures
+remain **0**, because nothing is deployed.
 
 ---
 
