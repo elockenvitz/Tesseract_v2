@@ -9,6 +9,7 @@ import { isPriceable, targetIsPlausible } from '../../lib/signals/instruments'
 import { fetchLatestBenchmarkWeightsFor } from '../../lib/holdings/benchmark-latest-query'
 import { currentBook, type CurrentBook } from '../../lib/holdings/portfolio-context'
 import { markFor, currentRows } from '../../lib/portfolio/holdings'
+import { marketObservationFor, reachedCase } from '../../lib/signals/target-basis'
 import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 
 /**
@@ -146,7 +147,47 @@ export interface TargetBreach {
   assetId: string
   symbol: string
   companyName: string | null
+  /**
+   * The RESOLVED MARKET observation the signal is measured against.
+   *
+   * ── Why this is no longer the holdings mark ─────────────────────────────
+   *
+   * This was `Number(e.rows[0].price)` -- the book's carrying price. On NVDA
+   * that is 178.60, a mark carried forward from an upload, while the latest
+   * close was 151.48 and the base target 150.00. So the card announced
+   * "NVDA has reached the target you set for it" with a +19% metric, next to
+   * its own chart drawing `price_history_cache` and showing the market about
+   * 1% BELOW the same target.
+   *
+   * Both numbers were right about their own source. Putting them side by side
+   * without saying so made the card argue for a decision -- trim, the thesis
+   * played out -- that the market did not support. A signal is the wrong place
+   * to carry an undated number: `portfolio_holdings` records no column saying
+   * when `price` was last a market price, and `apply_trade_to_holdings` copies
+   * it forward, so one trade re-dates every mark in a book without anyone
+   * re-marking anything.
+   *
+   * It now comes from `markFor`, the same authority the weights in this hook
+   * already use, and a line whose mark resolves only to `book_mark` raises no
+   * target signal at all. See `markOrigin`.
+   */
   price: number
+  /**
+   * Where `price` came from. Never `book_mark` on an emitted breach -- that is
+   * enforced at the push site, not merely expected here.
+   */
+  markOrigin: string
+  /** When `price` was TRUE, not when it was read. */
+  markAsOf: string | null
+  /**
+   * The book's carrying price, kept for the prose that legitimately reports
+   * it ("the book marks it at X").
+   *
+   * Retained deliberately: the carrying price is the right number for a cost
+   * or book-value statement. It is simply not the number a market signal may
+   * be measured against, so it travels beside `price` rather than as it.
+   */
+  bookMark: number | null
   target: number
   /** How far past the target the price is, as a fraction. */
   overshootPct: number
@@ -187,7 +228,16 @@ export interface StaleTarget {
   symbol: string
   companyName: string | null
   target: number
+  /**
+   * Context price. The resolved market mark where one exists, otherwise the
+   * book's carrying price -- this lens's claim is about the target's HORIZON,
+   * not about a price, so it still fires without a market observation.
+   */
   price: number
+  /** Where `price` came from, so the card can say which number it is showing. */
+  markOrigin: string
+  /** When `price` was true. Null for a carrying mark, which is undated. */
+  markAsOf: string | null
   timeframe: string | null
   ageMonths: number
   /** Months past the end of its horizon. */
@@ -1038,10 +1088,40 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
       for (const [assetId, e] of byAsset) {
         const t = target.get(assetId)
         if (!t) continue
-        const price = Number(e.rows[0].price) || 0
-        if (price <= 0) continue
         const symbol = e.rows[0].assets?.symbol ?? '?'
         const companyName = e.rows[0].assets?.company_name ?? null
+
+        /*
+         * ── The market observation this lens measures against ─────────────
+         *
+         * `markFor` is the pricing authority, and `marks` is the SAME object
+         * the weights above are derived from, so a weight and a target signal
+         * on one card cannot be on two bases or two clock readings.
+         *
+         * `bookMark` is kept separately: it is still the right number for a
+         * book-value statement, and the card's prose reports it as such.
+         */
+        const resolved = markFor(e.rows[0] as never, symbol, marks as never, marks.now)
+        const bookMark = Number(e.rows[0].price) || null
+
+        /*
+         * A MARKET observation, or null. Never the carrying price.
+         *
+         * `book_mark` is the carrying price, and nothing records when it was
+         * last a market price, so its age cannot be judged -- the same reason
+         * `assessSizingPrice` refuses it for a trade. A target claim is an
+         * investment signal, so it gets the same answer rather than a softer
+         * one.
+         *
+         * Null here rather than a fallback, on purpose: falling back to the
+         * carrying price is precisely the behaviour being corrected.
+         */
+        const marketPrice = marketObservationFor(resolved as never)
+
+        // Context for the expired-target lens below, which may legitimately
+        // show a carrying price as long as it says that is what it is.
+        const contextPrice = marketPrice ?? bookMark ?? 0
+        const contextOrigin = marketPrice != null ? resolved.origin : 'book_mark'
 
         /**
          * Which case counts as a target REACHED.
@@ -1067,9 +1147,26 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
          * counts — there is no ladder to reason about.
          */
         const ladder = [...(allCases.get(assetId) ?? [])].sort((a, b) => a.price - b.price)
-        const reachable = ladder.length > 1 ? ladder.slice(1) : ladder
-        const passed = reachable.filter(c => price >= c.price)
-        const hit = passed.length ? passed[passed.length - 1] : null
+        /*
+         * ── Current proximity, not a historical crossing ──────────────────
+         *
+         * `marketPrice` is where the name trades NOW, so `passed` is the set
+         * of cases it is above NOW. A name that once traded through its target
+         * and has since fallen back below it has an EMPTY `passed` set and
+         * raises no card -- which is the accurate representation, because "has
+         * reached the target you set for it" is a claim about the present.
+         *
+         * This lens deliberately does NOT assert a historical crossing. Doing
+         * that honestly needs the price series (`price_history_cache`), a
+         * high-water mark and a crossing date, and it is a different claim
+         * with a different card. It is not built here.
+         *
+         * The practical consequence on NVDA: at a carrying 178.60 it was
+         * +19% through the 150 base and shouted; at the market close it sits
+         * marginally above the same target, so the card either disappears or
+         * reports a figure the chart beside it agrees with.
+         */
+        const hit = reachedCase(marketPrice, ladder)
 
         // The thesis played out and nothing in the product says so. Either the
         // target is raised or the position is a hold with no stated upside —
@@ -1077,10 +1174,15 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
         if (hit) {
           breaches.push({
             assetId, symbol, companyName,
-            price, target: hit.price,
+            // `marketPrice` is non-null here: `hit` is only set when it is.
+            price: marketPrice as number,
+            target: hit.price,
+            markOrigin: resolved.origin,
+            markAsOf: resolved.asOf ?? null,
+            bookMark,
             caseName: hit.name ?? null,
             cases: ladder,
-            overshootPct: (price - hit.price) / hit.price,
+            overshootPct: ((marketPrice as number) - hit.price) / hit.price,
             statedAt: t.createdAt,
             conviction: convictionOf.get(assetId) ?? null,
             heldIn: heldIn(assetId),
@@ -1108,7 +1210,16 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
         if (overdueView) {
           stale.push({
             assetId, symbol, companyName,
-            target: t.price, price,
+            /*
+             * This lens's claim is that the TARGET is past its horizon, which
+             * is a fact about the target's date and not about any price. So it
+             * still fires when only a carrying mark is available -- suppressing
+             * it would delete a correct signal -- and `markOrigin` carries
+             * which number the reader is looking at.
+             */
+            target: t.price, price: contextPrice,
+            markOrigin: contextOrigin,
+            markAsOf: contextOrigin === 'book_mark' ? null : (resolved.asOf ?? null),
             timeframe: t.timeframe,
             ageMonths: overdueView.ageMonths,
             overdueMonths: overdueView.overdueMonths,

@@ -61,6 +61,10 @@ export const staleTargetRow = (over: Partial<StaleTarget> = {}): StaleTarget => 
   companyName: 'Microsoft',
   target: 520,
   price: 431.2,
+  // The expired-target lens fires on the target's horizon, so it may carry a
+  // book mark provided the card says that is what it is showing.
+  markOrigin: 'book_mark',
+  markAsOf: null,
   timeframe: '12 months',
   ageMonths: 18,
   overdueMonths: 6,
@@ -268,6 +272,12 @@ export const targetBreachRow = (over: Partial<TargetBreach> = {}): TargetBreach 
   companyName: 'Microsoft',
   price: 613.6,
   target: 520,
+  // A target card carries a MARKET mark by construction: `usePortfolioLenses`
+  // raises none at all when only a carrying mark is available, so `book_mark`
+  // never reaches this builder.
+  markOrigin: 'stored_close',
+  markAsOf: '2026-08-29',
+  bookMark: 598.4,
   overshootPct: 0.18,
   caseName: 'Base',
   cases: [

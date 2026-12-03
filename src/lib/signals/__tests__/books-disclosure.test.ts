@@ -109,7 +109,11 @@ describe('the same wording on every family that counts books', () => {
   it('uses it on a stale-target card', () => {
     const card = unwrap(buildStaleTargetCard({
       assetId: 'a1', symbol: 'AAPL', companyName: 'Apple',
-      target: 245, price: 212, timeframe: '12 months',
+      target: 245, price: 212,
+      // The expired-target lens fires on the target's HORIZON, so it may
+      // legitimately carry a book mark as long as it says that is what it is.
+      markOrigin: 'book_mark', markAsOf: null,
+      timeframe: '12 months',
       ageMonths: 18, overdueMonths: 6,
       heldIn: ['Core Equity', 'Large Cap Growth'], heldInIds: ['p1', 'p2'],
       statedAt: '2025-02-14T00:00:00Z', expiredAt: '2026-02-13T00:00:00Z',
