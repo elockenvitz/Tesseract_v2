@@ -137,6 +137,16 @@ document, not a second checklist:
 | **E** | The procedure for a fresh, financially verified demo simulation, with the carrying-basis tell |
 | **F** | The ledger after #403 and the single remaining engineering defect |
 
+`docs/release/packet-addendum-target-proximity.md` **supersedes section A
+above.** Option A was selected, and the target proximity calculation is
+corrected in **#405**: the dashboard no longer measures a target against the
+book's carrying price. Read it for what changed, the three injections that
+proved the new gate, and the capture re-check it adds to step 7.
+
+**Uncorrected engineering defects after #405: 0.** Everything still outstanding
+is data, an unapplied migration, or low severity. Production-verified closures
+remain **0**, because nothing is deployed.
+
 ---
 
 ## Step 1 — Verified backup and recovery prerequisites
