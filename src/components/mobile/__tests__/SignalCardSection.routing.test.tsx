@@ -20,7 +20,9 @@ const noop = () => {}
 const staleTarget = (): SignalCard => {
   const r = buildStaleTargetCard({
     assetId: 'asset-1', symbol: 'AAPL', companyName: 'Apple',
-    target: 245, price: 212, timeframe: '12 months',
+    target: 245, price: 212,
+    markOrigin: 'book_mark', markAsOf: null,
+    timeframe: '12 months',
     ageMonths: 18, overdueMonths: 6,
     heldIn: ['Core'], heldInIds: ['p1'],
     statedAt: '2025-02-14T00:00:00Z', expiredAt: '2026-02-13T00:00:00Z',
