@@ -133,11 +133,15 @@ function researchInsight(id: string, framing: ResearchFraming): DerivedInsight {
 const cards: SignalCard[] = [
   unwrap(buildTargetHitCard({
     assetId: 'a-1', symbol: 'AAPL', companyName: 'Apple', price: 200, target: 180,
+    // A target card now carries a MARKET mark by construction; `book_mark`
+    // never reaches this builder.
+    markOrigin: 'stored_close', markAsOf: '2026-12-01', bookMark: 196,
     caseName: 'Base', cases: [], overshootPct: 0.11, conviction: null, heldIn: ['Core'], heldInIds: ['p1'],
     statedAt: '2025-06-01T00:00:00Z', asOf: new Date().toISOString(),
   })),
   unwrap(buildStaleTargetCard({
     assetId: 'a-1', symbol: 'AAPL', companyName: 'Apple', target: 245, price: 212,
+    markOrigin: 'book_mark', markAsOf: null,
     timeframe: '12 months', ageMonths: 18, overdueMonths: 6,
     heldIn: ['Core'], heldInIds: ['p1'],
     statedAt: '2025-02-14T00:00:00Z', expiredAt: '2026-02-13T00:00:00Z',
