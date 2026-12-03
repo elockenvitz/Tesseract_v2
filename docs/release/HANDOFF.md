@@ -46,9 +46,10 @@ Verified via `gh` on 2026-12-03.
 |---|---|---|---|---|
 | **#405** | `fix/target-proximity-market-basis` | Target proximity measured at market, not the carrying mark | **5/5 pass** | **Merge** |
 | **#404** | `docs/release-closure-coverage` | Packet addendum 1: coverage, NVDA, fresh simulations | **5/5 pass** | **Merge** |
-| **#406** | `feat/security-master-foundation` | Price basis identity + compatibility gate + design doc | pending at time of writing | Review, then merge |
-| **#407** | `fix/capture-prefill-handoff-rebased` | Test reliability, replay of #359 onto current `main` | pending | Merge, then **close #359** |
-| **#408** | `docs/decision-review-attribution-rebased` | Withdraws an unverified claim, replay of #356 | pending | Merge, then **close #356** |
+| **#406** | `feat/security-master-foundation` | Price basis identity + compatibility gate + design doc + **the four identity tables** | **5/5 pass** | Review, then merge |
+| **#407** | `fix/capture-prefill-handoff-rebased` | Test reliability, replay of #359 onto current `main` | **5/5 pass** | Merge, then **close #359** |
+| **#408** | `docs/decision-review-attribution-rebased` | Withdraws an unverified claim, replay of #356 | **5/5 pass** | Merge, then **close #356** |
+| **#409** | `docs/authoritative-handoff` | **This document** | docs only | Merge any time |
 | #359 | `fix/capture-prefill-handoff` | **Superseded by #407** | 5/5 pass but 78 commits stale | Close after #407 merges |
 | #356 | `docs/correct-decision-review-attribution` | **Superseded by #408** | `Unit tests` fails on a stale base | Close after #408 merges |
 
@@ -121,14 +122,20 @@ match. The deployed functions do carry the fix; matching on the migration's own
 distinctive strings proved it. The lesson is the one CLAUDE.md already
 records — a negative from a pattern match is not a measurement.
 
-### Class C — committed and genuinely unapplied (4)
+### Class C — committed and genuinely unapplied (5)
 
 | Migration | What is missing | Release relevance |
 |---|---|---|
 | `20261125120000_terms_acceptances` | table `terms_acceptances`, `record_terms_acceptance`, `is_active_org_admin_of` — **all absent** | Legal readiness. Not a financial blocker |
 | `20261201090000_price_history_cache_shared_source_allowlist` | **zero check constraints** on the table; no allowlist constraint | Provider licensing guard. **Material** |
 | `20261202090000_f003b_simulation_promotion_requires_resolved_sizing` | `assert_simulation_sizing_resolved` + `trg_assert_simulation_sizing_resolved` — **both absent** | **Financial enforcement. The most material unapplied item** |
-| `20261203020000_price_basis_and_instrument_identity` | new, in #406 | Stage 1-2 of the new workstream |
+| `20261203020000_price_basis_and_instrument_identity` | new, in #406 | Stage 1 of the new workstream. **Not a release prerequisite** |
+| `20261203030000_security_master_identity_tables` | new, in #406 | Stage 2 of the new workstream. **Not a release prerequisite** |
+
+Verified absent in production: `issuers`, `issuer_names`, `securities`,
+`security_relationships`, `assets.security_id`, `assets.listing_effective_from`.
+Verified present, so the migration's dependencies hold: `is_platform_admin()`
+and `platform_admins`.
 
 ### Class A / D / E / F
 
@@ -136,15 +143,29 @@ records — a negative from a pattern match is not a measurement.
 - **D (partially applied or materially different):** **none found.** Every
   Class B migration matched its committed intent on the objects I checked.
 - **E (superseded):** none.
-- **F (proposed, not implemented):** the issuer / security / listing tables and
-  the corporate action registry — designed in the architecture doc, not written.
+- **F (proposed, not implemented):** the **corporate action registry** only.
+  The issuer / security / listing tables moved from F to **Class C** — they are
+  now written, isolated-tested and in #406.
 
 ### Sequencing note
 
 `20261203020000` (mine) drops `price_history_cache_symbol_date_key` and adds
 `price_history_cache_price_basis_check`. `20261201090000` adds a differently
 named check constraint to the same table. **They do not conflict**, and either
-order works. Apply in version order regardless.
+order works. `20261203030000` touches neither table. Apply in version order
+regardless.
+
+### One forward-looking note on the policy guard
+
+Once `20261203030000` is applied and the posture is re-captured, the four new
+tables add SELECT policies whose `USING` is `true`. The policy guard classifies
+a caller-free `USING` as a finding, and **for a tenant table that would be
+correct**. For global reference data it is the intended posture, and
+`rating_scales` is already a known finding of exactly this shape.
+
+Expect the capture to need either an exemption entry or an accepted increase in
+`KNOWN_UNRESOLVED`. **I did not pre-add an exemption**, because exempting a
+table that does not exist yet is an unverifiable claim.
 
 ---
 
@@ -284,10 +305,49 @@ the rewired suite, each caught.
   security / listing tables, a corporate action registry, and **any FX at all**.
 - **`basis-compatibility.ts`** — one pure predicate, no arithmetic, asked by the
   existing authority. Three injections caught.
-- **`20261203020000`** — additive, backfills nothing, **26/26 on ephemeral
-  PostgreSQL**, and the harness **caught a real flaw in my own migration**: the
-  first draft kept the old `UNIQUE (symbol, date)`, which made the new
-  basis-aware index unusable.
+- **`20261203020000`** (Stage 1) — additive, backfills nothing, **26/26 on
+  ephemeral PostgreSQL**, and the harness **caught a real flaw in my own
+  migration**: the first draft kept the old `UNIQUE (symbol, date)`, which made
+  the new basis-aware index unusable.
+- **`20261203030000`** (Stage 2) — the four identity tables, **59/59 on
+  ephemeral PostgreSQL**, run **as the `anon` and `authenticated` roles** rather
+  than as `postgres`, because a superuser bypasses RLS entirely and
+  `FORCE ROW LEVEL SECURITY` does not change that.
+
+### What Stage 2 enforces in the schema, not in convention
+
+`relationship_type` is enumerated, never generic. A CHECK constraint makes
+`same_issuer_different_class` carry **no ratio in any of the three ratio
+columns**, so the database refuses to store a factor and **no reader can find
+one to misuse**. Conversely `convertible_class` and `depositary_receipt` must
+carry a ratio, because a DR with no ratio invites a 1:1 assumption that is
+wrong for most DRs.
+
+### Two flaws the Stage 2 harness found in my own tests
+
+1. **I asserted a plain user's UPDATE and DELETE would raise. They do not.**
+   Under RLS a false `USING` makes rows invisible to the statement, which then
+   succeeds having touched nothing. My first draft reported the policy as broken
+   when it was working. Fixed by asserting `ROW_COUNT` and the stored value.
+2. **My non-vacuity probe dropped the insert policy and expected the write to
+   succeed.** It did not — with RLS enabled and no INSERT policy the default is
+   deny, so dropping the only policy **closes the gate harder**. That probe
+   could never have distinguished a missing grant from a working policy. The
+   probe that does **replaces the predicate with `true`**.
+
+### A design correction, and an adjacent defect
+
+The architecture doc specified a third new column, `listing_status`. **It was
+not created**: the live CHECK on `assets.lifecycle_status` is already
+`active`/`renamed`/`delisted`/`unresolved`, which **is** listing lifecycle, so a
+second column would be two columns answering one question.
+
+Establishing that surfaced a pre-existing defect, **recorded unfixed**:
+`src/types/database.ts` declares `lifecycle_status` as
+`emerging`/`active`/`playing_out`/`played_out`/`invalidated`, a different
+vocabulary. **Production matches `identity.ts`, not `database.ts`.** The
+generated types file would let TypeScript accept `'emerging'`, which the
+database rejects, and reject `'delisted'`, which it requires.
 
 ---
 
@@ -300,7 +360,10 @@ the rewired suite, each caught.
 | #406 focused | 15 passed, 3 injections caught |
 | Bounded signal suites | 1,221 (`unit-node`) + 994 (`unit`) |
 | market-data suites | 470 passed |
-| Isolated PostgreSQL migration | **26/26** |
+| Isolated PostgreSQL, Stage 1 migration | **26/26** |
+| Isolated PostgreSQL, Stage 2 migration | **59/59**, run as `anon` and `authenticated` |
+| Committed `supabase/tests` suite, executed | **12/12**, injection caught |
+| `npm run guard:policies` | **PASS**, 14 known findings, **0 new** |
 | Typecheck | **8496**, exactly at ceiling; card surface **0** |
 | Lint on added lines | **0** findings |
 
@@ -314,9 +377,9 @@ the rewired suite, each caught.
 |---|---|
 | Remaining engineering work | **0** |
 | Implementations awaiting PR review | 0 |
-| **PRs awaiting merge** | **2** (#405, #404) |
-| Merged changes awaiting migrations | **4** (Class C above) |
-| **Migrations awaiting application** | **4** |
+| **PRs awaiting merge** | **5** (#405, #404, #407, #408, #409 — all 5/5 required checks green) |
+| Merged changes awaiting migrations | **3** (the release's own Class C) |
+| **Migrations awaiting application** | **5** (3 release, 2 new workstream) |
 | Edge Functions awaiting deployment | **1** (`market-news`, low severity) |
 | **Frontend awaiting publication** | **1** (the whole release) |
 | Configuration awaiting activation | 1 (`VITE_ACCESS_REQUEST_EMAIL`) |
@@ -327,11 +390,11 @@ the rewired suite, each caught.
 
 | Capability | State |
 |---|---|
-| Architecture assessment | **Designed, merged-pending (#406)** |
+| Architecture assessment | **Designed, PR open (#406)** |
 | Price basis identity + gate | **Implemented, isolated-tested, PR open** |
+| **Issuer / security / listing tables** | **Implemented, isolated-tested (59/59), RLS + DB suite, PR open** |
 | EODHD capability classification | **Not started** — needs decision D3 |
-| Issuer / security / listing tables | **Designed** |
-| Corporate action registry | **Designed** |
+| Corporate action registry | **Designed** — the next unattended piece |
 | Split reconciliation | **Not started** |
 | Research scope model | **Designed** |
 | Asset Workspace integration | **Not started** |
@@ -432,6 +495,7 @@ nothing on screen.**
 | `ZM`/`ZOOM` probable misidentification | Low, needs D2 |
 | `isin`/`figi`/`mic` empty on all 912; `exchange` missing on 507 | Data gap, not a code defect |
 | `AVB` close stale since 2026-08-24 | Low, a freshness fault |
+| **`src/types/database.ts` has the wrong `lifecycle_status` vocabulary** | **Low but real.** It declares `emerging`/`active`/`playing_out`/`played_out`/`invalidated`; production's CHECK is `active`/`renamed`/`delisted`/`unresolved`. TypeScript would accept `'emerging'` (DB rejects) and reject `'delisted'` (DB requires). `identity.ts` is correct. Found while designing Stage 2, **left unfixed** per scope discipline |
 
 ### Deployment dependencies
 
@@ -496,9 +560,9 @@ design.
 
 Within existing authorization, and without touching production:
 
-- Stage 2 of the workstream: the issuer / security / listing tables as an
-  additive migration with RLS, grants, a cross-org regression test, and
-  isolated PostgreSQL verification.
+- ~~Stage 2: the issuer / security / listing tables.~~ **Done** — in #406,
+  59/59 isolated checks, RLS with all four verbs, the DB suite executed and
+  injected.
 - Stage 4: the corporate action registry, with the idempotency constraint
   proven by a double-apply test.
 - Each as its own focused PR, pushed, with migrations prepared but **not
