@@ -5,6 +5,7 @@ import { useIsMobile } from '../../../hooks/useMediaQuery'
 import { OptionPicker } from '../../ui/OptionPicker'
 import { sumDayPnl, dayReturnPct } from '../../../lib/portfolio/day-pnl'
 import type { PortfolioHolding, NavigateHandler } from './portfolio-tab-types'
+import type { Position } from '../../../lib/portfolio/holdings'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -191,7 +192,18 @@ interface PositionsTabProps {
   portfolioId: string
   holdings: PortfolioHolding[] | undefined
   sortedHoldings: PortfolioHolding[]
+  /**
+   * The book's market value. No longer used to derive a weight here -- the
+   * weight is read from `bookPositions`, which shares this denominator by
+   * construction. Kept because the parent supplies it and a future header
+   * total should use THIS rather than re-summing the rows.
+   */
   totalValue: number
+  /**
+   * `asset_id` -> the canonical `Position` from `buildBook`. Current mark,
+   * market value and weight are READ from these; this tab derives none of them.
+   */
+  bookPositions: Map<string, Position>
   sortColumn: string
   sortDirection: 'asc' | 'desc'
   onSort: (column: string) => void
@@ -206,7 +218,7 @@ export function PositionsTab({
   portfolioId,
   holdings,
   sortedHoldings,
-  totalValue,
+  bookPositions,
   sortColumn,
   sortDirection,
   onSort,
@@ -235,8 +247,17 @@ export function PositionsTab({
     if (!sortedHoldings.length) return []
     return sortedHoldings.map(h => {
       const symbol = h.assets?.symbol || '?'
-      const shares = parseFloat(h.shares) || 0
-      const price = parseFloat(h.price) || 0
+      /*
+       * CURRENT valuation from the canonical book. Was `parseFloat(h.price)`,
+       * the carrying mark, over a carrying `totalValue`.
+       *
+       * `buildBook` already holds cash at par and already reports the resolved
+       * mark, so `shares * price === marketValue` holds by construction rather
+       * than by separate multiplications happening to agree.
+       */
+      const position = bookPositions.get(h.asset_id)
+      const shares = position?.shares ?? parseFloat(h.shares) ?? 0
+      const price = position?.price ?? 0
 
       // Cash is held at par: a dollar cost a dollar, so it cannot carry an
       // unrealised gain. Without this the row inherits whatever is in
@@ -247,10 +268,13 @@ export function PositionsTab({
       const isCash = CASH_SYMBOLS.has(symbol.toUpperCase())
       const avgCost = isCash ? 1 : (parseFloat(h.cost) || 0)
       const costBasis = isCash ? shares : shares * avgCost
-      const marketValue = shares * price
+      const marketValue = position?.marketValue ?? 0
+      // Historical by intent: `gainLoss` and `returnPct` compare the current
+      // mark against what was PAID, so `costBasis` keeps using `cost`.
       const gainLoss = isCash ? 0 : marketValue - costBasis
       const returnPct = isCash || costBasis <= 0 ? 0 : (gainLoss / costBasis) * 100
-      const weightPct = totalValue > 0 ? (marketValue / totalValue) * 100 : 0
+      // Read off the authority, so this tab holds no denominator of its own.
+      const weightPct = position?.weightPct ?? 0
       const q = quotes.get(symbol)
       // Cash does not move, which is a measurement. Everything else needs a
       // quote that actually carried a previous close — see `deriveChange`.
@@ -273,7 +297,7 @@ export function PositionsTab({
         priority: h.assets?.priority || null,
       }
     })
-  }, [sortedHoldings, quotes, totalValue])
+  }, [sortedHoldings, quotes, bookPositions])
 
   /*
    * ── Session summary, and what it refuses to claim ─────────────────────

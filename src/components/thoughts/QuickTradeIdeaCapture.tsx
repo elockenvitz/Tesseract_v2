@@ -28,6 +28,8 @@ import type { TradeAction } from '../../types/trading'
 import { inferProvenance, type Provenance } from '../../lib/provenance'
 import { ContextTagsInput, type ContextTag } from '../ui/ContextTagsInput'
 import { latestSnapshotRows } from '../../lib/holdings/latest-snapshot'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
+import { assetsOf, booksByPortfolio, currentValuation } from '../../lib/portfolio/book-marks'
 
 // Shape of a row returned by the duplicate-idea queries below. Kept loose
 // since we only project a handful of columns and don't need a full type.
@@ -514,54 +516,70 @@ export function QuickTradeIdeaCapture({
     queryFn: async () => {
       if (selectedPortfolioIds.length === 0 || !currentAssetId) return []
 
-      // Get holdings for the selected asset in all selected portfolios
-      const { data: assetHoldingsRaw, error: assetError } = await supabase
-        .from('portfolio_holdings')
-        .select('portfolio_id, shares, price, date')
-        .eq('asset_id', currentAssetId)
-        .in('portfolio_id', selectedPortfolioIds)
-      // portfolio_holdings is a series of dated snapshots; summing every row
-      // multiplies the total by the number of dates. See latest-snapshot.ts.
-      const assetHoldings = latestSnapshotRows(assetHoldingsRaw ?? [])
-
-      if (assetError) throw assetError
-
-      // Get total portfolio values for weight calculation
+      /*
+       * Every selected book, priced through the authority.
+       *
+       * This ran two queries and summed `shares * price` on the CARRYING
+       * price for the denominator, then computed the asset's own market value
+       * the same way. The weight shown in the capture panel therefore
+       * disagreed with the Portfolio page and with the recommendation this
+       * capture turns into.
+       *
+       * One query now -- the second was a subset of the first -- selecting
+       * `asset_id` and the symbol, which the authority needs to resolve a mark.
+       */
       const { data: allHoldingsRaw, error: allError } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id, shares, price, date')
+        .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol)')
         .in('portfolio_id', selectedPortfolioIds)
+
+      if (allError) throw allError
+
       // portfolio_holdings is a series of dated snapshots; summing every row
       // multiplies the total by the number of dates. See latest-snapshot.ts.
       const allHoldings = latestSnapshotRows(allHoldingsRaw ?? [])
 
-      if (allError) throw allError
+      const closes = await fetchLatestClosesForAssets(assetsOf(allHoldings)).catch(() => null)
 
-      // Calculate totals per portfolio
-      const portfolioTotals: Record<string, number> = {}
-      allHoldings?.forEach(h => {
-        portfolioTotals[h.portfolio_id] = (portfolioTotals[h.portfolio_id] || 0) + (h.shares * h.price)
-      })
+      // One clock reading, shared across every selected book.
+      const books = booksByPortfolio(allHoldings, { closes, now: Date.now() })
 
-      // Build result with context for each portfolio
       // TODO: Add benchmark weight when benchmark_holdings table is available
       return selectedPortfolioIds.map(portfolioId => {
-        const holding = assetHoldings?.find(h => h.portfolio_id === portfolioId)
-        const totalValue = portfolioTotals[portfolioId] || 0
-        const marketValue = holding ? holding.shares * holding.price : 0
-        const portfolioWeight = totalValue > 0 ? (marketValue / totalValue) * 100 : 0
-        const benchmarkWeight: number | null = null // TODO: fetch from benchmark_holdings when available
-        const activeWeight = benchmarkWeight !== null ? portfolioWeight - benchmarkWeight : null
+        const valuation = currentValuation(books, portfolioId, currentAssetId)
+        const book = books.get(portfolioId)
 
+        /*
+         * `benchmarkWeight` is a BENCHMARK-RELATIVE figure and `activeWeight`
+         * is the signed difference. Both are legitimately distinct from a
+         * current-market weight and are left exactly as they were; neither is
+         * affected by the basis correction.
+         */
+        const benchmarkWeight: number | null = null
+
+        if (!valuation) {
+          return {
+            portfolioId,
+            isOwned: false,
+            shares: 0,
+            marketValue: 0,
+            portfolioWeight: 0,
+            benchmarkWeight,
+            activeWeight: null,
+            totalPortfolioValue: book?.totalValue ?? 0,
+          }
+        }
+
+        const portfolioWeight = valuation.weightPct
         return {
           portfolioId,
-          isOwned: !!holding && holding.shares > 0,
-          shares: holding?.shares || 0,
-          marketValue,
+          isOwned: valuation.shares > 0,
+          shares: valuation.shares,
+          marketValue: valuation.marketValue,
           portfolioWeight,
           benchmarkWeight,
-          activeWeight,
-          totalPortfolioValue: totalValue,
+          activeWeight: benchmarkWeight !== null ? portfolioWeight - benchmarkWeight : null,
+          totalPortfolioValue: valuation.portfolioTotalValue,
         }
       })
     },

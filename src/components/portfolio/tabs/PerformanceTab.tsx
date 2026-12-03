@@ -5,6 +5,7 @@ import {
 } from 'recharts'
 import { supabase } from '../../../lib/supabase'
 import type { PortfolioHolding } from './portfolio-tab-types'
+import type { Position } from '../../../lib/portfolio/holdings'
 
 // ---------------------------------------------------------------------------
 // Props
@@ -13,7 +14,14 @@ import type { PortfolioHolding } from './portfolio-tab-types'
 interface PerformanceTabProps {
   portfolioId: string
   holdings: PortfolioHolding[] | undefined
+  /** The book's market value, from `buildBook` via the parent. */
   totalValue: number
+  /**
+   * `asset_id` -> the canonical `Position`. Current mark, market value and
+   * weight are READ from these. Period attribution stays on its own dated
+   * price series and does NOT use them.
+   */
+  bookPositions: Map<string, Position>
   totalReturn: number
   returnPercentage: number
 }
@@ -135,7 +143,9 @@ function calcMaxDrawdown(series: NavPoint[]): number {
 export function PerformanceTab({
   portfolioId,
   holdings,
-  totalValue,
+  // `totalValue` is still supplied by the parent but no longer read here: the
+  // weight comes from `bookPositions`, which already shares that denominator.
+  bookPositions,
   totalReturn,
   returnPercentage,
 }: PerformanceTabProps) {
@@ -153,16 +163,33 @@ export function PerformanceTab({
     return holdings.map(h => {
       const symbol = h.assets?.symbol || '?'
       const sector = h.assets?.sector || 'Unknown'
-      const shares = parseFloat(h.shares) || 0
-      const price = parseFloat(h.price) || 0
+      /*
+       * `mv`, `price` and `weight` are CURRENT-market figures and now come
+       * from the canonical book. They were `parseFloat(h.price)` over a
+       * carrying `totalValue`.
+       *
+       * `cost`, `cb` and `gl` stay HISTORICAL on purpose. `cb` is what the
+       * book paid and `gl` is the gain against it, so repricing the cost side
+       * at the current mark would collapse `gl` toward zero and quietly
+       * destroy the comparison. Only the market side of the subtraction moves
+       * to the authority.
+       *
+       * The period attribution further down (`shares * (endPrice -
+       * startPrice)`) is a HISTORICAL calculation over a dated price series
+       * and is deliberately left alone -- it is not a current-market figure
+       * and must not be repriced.
+       */
+      const position = bookPositions.get(h.asset_id)
+      const shares = position?.shares ?? parseFloat(h.shares) ?? 0
+      const price = position?.price ?? 0
       const cost = parseFloat(h.cost) || 0
-      const mv = shares * price
+      const mv = position?.marketValue ?? 0
       const cb = shares * cost
       const gl = mv - cb
-      const weight = totalValue > 0 ? (mv / totalValue) * 100 : 0
+      const weight = position?.weightPct ?? 0
       return { symbol, sector, shares, price, cost, mv, cb, gl, weight }
     })
-  }, [holdings, totalValue])
+  }, [holdings, bookPositions])
 
   // ── Total cost basis ───────────────────────────────────
   const totalCost = useMemo(() => holdingMetrics.reduce((s, h) => s + h.cb, 0), [holdingMetrics])

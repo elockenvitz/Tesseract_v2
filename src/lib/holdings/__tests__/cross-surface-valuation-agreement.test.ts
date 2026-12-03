@@ -61,6 +61,13 @@ import { currentBook } from '../portfolio-context'
 import { buildBaselineHoldings } from '../../trade-lab/baseline-holdings'
 import { basisFromBook } from '../../decisions/accept-sizing'
 import { weightHoldings } from '../../../../supabase/functions/_shared/portfolio-ideas'
+import {
+  booksByPortfolio,
+  currentValuation,
+  positionsByAsset,
+  sharesForTargetWeight,
+  weightForShares,
+} from '../../portfolio/book-marks'
 
 const BOOK = '5484b0a1-2577-48a9-9d5d-3dd7c70dd6e5'
 const BOOK_NAME = 'Concentrated Quality'
@@ -402,5 +409,249 @@ describe('Dashboard and Explore share one engine, and a split would show here', 
     expect(a.byPortfolio.get(BOOK)?.totalValue).toBeCloseTo(b.byPortfolio.get(BOOK)?.totalValue as number, 6)
     expect(a.positions.length).toBe(b.positions.length)
     expect(a.positions.length).toBe(QUANTITIES.length)
+  })
+})
+
+/*
+ * ── The six consumers that used to be carrying-basis ────────────────────────
+ *
+ * The three desktop Portfolio tabs read `positionsByAsset(buildBook(...))`.
+ * The three trade-idea surfaces read `booksByPortfolio` + `currentValuation`.
+ * Both paths are below, read exactly the way the components read them, so a
+ * future edit that reintroduced local arithmetic would stop agreeing here.
+ */
+describe('the Portfolio tabs read the book rather than deriving one', () => {
+  it('every tab figure comes from the canonical Position', () => {
+    const book = buildBook(BOOK, ROWS, MARKS)
+    const byAsset = positionsByAsset(book)
+
+    // The lookup the three tabs do. Guard the COUNT first: an empty map would
+    // make every assertion below vacuous.
+    expect(byAsset.size).toBe(QUANTITIES.length)
+
+    for (const q of QUANTITIES) {
+      const position = byAsset.get(q.id)
+      expect(position, `no canonical position for ${q.symbol}`).toBeTruthy()
+
+      // This is the invariant the tabs used to break: they multiplied
+      // `shares * parseFloat(h.price)` themselves, so the product could
+      // disagree with the market value beside it.
+      expect(
+        (position!.shares * position!.price),
+        `${q.symbol}: shares * mark must equal the reported market value`,
+      ).toBeCloseTo(position!.marketValue, 6)
+    }
+  })
+
+  it('and the weights they show sum to 100, against one denominator', () => {
+    const byAsset = positionsByAsset(buildBook(BOOK, ROWS, MARKS))
+    const sum = [...byAsset.values()].reduce((s, p) => s + p.weightPct, 0)
+    expect(sum).toBeCloseTo(100, 1)
+  })
+})
+
+describe('the trade-idea surfaces size against the canonical book', () => {
+  const books = () => booksByPortfolio(ROWS as never, MARKS)
+
+  it('reports the same total and weight as the Portfolio page', () => {
+    const portfolio = buildBook(BOOK, ROWS, MARKS)
+    const valuation = currentValuation(books(), BOOK, 'a-msft')
+
+    expect(valuation, 'MSFT is in the fixture, so this must resolve').toBeTruthy()
+    expect(valuation!.portfolioTotalValue).toBeCloseTo(portfolio.totalValue, 6)
+    expect(valuation!.weightPct).toBeCloseTo(
+      portfolio.positions.find(p => p.symbol === 'MSFT')!.weightPct, 6,
+    )
+    // The mark a share count is derived from must be the resolved one.
+    expect(valuation!.mark).toBeCloseTo(475.46, 6)
+    expect(valuation!.priceOrigin).toBe('stored_close')
+  })
+
+  it('ties the sizing mark to the book value, so a wrong mark cannot hide', () => {
+    /*
+     * This exists because the round-trip test below CANNOT catch a wrong mark:
+     * it converts both ways through the same `valuation`, so any mark
+     * round-trips to the target. Injecting the carrying price into
+     * `currentValuation` left that test green.
+     *
+     * `shares * mark === marketValue` is the invariant that does catch it,
+     * because `marketValue` comes from `buildBook` and the mark has to agree
+     * with it.
+     */
+    for (const q of QUANTITIES) {
+      const v = currentValuation(books(), BOOK, q.id)
+      expect(v, `${q.symbol} should resolve`).toBeTruthy()
+      expect(
+        v!.shares * v!.mark,
+        `${q.symbol}: the mark used for sizing disagrees with the book's market value`,
+      ).toBeCloseTo(v!.marketValue, 4)
+    }
+  })
+
+  it('keeps shares and weight mutually consistent in BOTH directions', () => {
+    /*
+     * The modals convert each way as the user types in either box. Before this
+     * change each direction was derived separately at the call site, so they
+     * could be written on different bases. A round trip is the assertion that
+     * they are one conversion.
+     */
+    const valuation = currentValuation(books(), BOOK, 'a-msft')!
+    const target = 18
+
+    const shares = sharesForTargetWeight(target, valuation)
+    expect(shares, 'a priced asset must yield a share count').not.toBeNull()
+
+    const backToWeight = weightForShares(shares as number, valuation)
+    // Whole shares, so the round trip lands within a rounding step rather
+    // than exactly. One share of MSFT is ~0.0007% of this book.
+    expect(backToWeight as number).toBeCloseTo(target, 3)
+  })
+
+  /*
+   * ── REGRESSION: the original defect, measured where it actually bites ─────
+   *
+   * A correction worth recording, because the obvious version of this test is
+   * misleading. The six surfaces computed `(shares * carryingPrice) /
+   * carryingTotal` -- carrying on BOTH halves. That is internally consistent,
+   * so the error is not the price gap; it is the DISPERSION between how far
+   * one holding's mark moved and how far the book's did. In `QUANTITIES` every
+   * symbol appreciated 17-35%, which nearly cancels: MSFT's carrying weight
+   * differs from its canonical weight by 0.101 points and the share conversion
+   * by 0.4%. A regression test built on that fixture would assert almost
+   * nothing.
+   *
+   * The 23%-too-many-shares figure came from a DIFFERENT defect -- sizing
+   * dividing a carrying numerator by a MARKET denominator, fixed separately --
+   * and must not be attributed to these six.
+   *
+   * Production's dispersion is high for a specific reason: most seeded rows
+   * carry `price == cost`, so they have not moved at all, while real marks
+   * have. This fixture reproduces that shape -- three unmoved positions beside
+   * two that moved -- which is where the carrying basis is materially wrong.
+   */
+  const DISPERSED = [
+    { id: 'd-msft', symbol: 'MSFT', shares: 94107, carrying: 385.20, close: 475.46 },
+    { id: 'd-lin', symbol: 'LIN', shares: 50123, carrying: 448.90, close: 523.75 },
+    // Seeded and unmoved: the close equals the carrying mark.
+    { id: 'd-v', symbol: 'V', shares: 90338, carrying: 318.25, close: 318.25 },
+    { id: 'd-brkb', symbol: 'BRK.B', shares: 58713, carrying: 425.80, close: 425.80 },
+    { id: 'd-cost', symbol: 'COST', shares: 34250, carrying: 912.40, close: 912.40 },
+    { id: 'd-cash', symbol: 'CASH_USD', shares: 7500014, carrying: 1, close: null },
+  ]
+  const DISPERSED_BOOK = 'book-dispersed'
+  const DISPERSED_ROWS = DISPERSED.map(q => ({
+    portfolio_id: DISPERSED_BOOK,
+    asset_id: q.id,
+    date: TODAY,
+    shares: q.shares,
+    price: q.carrying,
+    cost: q.carrying,
+    assets: { id: q.id, symbol: q.symbol, current_symbol: null, company_name: q.symbol, sector: 'Technology' },
+    portfolios: { id: DISPERSED_BOOK, name: DISPERSED_BOOK },
+  })) as never[]
+  const DISPERSED_MARKS = {
+    closes: new Map(
+      DISPERSED.filter(q => q.close != null).map(q => [q.symbol, { close: q.close as number, date: TODAY }]),
+    ),
+    now: NOW,
+  } as never
+
+  it('REGRESSION: the carrying weight is materially wrong under real dispersion', () => {
+    const carrying = buildBook(DISPERSED_BOOK, DISPERSED_ROWS, {})
+    const market = buildBook(DISPERSED_BOOK, DISPERSED_ROWS, DISPERSED_MARKS)
+
+    // Self-check: the two bases must actually differ on this fixture, or the
+    // assertion below proves nothing.
+    expect(market.totalValue).toBeGreaterThan(carrying.totalValue)
+
+    const carryingWeight = carrying.positions.find(p => p.symbol === 'MSFT')!.weightPct
+    const canonicalWeight = market.positions.find(p => p.symbol === 'MSFT')!.weightPct
+
+    // MSFT moved while three of its peers did not, so the carrying basis
+    // UNDERSTATES it. This is the shape of the production report: a position
+    // shown several points lighter than the book actually holds.
+    expect(canonicalWeight).toBeGreaterThan(carryingWeight)
+    expect(canonicalWeight - carryingWeight).toBeGreaterThan(1)
+  })
+
+  it('REGRESSION: the carrying conversion buys the wrong number of shares', () => {
+    /*
+     * The old conversion, reproduced exactly:
+     *   Math.round((weight / 100) * carryingTotal / carryingPrice)
+     *
+     * Asserting the two answers DIFFER is the point. An equality assertion
+     * against the canonical value would pass under either implementation.
+     */
+    const carrying = buildBook(DISPERSED_BOOK, DISPERSED_ROWS, {})
+    const carryingMsft = carrying.positions.find(p => p.symbol === 'MSFT')!
+    const books2 = booksByPortfolio(DISPERSED_ROWS as never, DISPERSED_MARKS)
+    const valuation = currentValuation(books2, DISPERSED_BOOK, 'd-msft')!
+    const target = 18
+
+    const oldShares = Math.round(((target / 100) * carrying.totalValue) / carryingMsft.price)
+    const newShares = sharesForTargetWeight(target, valuation)!
+
+    // The carrying total understates the book by more than the carrying price
+    // understates MSFT, so the old path bought too FEW shares here. The
+    // direction depends on dispersion; the magnitude is what matters.
+    expect(oldShares).not.toBe(newShares)
+    expect(Math.abs(oldShares - newShares) / newShares).toBeGreaterThan(0.05)
+
+    // And the honest statement of the defect: the old quantity, valued at the
+    // real mark, does NOT achieve the weight that was asked for.
+    const achieved = weightForShares(oldShares, valuation)!
+    expect(Math.abs(achieved - target)).toBeGreaterThan(0.5)
+
+    // While the canonical quantity does, to within one whole share.
+    expect(weightForShares(newShares, valuation)!).toBeCloseTo(target, 3)
+  })
+
+  it('refuses to size an asset the authority could not price', () => {
+    /*
+     * "Missing or inappropriate marks do not silently produce actionable
+     * quantities." An unheld or unpriceable asset must return null, not 0 and
+     * not a quantity derived from a stale number.
+     */
+    expect(currentValuation(books(), BOOK, 'a-not-held')).toBeNull()
+    expect(currentValuation(books(), 'no-such-book', 'a-msft')).toBeNull()
+
+    const valuation = currentValuation(books(), BOOK, 'a-msft')!
+    expect(sharesForTargetWeight(18, { ...valuation, mark: 0 })).toBeNull()
+    expect(sharesForTargetWeight(18, { ...valuation, portfolioTotalValue: 0 })).toBeNull()
+    expect(weightForShares(1000, { ...valuation, mark: 0 })).toBeNull()
+    expect(sharesForTargetWeight(Number.NaN, valuation)).toBeNull()
+  })
+
+  it('holds cash at par and still gives every book its own denominator', () => {
+    /*
+     * The modals size across SEVERAL books at once, which is the reason
+     * `booksByPortfolio` exists. A single shared denominator is the
+     * holdings-collapse defect class, so two books must not pool.
+     */
+    const OTHER = 'book-two'
+    const otherRows = QUANTITIES.slice(0, 5).map(q => ({
+      portfolio_id: OTHER,
+      asset_id: q.id,
+      date: TODAY,
+      shares: Math.round(q.shares / 2),
+      price: q.carrying,
+      cost: q.carrying,
+      assets: { id: q.id, symbol: q.symbol, current_symbol: null, company_name: q.company, sector: q.sector },
+      portfolios: { id: OTHER, name: OTHER },
+    }))
+
+    const multi = booksByPortfolio([...(ROWS as never[]), ...otherRows] as never, MARKS)
+    expect(multi.size).toBe(2)
+
+    const one = multi.get(BOOK)!
+    const two = multi.get(OTHER)!
+    expect(one.totalValue).toBeCloseTo(buildBook(BOOK, ROWS, MARKS).totalValue, 6)
+    // If the books pooled, both would report the combined total.
+    expect(two.totalValue).toBeLessThan(one.totalValue)
+
+    // Cash is par on the canonical path too.
+    const cash = currentValuation(multi, BOOK, 'a-cash')!
+    expect(cash.mark).toBeCloseTo(1, 6)
+    expect(cash.marketValue).toBeCloseTo(7500014, 6)
   })
 })
