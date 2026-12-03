@@ -442,9 +442,17 @@ already written. Measured across production:
 | | |
 |---|---|
 | Simulations holding a baseline | **31** |
-| More than 90% on the carrying basis | **20** |
-| Oldest | 2025-11-26 |
+| More than 90% of rows priced off the latest close | **27** |
+| …of which trade-free drafts, safely recreatable | **17** |
+| …drafts with trades, do not reprice | **9** |
+| …completed, never touch | **1**, 2025-11-26 |
 | Baselines with an inflated position count | **0** |
+
+**Correction to this table.** It previously read "20 on the carrying basis".
+That came from a query testing a `cost` key, and `baseline_holdings` has no
+`cost` key: its rows carry `as_of, asset_id, company_name, price, sector,
+shares, symbol, value, weight`. The test measured nothing. The figures above
+compare each row's `price` against the latest `price_history_cache` close.
 
 So: **every Trade Lab capture must use a simulation created after #398
 deploys.** No existing simulation is safe to film, including the stray
@@ -463,21 +471,33 @@ defect rather than a display one.
 Fixed in #401, which also adds the cross-surface agreement test and a
 structural guard that fails when a new unregistered valuation engine appears.
 
-### Four surfaces to keep off camera until their defect closes
+### Surfaces to keep off camera, and when each clears
 
-The guard in #401 found these. They are registered and **unfixed**, because a
-coordinated edit across the main Portfolio page and the trade-entry path is
-not a release-eve change.
+**Updated: #403 corrects the first two.** They are no longer registered gaps;
+the exception count went from 6 to 0. They stay off camera only until the
+frontend is published, because nothing is deployed yet.
 
-| Keep off camera | Why |
-|---|---|
-| The desktop Portfolio tab's **Overview / Positions / Performance** | weights computed inline from `parseFloat(h.price)` over a carrying total from `PortfolioTab.tsx:360`. Internally consistent, so nothing on the tab contradicts itself, but it disagrees with every other surface |
-| **Add / Detail / Quick** trade-idea capture | same carrying basis. `TradeIdeaDetailModal:660` also converts a share count to a weight at the carrying price, so a typed target weight implies the wrong quantity |
-| **Any pre-existing simulation** | carrying-basis baseline, persisted |
-| **Any seeded pilot org book** | 12 of 35 template symbols mis-sized by >=2x in both directions |
+| Keep off camera | Why | Clears at |
+|---|---|---|
+| The desktop Portfolio tab's **Overview / Positions / Performance** | weights computed inline from `parseFloat(h.price)` over a carrying total from `PortfolioTab.tsx:360` | **step 6a** |
+| **Add / Detail / Quick** trade-idea capture | same carrying basis, plus two marks that could become quantities: an unheld asset sized off an unordered `portfolio_holdings.price`, and a pair leg sized off undated `assets.current_price` | **step 6a** |
+| **Any pre-existing simulation** | carrying-basis baseline, **persisted** — the code fix does not reach it | **step 6a + a NEW simulation** |
+| **Any seeded pilot org book** | 12 of 35 template symbols mis-sized by >=2x in both directions | step 5e, undecided |
+
+After step 6 only the last two remain, and both are data rather than code.
+
+**A correction to the "23%" figure above.** That belongs to #401's defect —
+sizing dividing a carrying numerator by a **market** denominator. The six
+surfaces in this table were carrying on *both* halves, which is internally
+consistent, so their error is the dispersion between one holding's move and the
+book's, not the price gap. Measured: on a fixture where every symbol rose
+17-35% the weight error is **0.101 points** and the share error **0.4%**; on a
+fixture matching production, where most seeded rows have not moved at all, the
+weight error exceeds **1 point** and the share error **5%**. Do not quote 23%
+for these.
 
 The Explore / Research surfaces, the Portfolio **lens**, the asset workspace
-and the decision narrative are unaffected by all four and remain the strongest
+and the decision narrative are unaffected by all of it and remain the strongest
 material.
 
 ### Capture availability, by production operation
