@@ -61,6 +61,15 @@ measured:
   touched by a bulk backfill on 2026-11-16.
 - The table has no `status`, `is_draft` or `completed_at` column.
 
+**Re-verified read-only on 2026-12-03, before this correction was replayed onto
+`main`.** The table has since grown to **13 rows**, so the heading's "nine" now
+describes a subset rather than the whole table. Everything above still holds of
+those nine exactly as written: 9 with `reviewed_at` NULL, the same 9 with
+`decision_quality` / `sizing_quality` / `process_note` NULL, the same three
+`yes` / one `no` / five `unknown` split, and the same six with
+`subject_type = 'unknown'` and no `organization_id`. The four newer rows all
+carry a `reviewed_at`, which is the behaviour the product is supposed to have.
+
 **A NULL `reviewed_at` is an unrecorded timestamp, and that is all it is.** It
 does not establish that a review was never completed; it is equally consistent
 with a review that was finished and whose timestamp was never written. An
