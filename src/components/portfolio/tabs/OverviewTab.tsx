@@ -7,6 +7,7 @@ import { usePendingRationaleCount } from '../../../hooks/useTradeJournal'
 import { supabase } from '../../../lib/supabase'
 import { sumDayPnl, dayReturnPct } from '../../../lib/portfolio/day-pnl'
 import type { PortfolioHolding, CombinedUniverse, NavigateHandler } from './portfolio-tab-types'
+import type { Position } from '../../../lib/portfolio/holdings'
 
 // ---------------------------------------------------------------------------
 // Props
@@ -17,6 +18,12 @@ interface OverviewTabProps {
   holdings: PortfolioHolding[] | undefined
   notes: any[] | undefined
   totalValue: number
+  /**
+   * `asset_id` -> the canonical `Position` from `buildBook`, supplied by
+   * `PortfolioTab`. Current market value and weight are READ from these; this
+   * tab derives neither.
+   */
+  bookPositions: Map<string, Position>
   totalReturn: number
   returnPercentage: number
   teamCount: number
@@ -135,6 +142,7 @@ export function OverviewTab({
   holdings,
   notes,
   totalValue,
+  bookPositions,
   totalReturn,
   returnPercentage,
   teamCount,
@@ -178,10 +186,28 @@ export function OverviewTab({
     if (!holdings?.length) return []
     return holdings.map(h => {
       const symbol = h.assets?.symbol || '?'
-      const shares = parseFloat(h.shares) || 0
-      const price = parseFloat(h.price) || 0
+      /*
+       * CURRENT valuation comes from the canonical book, not from this row.
+       *
+       * This used `price = parseFloat(h.price)`, the carrying mark, and
+       * divided by a carrying `totalValue`. Internally consistent -- nothing on
+       * this tab contradicted anything else on it -- and on a different basis
+       * from Explore, the Portfolio lens, the asset workspace and ACT AI.
+       *
+       * `position.price` is the RESOLVED mark, and `shares * mark ===
+       * marketValue` holds by construction in `buildBook`, so the three
+       * figures below cannot drift apart.
+       */
+      const position = bookPositions.get(h.asset_id)
+      const shares = position?.shares ?? parseFloat(h.shares) ?? 0
+      const price = position?.price ?? 0
+      const mv = position?.marketValue ?? 0
+      /*
+       * Cost basis stays HISTORICAL. `cost` is what the book paid; repricing it
+       * at the current mark would make `gainLoss` and `returnPct` meaningless,
+       * since both exist precisely to compare the two.
+       */
       const cost = parseFloat(h.cost) || 0
-      const mv = shares * price
       const cb = shares * cost
       const gl = mv - cb
       const ret = cb > 0 ? (gl / cb) * 100 : 0
@@ -194,13 +220,15 @@ export function OverviewTab({
         symbol, companyName: h.assets?.company_name || '',
         sector: h.assets?.sector || 'Unknown',
         shares, price, cost, marketValue: mv,
-        weight: totalValue > 0 ? (mv / totalValue) * 100 : 0,
+        // Read off the authority rather than re-divided here, so this tab
+        // cannot hold a denominator of its own.
+        weight: position?.weightPct ?? 0,
         gainLoss: gl, returnPct: ret,
         dayChange: dc, dayChangePct: dcp, dayPnl: dc == null ? null : shares * dc,
         processStage: h.assets?.process_stage, thesisAge,
       }
     }).sort((a, b) => b.weight - a.weight)
-  }, [holdings, quotes, totalValue])
+  }, [holdings, quotes, bookPositions])
 
   // ── YTD metrics ──────────────────────────────────────────
   // TODO: Wire to portfolio_nav_history for true YTD (Jan 1 NAV snapshot).

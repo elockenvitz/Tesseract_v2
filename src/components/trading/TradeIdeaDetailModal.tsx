@@ -76,6 +76,15 @@ import { ThesesDebatePanel } from './ThesesDebatePanel'
 import { useThesisCounts, useTheses } from '../../hooks/useTheses'
 import { LinkedResearchSection } from './LinkedResearchSection'
 import { latestSnapshotRows } from '../../lib/holdings/latest-snapshot'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
+import type { Book } from '../../lib/portfolio/holdings'
+import {
+  assetsOf,
+  booksByPortfolio,
+  currentValuation,
+  sharesForTargetWeight,
+  weightForShares,
+} from '../../lib/portfolio/book-marks'
 
 type ModalTab = 'details' | 'debate' | 'discussion' | 'decisions' | 'activity'
 
@@ -463,20 +472,39 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
       // Get current prices from assets table for all leg assets
       const { data: assetPrices, error: priceError } = await supabase
         .from('assets')
-        .select('id, current_price')
+        // `symbol` so the stored close can be resolved; `current_symbol` so a
+        // renamed ticker still resolves. `current_price` is deliberately NOT
+        // selected any more -- see the comment below.
+        .select('id, symbol, current_symbol')
         .in('id', pairTradeLegAssetIds)
 
       if (priceError) throw priceError
 
-      // Build price map
+      /*
+       * The mark for a leg the book does not hold.
+       *
+       * This was `assets.current_price`, which the pricing authority REFUSES
+       * for a valuation: it carries no timestamp, so nothing can say when it
+       * was true, and it is null for most of the asset table. Sizing a leg off
+       * it produced an actionable share count from a number nobody can date.
+       *
+       * It now reads the same stored closes the authority reads, keyed by
+       * symbol. A leg with no close stays at 0 and the conversion helpers
+       * refuse, which is the honest outcome.
+       */
+      const legCloses = await fetchLatestClosesForAssets(assetPrices ?? []).catch(() => null)
       const priceMap: Record<string, number> = {}
       assetPrices?.forEach(a => {
-        priceMap[a.id] = a.current_price || 0
+        const raw = a.symbol ? legCloses?.get(a.symbol)?.close : null
+        const close = raw == null ? NaN : Number(raw)
+        priceMap[a.id] = Number.isFinite(close) && close > 0 ? close : 0
       })
 
       // Get holdings for leg assets in the portfolio (if portfolio exists)
       let assetHoldings: { asset_id: string; shares: number; price: number }[] = []
       let portfolioAum = 0
+      // The canonical books, filled below when a portfolio is in play.
+      let books = new Map<string, Book>()
 
       if (pairTradePortfolioId) {
         const { data: holdingsRaw, error: holdingsError } = await supabase
@@ -491,24 +519,43 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
         if (holdingsError) throw holdingsError
         assetHoldings = holdings || []
 
-        // Get total portfolio value (AUM)
+        /*
+         * The book, priced through the authority.
+         *
+         * `portfolioAum` was `sum(shares * price)` on the CARRYING price, and
+         * each leg's weight below divided a carrying numerator into it. Both
+         * now come from `buildBook`, so this modal agrees with the Portfolio
+         * page and with recommendation sizing.
+         *
+         * `asset_id` and the symbol are selected because the authority
+         * resolves a mark by symbol.
+         */
         const { data: allHoldingsRaw, error: allError } = await supabase
           .from('portfolio_holdings')
-          .select('shares, price, date')
+          .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol)')
           .eq('portfolio_id', pairTradePortfolioId)
+
+        if (allError) throw allError
+
         // portfolio_holdings is a series of dated snapshots; summing every row
         // multiplies the total by the number of dates. See latest-snapshot.ts.
         const allHoldings = latestSnapshotRows(allHoldingsRaw ?? [])
 
-        if (allError) throw allError
+        const closes = await fetchLatestClosesForAssets(assetsOf(allHoldings)).catch(() => null)
 
-        portfolioAum = allHoldings?.reduce((sum, h) => sum + (h.shares * h.price), 0) || 0
+        // One clock reading for the book.
+        books = booksByPortfolio(allHoldings, { closes, now: Date.now() })
+        portfolioAum = books.get(pairTradePortfolioId)?.totalValue ?? 0
       }
 
       // Build holdings map by asset_id, using asset prices as fallback
       const holdingsMap: Record<string, { shares: number; price: number; weight: number; marketValue: number }> = {}
 
-      // First, add entries for all leg assets with prices from assets table
+      /*
+       * Legs the book does not hold, marked at the stored close for the leg's
+       * symbol -- the same basis as a held line, rather than at a carrying
+       * price or an undated `current_price`.
+       */
       pairTradeLegAssetIds.forEach(assetId => {
         const price = priceMap[assetId] || 0
         holdingsMap[assetId] = {
@@ -519,15 +566,30 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
         }
       })
 
-      // Then overlay with actual holdings data if available
+      /*
+       * Held legs, read off the canonical book. `shares * price ===
+       * marketValue` and the weight shares the book's denominator, both by
+       * construction rather than by this loop's arithmetic.
+       */
       assetHoldings?.forEach(h => {
-        const price = h.price || priceMap[h.asset_id] || 0
-        const marketValue = h.shares * price
+        const valuation = currentValuation(books, pairTradePortfolioId, h.asset_id)
+        if (!valuation) {
+          // Held but unpriceable. Keep the stored-close fallback for the mark
+          // and leave the weight at 0 rather than deriving one from a mark the
+          // authority refused.
+          holdingsMap[h.asset_id] = {
+            shares: h.shares,
+            price: priceMap[h.asset_id] || 0,
+            marketValue: 0,
+            weight: 0,
+          }
+          return
+        }
         holdingsMap[h.asset_id] = {
-          shares: h.shares,
-          price,
-          marketValue,
-          weight: portfolioAum > 0 ? (marketValue / portfolioAum) * 100 : 0,
+          shares: valuation.shares,
+          price: valuation.mark,
+          marketValue: valuation.marketValue,
+          weight: valuation.weightPct,
         }
       })
 
@@ -585,7 +647,12 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
     const price = holding?.price || 0
     const portfolioAum = pairTradeHoldings?.portfolioAum || 0
     const benchWeight = 0 // TODO: fetch from benchmark
-    const benchShares = (price > 0 && portfolioAum > 0) ? Math.round((benchWeight / 100) * portfolioAum / price) : 0
+    // Same helper as the editor, so the benchmark delta and the target it is
+    // subtracted from cannot be on different bases.
+    const benchShares = sharesForTargetWeight(benchWeight, {
+      mark: price,
+      portfolioTotalValue: portfolioAum,
+    }) ?? 0
 
     switch (pairTradeSizingMode) {
       case 'absolute':
@@ -636,13 +703,20 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
           absoluteWeight = benchWeight + numValue
           break
       }
-      // Auto-calculate shares from absolute weight
-      if (absoluteWeight !== null && portfolioAum > 0 && price > 0) {
-        absoluteShares = Math.round((absoluteWeight / 100) * portfolioAum / price)
+      // Weight -> shares, at the canonical mark and denominator. Returns null
+      // rather than a quantity when either is missing.
+      if (absoluteWeight !== null) {
+        absoluteShares = sharesForTargetWeight(absoluteWeight, {
+          mark: price,
+          portfolioTotalValue: portfolioAum,
+        })
       }
     } else {
       // Convert input to absolute shares based on sizing mode
-      const benchShares = (price > 0 && portfolioAum > 0) ? Math.round((benchWeight / 100) * portfolioAum / price) : 0
+      const benchShares = sharesForTargetWeight(benchWeight, {
+        mark: price,
+        portfolioTotalValue: portfolioAum,
+      }) ?? 0
 
       switch (pairTradeSizingMode) {
         case 'absolute':
@@ -655,9 +729,12 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
           absoluteShares = benchShares + numValue
           break
       }
-      // Auto-calculate weight from absolute shares
-      if (absoluteShares !== null && portfolioAum > 0 && price > 0) {
-        absoluteWeight = (absoluteShares * price / portfolioAum) * 100
+      // Shares -> weight, at the SAME mark and denominator as the inverse.
+      if (absoluteShares !== null) {
+        absoluteWeight = weightForShares(absoluteShares, {
+          mark: price,
+          portfolioTotalValue: portfolioAum,
+        })
       }
     }
 
@@ -893,38 +970,60 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
 
       if (assetError) throw assetError
 
-      // Get total portfolio values for weight calculation
+      /*
+       * Every linked book, priced through the authority.
+       *
+       * `portfolioTotals` summed `shares * price` on the CARRYING price and
+       * the asset's own `marketValue` was computed the same way, so the weight
+       * shown here round-tripped against the share box while disagreeing with
+       * the Portfolio page. The share count written into the recommendation is
+       * derived from this `price` and this `totalPortfolioValue`, so it was an
+       * actionable error, not a display one.
+       */
       const { data: allHoldingsRaw, error: allError } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id, shares, price, date')
+        .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol)')
         .in('portfolio_id', linkedPortfolioIds)
+
+      if (allError) throw allError
+
       // portfolio_holdings is a series of dated snapshots; summing every row
       // multiplies the total by the number of dates. See latest-snapshot.ts.
       const allHoldings = latestSnapshotRows(allHoldingsRaw ?? [])
 
-      if (allError) throw allError
+      const closes = await fetchLatestClosesForAssets(assetsOf(allHoldings)).catch(() => null)
 
-      // Calculate totals per portfolio
-      const portfolioTotals: Record<string, number> = {}
-      allHoldings?.forEach(h => {
-        portfolioTotals[h.portfolio_id] = (portfolioTotals[h.portfolio_id] || 0) + (h.shares * h.price)
-      })
+      // One clock reading, shared across every linked book.
+      const books = booksByPortfolio(allHoldings, { closes, now: Date.now() })
 
-      // Build result with context for each portfolio
       return linkedPortfolioIds.map(portfolioId => {
-        const holding = assetHoldings?.find(h => h.portfolio_id === portfolioId)
-        const totalValue = portfolioTotals[portfolioId] || 0
-        const marketValue = holding ? holding.shares * holding.price : 0
-        const weight = totalValue > 0 ? (marketValue / totalValue) * 100 : 0
+        const valuation = currentValuation(books, portfolioId, assetId)
+        const book = books.get(portfolioId)
+
+        if (!valuation) {
+          // Not held, or unpriceable. The denominator still comes from the
+          // book so a NEW position sizes against a correct total.
+          return {
+            portfolioId,
+            shares: 0,
+            price: 0,
+            weight: 0,
+            marketValue: 0,
+            totalPortfolioValue: book?.totalValue ?? 0,
+            isOwned: false,
+          }
+        }
 
         return {
           portfolioId,
-          shares: holding?.shares || 0,
-          price: holding?.price || 0,
-          weight,
-          marketValue,
-          totalPortfolioValue: totalValue,
-          isOwned: (holding?.shares || 0) > 0,
+          shares: valuation.shares,
+          // The resolved mark. `shares * price === marketValue` by
+          // construction in `buildBook`.
+          price: valuation.mark,
+          weight: valuation.weightPct,
+          marketValue: valuation.marketValue,
+          totalPortfolioValue: valuation.portfolioTotalValue,
+          isOwned: valuation.shares > 0,
         }
       })
     },
@@ -1358,9 +1457,11 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
     const price = holding?.price || 0
     const totalPortfolioValue = holding?.totalPortfolioValue || 0
     const benchWeight = 0 // TODO: fetch from benchmark
-    const benchShares = (price > 0 && totalPortfolioValue > 0)
-      ? Math.round((benchWeight / 100) * totalPortfolioValue / price)
-      : 0
+    // Same helper, same reason.
+    const benchShares = sharesForTargetWeight(benchWeight, {
+      mark: price,
+      portfolioTotalValue: totalPortfolioValue,
+    }) ?? 0
 
     switch (sizingMode) {
       case 'absolute':
@@ -1417,16 +1518,20 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
           absoluteWeight = benchWeight + numValue
           break
       }
-      // Auto-calculate shares from absolute weight
-      if (absoluteWeight !== null && totalPortfolioValue > 0 && price > 0) {
-        absoluteShares = Math.round((absoluteWeight / 100) * totalPortfolioValue / price)
+      // Weight -> shares, at the canonical mark and denominator.
+      if (absoluteWeight !== null) {
+        absoluteShares = sharesForTargetWeight(absoluteWeight, {
+          mark: price,
+          portfolioTotalValue: totalPortfolioValue,
+        })
       }
     } else {
       // Convert input to absolute shares based on sizing mode
       const currentShares = holding?.shares || 0
-      const benchShares = (price > 0 && totalPortfolioValue > 0)
-        ? Math.round((benchWeight / 100) * totalPortfolioValue / price)
-        : 0
+      const benchShares = sharesForTargetWeight(benchWeight, {
+        mark: price,
+        portfolioTotalValue: totalPortfolioValue,
+      }) ?? 0
 
       switch (sizingMode) {
         case 'absolute':
@@ -1439,9 +1544,12 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
           absoluteShares = benchShares + numValue
           break
       }
-      // Auto-calculate weight from absolute shares
-      if (absoluteShares !== null && totalPortfolioValue > 0 && price > 0) {
-        absoluteWeight = (absoluteShares * price / totalPortfolioValue) * 100
+      // Shares -> weight, at the SAME mark and denominator as the inverse.
+      if (absoluteShares !== null) {
+        absoluteWeight = weightForShares(absoluteShares, {
+          mark: price,
+          portfolioTotalValue: totalPortfolioValue,
+        })
       }
     }
 

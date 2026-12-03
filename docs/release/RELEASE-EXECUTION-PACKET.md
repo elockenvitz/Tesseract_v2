@@ -5,8 +5,9 @@ report, the acceptance gate and the stabilization packet in sequence. Those
 still hold the per-finding evidence; nothing here asks you to reconstruct an
 order from them.
 
-Written 2026-12-02. Every figure in it was measured, not estimated, and where
-something is unverified it says so.
+Written 2026-12-02, updated the same evening after the valuation-consumer
+correction. Every figure in it was measured, not estimated, and where something
+is unverified it says so.
 
 ---
 
@@ -14,12 +15,18 @@ something is unverified it says so.
 
 | | |
 |---|---|
-| Release candidate | `main` at the tip after #401 merges. Integrated and swept whole: **885 files, 15,957 tests, 0 failures** on the eight-PR candidate, plus 472 in the valuation suites after #401 |
-| Merged today | #388, #390, #391, #392, #393, #394, #395, #397, #398, #399, #400 |
-| Open and green | #401 — cross-surface valuation agreement + the sizing basis fix |
+| Release candidate | `main` at the tip after **#403** merges |
+| Merged | #388, #390, #391, #392, #393, #394, #395, #397, #398, #399, #400, **#401**, **#402** |
+| Open | **#403** — the six remaining valuation consumers |
+| Suites on the candidate | **889 files, 16,010 tests, 0 failures** across both vitest projects |
+| Typecheck | 8496 repo-wide (ceiling lowered from 8532), card-surface **0** |
 | Production writes performed | **one**, unintended, disclosed in step 2 |
 | Production reads | read-only throughout; `transaction_read_only = on` verified by read, never by attempting a write |
-| Netlify | **still locked.** Live deploy is `a319ec89` from 2026-12-01. Eleven merges today published **nothing** |
+| Netlify | **still locked.** Live deploy is `a319ec89` from 2026-12-01. Thirteen merges published **nothing** |
+
+**The known-gap ledger is now empty.** `no-new-valuation-engine.test.ts` opened
+at six registered carrying-basis surfaces; #403 takes it to **0** and asserts
+the empty list, so a new gap has to be written into the allowlist to pass CI.
 
 ---
 
@@ -30,7 +37,7 @@ film before step 5.**
 
 | # | Step | Risk | Time | Unblocks |
 |---|---|---|---|---|
-| 0 | Confirm read-only, then approve #401 | none | 2 min | the valuation property |
+| 0 | Confirm read-only, then merge #403 | none | 2 min | the last six valuation consumers |
 | 1 | Verified backup prerequisite | none | 2 min | permission for steps 4–7 |
 | 2 | Remediate the accidental Workbench | low DML | 5 min | Trade Lab captures |
 | 3 | Dry-run the migration workflow | **none** | 5 min | confidence in step 4–5 tooling |
@@ -42,7 +49,7 @@ film before step 5.**
 
 ---
 
-## Step 0 — Read-only check, then approve #401
+## Step 0 — Read-only check, then merge #403
 
 ```sql
 select current_setting('transaction_read_only') as read_only;
@@ -53,19 +60,50 @@ select current_setting('transaction_read_only') as read_only;
 
 - [ ] Returned `on`
 
-**Then approve #401.** It is green on all five required checks. It does two
-things:
+**#401 and #402 are merged.** #401 fixed the approval path: recommendation
+sizing computed a weight as carrying-price ÷ market-total, two bases in one
+division, reporting MSFT at **19.33%** against a book holding **23.87%** and
+converting a target weight into shares at **385.20** instead of **475.46** —
+roughly **23% too many shares** on a real approval.
 
-1. **Fixes a defect in the approval path.** Recommendation sizing computed a
-   weight as carrying-price ÷ market-total — two bases in one division. On
-   Concentrated Quality it reported MSFT at **19.33%** against a book holding
-   **23.87%**, and converted a target weight into shares at **385.20** instead
-   of **475.46**: roughly **23% too many shares** on a real approval.
-2. **Proves the property** across Portfolio, Explore/Research, Dashboard,
-   Trade Lab, recommendation sizing and ACT AI, and adds a structural guard
-   that fails when an unregistered seventh engine appears.
+**#403 is the remaining work.** It routes the last six consumers — the three
+desktop Portfolio tabs and the three trade-idea entry surfaces — through
+`buildBook`.
 
-- [ ] #401 approved and merged
+### What #403 fixes, and a correction to the earlier report
+
+All six computed `(shares × carryingPrice) / carryingTotal` — the carrying
+basis on *both* halves. That is internally consistent, which is why nobody
+caught it: no number on a Portfolio tab contradicted another number on that
+tab, and the weight box and share box in a modal round-tripped correctly
+against each other.
+
+So the error is **not** the price gap. It is the dispersion between how far one
+holding's mark has moved and how far the book's has:
+
+| Fixture | MSFT weight error | Share-conversion error |
+|---|---|---|
+| Balanced, every symbol +17–35% | **0.101 pts** | 0.4% |
+| Dispersed, 3 of 5 unmoved — as production is | **>1 pt** | **>5%** |
+
+**The 23% figure belongs to #401's defect, not to these six.** I attributed it
+to them in the earlier handoff; that was wrong and the handoff now says so.
+Production has high dispersion because most seeded rows carry `price == cost`
+and have not moved while real marks have, which is why the live demo book shows
+MSFT at 14.50% where the market basis holds 23.87%.
+
+#403 also removes **two inappropriate marks** that could turn into orders:
+AddTradeIdeaModal read `portfolio_holdings.price` for *any* portfolio under an
+**unordered** `.limit(1)`, and TradeIdeaDetailModal sized legs off
+`assets.current_price`, which the authority refuses because it is undated and
+null for most of the table. Both now read stored closes and return **null**
+when there is none, so a missing mark cannot become a quantity.
+
+A **seventh** site surfaced and was deleted rather than converted: a second
+carrying-basis valuation inside AddTradeIdeaModal with no consumer at all.
+
+- [ ] #403 green on all five required checks
+- [ ] #403 merged
 
 ---
 
@@ -163,13 +201,55 @@ existing simulation — it keeps its weights until recreated. Filmed as-is, this
 row shows MSFT at 14.50% with COST wrongly second, beside `Sim $` figures
 computed at the market close.
 
-**And this is not only about my row.** Measured across all 31 simulations
-holding a baseline: **20 of 31 are >90% on the carrying basis**, oldest
-2025-11-26. (No baseline has an inflated position count — an earlier read of
-mine suggesting ~1,033 positions was my own SQL join fanning out, not real.)
+**And this is not only about my row.**
+
+A correction first: I previously reported "20 of 31 on the carrying basis". That
+figure came from a query testing a `cost` key, and **`baseline_holdings` has no
+`cost` key** — its rows carry `as_of, asset_id, company_name, price, sector,
+shares, symbol, value, weight`. The test was measuring nothing. Re-measured by
+comparing each baseline row's `price` against the latest `price_history_cache`
+close for that symbol:
+
+| | Count |
+|---|---|
+| Simulations holding a baseline | **31** |
+| More than 90% of rows priced materially off the latest close | **27** |
+| …of which are **drafts with zero trades** | **17** |
+| …drafts **with** trades | **9** |
+| …**completed** | **1** (2025-11-26) |
+| Baselines with an inflated position count | **0** |
+
+(No baseline has an inflated position count — an earlier read of mine
+suggesting ~1,033 positions was my own SQL join fanning out, not real.)
 
 **So: every Trade Lab capture must use a simulation created *after* #398
 deploys. No existing simulation is safe to film.**
+
+### What to do about the 27 obsolete baselines
+
+**Do not rewrite any of them, and do not reprice one in place.** A baseline is
+the record of what the book looked like when the simulation was started; a
+silent reprice would leave a row that *claims* to be its original baseline and
+is not. That is worse than an obsolete number, because it is an obsolete number
+you can no longer detect.
+
+The behaviour each class should get:
+
+| Class | Count | Behaviour |
+|---|---|---|
+| **Completed** | 1 | **Never touch.** It is a historical record of a finished exercise. Its baseline was true when written. |
+| **Draft with trades** | 9 | **Do not reprice.** The trades in it were sized against that baseline, so changing the baseline changes what the recorded trades mean. If one is needed on the new basis, create a NEW simulation and leave the original intact. |
+| **Draft with no trades** | 17 | **Recreate, explicitly.** Nothing is lost: there is no work in them. Delete-and-recreate, or create fresh ones and leave these, but do it as a visible act. |
+
+**The affordance this implies is a product change, not part of this release.**
+A baseline already carries `as_of` per row, so the honest version is a
+disclosure on the simulation ("baseline priced 2026-11-29") plus an explicit
+**Refresh baseline** action that writes a new `as_of` and records that a
+refresh happened. Neither exists today. It is on the backlog, not in #403 —
+the scope here is the calculation, not a new Trade Lab control.
+
+For the videos none of this is on the critical path: step 6a deploys #398 and
+#403, and then a **newly created** simulation is correct by construction.
 
 ### The remediation
 
@@ -612,15 +692,40 @@ link to send a colleague for an asset or an idea.
 Material defects only. Data preparation and licensing are **not** counted as
 software defects, per your instruction.
 
-| | Count |
+The ledger below balances as arithmetic. Opening backlog, plus newly
+discovered, plus reopened, minus verified closures, equals the closing
+backlog — and **verified closure means live in production**, which is a
+different column from "merged".
+
+| | Count | |
+|---|---|---|
+| **A** Opening backlog, at session start | **7** | |
+| **B** Newly discovered this session | **6** | was 4; +1 the dead `positionInfo` engine, +1 the two inappropriate marks, both found by #403 |
+| **C** Reopened | **1** | the seeding fix whose second manifestation my own first fix missed |
+| **D** Gross backlog = A + B + C | **14** | |
+| **E** Corrected in code, tested | **13** | |
+| **F** Merged to `main` | **13** | #403 pending merge brings it to 13 of 13 |
+| **G** **Verified closed in production** | **0** | nothing is deployed |
+| **H** Closing backlog = D − G | **14** | |
+
+**H is 14, not 1.** Every defect fixed this session is still open *as a
+production matter*, because the frontend is locked at `a319ec89` and `ai-chat`
+runs v41. The honest reading is: the engineering backlog is nearly empty and
+the production backlog is untouched. Steps 5–6 are the only thing that moves
+column G.
+
+### The valuation-consumer exception count, before and after
+
+The number §7 asks for, measured by the gate itself rather than asserted:
+
+| | Registered KNOWN GAP entries |
 |---|---|
-| Material defects outstanding at session start | **7** |
-| New unique material defects discovered | **4** |
-| Defects corrected (code written, tested) | **11** |
-| Defects merged to `main` | **10** |
-| Defects **fully deployed and verified in production** | **0** |
-| Reopened | **1** |
-| Remaining material defects | **7** |
+| Before this assignment | **6** |
+| After #403 | **0** |
+
+The gate now asserts the empty list, so a new exception has to be added to the
+allowlist in a diff that fails this test — which is the deliberate act it
+exists to force.
 
 ### Shared root causes versus manifestations
 
@@ -638,14 +743,21 @@ manifestations found one at a time:
 | Trade Lab baseline on the carrying basis | **today** | #398 |
 | Recommendation sizing: carrying ÷ market **in one division** | **today** | #401 |
 | `currentBook` positions where `shares × price ≠ marketValue` | **today** | #401 |
-| 3 Portfolio tabs on the carrying basis | **today** | **open** |
-| 3 trade-idea entry surfaces on the carrying basis | **today** | **open** |
+| 3 Portfolio tabs on the carrying basis | **today** | **#403** |
+| 3 trade-idea entry surfaces on the carrying basis | **today** | **#403** |
+| `positionInfo`: a dead carrying-basis engine with no consumer | **today** | **#403** (deleted) |
+| Sizing an unheld asset off an unordered `portfolio_holdings.price` | **today** | **#403** |
+| Sizing a pair leg off undated `assets.current_price` | **today** | **#403** |
 
-Counting these as eight defects overstates progress; counting them as one
-understates the remaining exposure. The honest framing: **the cause is now
-asserted** by `cross-surface-valuation-agreement.test.ts` and
-`no-new-valuation-engine.test.ts`, and six manifestations remain registered
-and unfixed with the count pinned at 6.
+Counting these as eleven defects overstates progress; counting them as one
+understates the exposure. The honest framing: **the cause is now asserted** by
+`cross-surface-valuation-agreement.test.ts` and
+`no-new-valuation-engine.test.ts`, every manifestation is corrected in code,
+and the exception count is **0**. What remains is deployment, not engineering.
+
+Two of those eleven were found only because the gate was written. The last
+three were found only because closing the first six made the gate's scan
+narrow enough to see them.
 
 **Root cause 2 — seeding derived shares from a divided dollar amount.** Two
 manifestations (`OpsClientsPage`, `ClientOnboardingWizard`), fixed in #392 and
@@ -676,9 +788,9 @@ column into the second.
 
 | # | Defect | Severity | Status |
 |---|---|---|---|
-| 1 | 3 Portfolio tabs compute weights on the carrying basis | high — the most filmable surface | registered, unfixed |
-| 2 | 3 trade-idea entry surfaces on the carrying basis; `TradeIdeaDetailModal:660` converts shares at the carrying price | high — affects target weights a PM types against | registered, unfixed |
-| 3 | 20 of 31 persisted simulation baselines hold carrying-basis weights | medium — no existing simulation is safe to film | step 2 + fresh simulations |
+| 1 | 3 Portfolio tabs compute weights on the carrying basis | high — the most filmable surface | **corrected in #403**, awaiting deploy |
+| 2 | 3 trade-idea entry surfaces on the carrying basis, plus two inappropriate marks that could become quantities | high — affects target weights a PM types against | **corrected in #403**, awaiting deploy |
+| 3 | 27 of 31 persisted simulation baselines priced off the latest close | medium — no existing simulation is safe to film | step 2 + fresh simulations; 17 are trade-free drafts |
 | 4 | 12 of 35 template symbols mis-sized in ~30 pilot books | medium | step 5e, undecided |
 | 5 | Requirement/workflow tenant FK — Migration B unapplied | medium — tenant isolation | unapplied |
 | 6 | Checklist attachment orphans | low | open |
@@ -691,8 +803,8 @@ column into the second.
 The four videos have polished working cuts with temporary narration. Remaining
 dependencies are verified financial recaptures and creative approval.
 
-**Release candidate for all captures:** `main` after #401, published in step
-6a. Verify by build SHA.
+**Release candidate for all captures:** `main` after **#403**, published in
+step 6a. Verify by build SHA.
 
 ### What becomes capturable after each operation
 
@@ -700,7 +812,7 @@ dependencies are verified financial recaptures and creative approval.
 |---|---|
 | **Step 5d script 01** | Anything showing NOW or BKNG at a credible size. **Nothing financial should be filmed before this** — both appear at ~1/5 and ~1/25 of intended size today |
 | **Step 5d script 04** | Benchmark and active-weight surfaces, labelled synthetic |
-| **Step 6a** (frontend) | Portfolio weights and concentration on the market basis; Explore↔Portfolio agreement; Trade Lab **once a fresh simulation is created** |
+| **Step 6a** (frontend) | Portfolio weights and concentration on the market basis; Explore↔Portfolio agreement; **the desktop Portfolio tab's Overview / Positions / Performance**; **Add / Detail / Quick trade-idea capture**; Trade Lab **once a fresh simulation is created**. This is the step that releases the four surfaces previously marked off-camera |
 | **Step 6b** (`ai-chat`) | ACT AI financial answers, correct ranking, no spurious rephrase prompt |
 | **Step 7** | The commercial landing page and all ten docs |
 | **Step 2 + 6a** | Trade Lab, on a simulation created after the deploy |
@@ -713,16 +825,22 @@ Rows already passing with evidence: **2.1, 2.2, 2.3, 2.5, 3.1, 3.3, 3.4, 4.5,
 That covers Concentrated Quality's priced completeness (11/11 and 59/59), the
 Explore-to-Portfolio consistency story, cash at par, and the batch-atomicity
 guarantee. **A real, defensible shot list exists today** — it just must avoid
-NOW, BKNG, Trade Lab, ACT AI financial answers and the three Portfolio tabs.
+NOW, BKNG, Trade Lab, ACT AI financial answers and the three Portfolio tabs,
+because none of #403's corrections are published yet.
 
-### Surfaces to avoid on camera until their defect closes
+### Surfaces to avoid on camera, and when each clears
 
-- **The desktop Portfolio tab's Overview / Positions / Performance** — carrying
-  basis, remaining defect 1
-- **Add / Detail / Quick trade-idea capture** — carrying basis, remaining
-  defect 2
-- **Any pre-existing simulation** — carrying-basis baseline, remaining defect 3
-- **Any seeded pilot org book** — mis-sized, remaining defect 4
+| Surface | Clears at |
+|---|---|
+| **Portfolio Overview / Positions / Performance** | **step 6a** — corrected in #403 |
+| **Add / Detail / Quick trade-idea capture** | **step 6a** — corrected in #403 |
+| **Any pre-existing simulation** | **step 6a + a NEW simulation.** The code fix does not reach a persisted baseline; see step 2 |
+| **Any seeded pilot org book** | step 5e, undecided — still mis-sized |
+| **NOW and BKNG anywhere** | **step 5d script 01** |
+| **ACT AI financial answers** | **step 6b** |
+
+Only two of these are still genuine defects after step 6: the seeded pilot
+books, and any simulation created before the deploy. Both are data, not code.
 
 ### Do not gate the release on these
 

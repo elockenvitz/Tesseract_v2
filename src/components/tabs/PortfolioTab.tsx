@@ -11,6 +11,8 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { TabStateManager } from '../../lib/tabStateManager'
 import { useOrganization } from '../../contexts/OrganizationContext'
 import { currentHoldings } from '../../lib/portfolio/currentHoldings'
+import { assetsOf, bookFor, positionsByAsset } from '../../lib/portfolio/book-marks'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 import { fetchAssetOverlays, applyAssetOverlay } from '../../lib/research/asset-overlay'
 import { logOrgActivity } from '../../lib/org-activity-log'
 import { getUserDisplayName } from '../portfolio/tabs/portfolio-tab-types'
@@ -191,6 +193,43 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
     },
   })
 
+  /*
+   * The stored closes for this book, fetched once here rather than in each of
+   * the three tabs below.
+   *
+   * Overview, Positions and Performance each computed their own market value
+   * as `shares * parseFloat(h.price)` -- the CARRYING price -- over a
+   * `totalValue` that was carrying as well. Internally consistent, so nothing
+   * on a tab contradicted anything else ON that tab, which is why it went
+   * unnoticed; and on a different basis from every other surface in the
+   * product, so this page disagreed with Explore, the Portfolio lens, the
+   * asset workspace and ACT AI.
+   *
+   * A failed close read degrades to the stored mark rather than blanking the
+   * page: `markFor` falls back and reports the origin, so the figure stays
+   * truthful about what it is.
+   */
+  const { data: closes } = useQuery({
+    queryKey: ['portfolio-holdings-closes', portfolio.id, (holdings ?? []).length],
+    enabled: !!holdings?.length,
+    queryFn: () => fetchLatestClosesForAssets(assetsOf(holdings)).catch(() => null),
+  })
+
+  /*
+   * ONE canonical book for the whole page. `buildBook` is the pricing
+   * authority, and every figure the three tabs show is read off its
+   * `Position` records rather than recomputed.
+   *
+   * One clock reading for the book, so two tabs cannot value it at two
+   * different instants.
+   */
+  const book = useMemo(() => {
+    if (!holdings?.length) return null
+    return bookFor(portfolio.id, holdings, { closes, now: Date.now() })
+  }, [holdings, closes, portfolio.id])
+
+  const bookPositions = useMemo(() => positionsByAsset(book), [book])
+
   const {
     data: teamWithUsers,
     isLoading: teamLoading,
@@ -357,7 +396,18 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
     })
   }, [holdings, sortColumn, sortDirection])
 
-  const totalValue = holdings?.reduce((sum: number, h: any) => sum + (parseFloat(h.shares) || 0) * (parseFloat(h.price) || 0), 0) || 0
+  /*
+   * CURRENT market value, from the authority. Was
+   * `sum(shares * parseFloat(h.price))`, the carrying basis.
+   */
+  const totalValue = book?.totalValue ?? 0
+  /*
+   * Cost basis stays on `cost`, and deliberately so. This is a HISTORICAL
+   * figure -- what the book paid -- and repricing it at the current mark would
+   * destroy the very comparison that `totalReturn` below exists to make. The
+   * instruction is to correct current-market calculations, not to replace
+   * historical ones.
+   */
   const totalCost = holdings?.reduce((sum: number, h: any) => sum + (parseFloat(h.shares) || 0) * (parseFloat(h.cost) || 0), 0) || 0
   const totalReturn = totalValue - totalCost
   const returnPercentage = totalCost > 0 ? (totalReturn / totalCost) * 100 : 0
@@ -579,6 +629,7 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
               holdings={holdings}
               notes={notes}
               totalValue={totalValue}
+              bookPositions={bookPositions}
               totalReturn={totalReturn}
               returnPercentage={returnPercentage}
               teamCount={teamCount}
@@ -594,6 +645,7 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
               holdings={holdings}
               sortedHoldings={sortedHoldings}
               totalValue={totalValue}
+              bookPositions={bookPositions}
               sortColumn={sortColumn}
               sortDirection={sortDirection}
               onSort={handleSort}
@@ -606,6 +658,7 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
               portfolioId={portfolio.id}
               holdings={holdings}
               totalValue={totalValue}
+              bookPositions={bookPositions}
               totalReturn={totalReturn}
               returnPercentage={returnPercentage}
             />

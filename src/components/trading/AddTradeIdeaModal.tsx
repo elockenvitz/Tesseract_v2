@@ -13,6 +13,14 @@ import { inferProvenance, type Provenance } from '../../lib/provenance'
 import type { TradeAction, PairLegType } from '../../types/trading'
 import { clsx } from 'clsx'
 import { latestSnapshotRows } from '../../lib/holdings/latest-snapshot'
+import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
+import {
+  assetsOf,
+  booksByPortfolio,
+  currentValuation,
+  sharesForTargetWeight,
+  weightForShares,
+} from '../../lib/portfolio/book-marks'
 
 // Visibility options - must match database constraint: 'private', 'team', 'public'
 type VisibilityOption = 'private' | 'team'
@@ -212,82 +220,123 @@ export function AddTradeIdeaModal({
     queryFn: async () => {
       if (selectedPortfolioIds.length === 0 || !assetId) return []
 
-      // Get holdings for the selected asset in all selected portfolios
-      const { data: assetHoldingsRaw, error: assetError } = await supabase
-        .from('portfolio_holdings')
-        .select('portfolio_id, shares, price, date')
-        .eq('asset_id', assetId)
-        .in('portfolio_id', selectedPortfolioIds)
-      // portfolio_holdings is a series of dated snapshots; summing every row
-      // multiplies the total by the number of dates. See latest-snapshot.ts.
-      const assetHoldings = latestSnapshotRows(assetHoldingsRaw ?? [])
-
-      if (assetError) throw assetError
-
-      // Get total portfolio values for weight calculation
+      /*
+       * ── Why this reads the whole book, and prices it through the authority ─
+       *
+       * This used to run two queries and do its own arithmetic:
+       * `portfolioTotals` summed `shares * price` over every line, and the
+       * asset's own `marketValue` was `shares * price` again -- both on the
+       * CARRYING price. Because the numerator and the denominator were on the
+       * same wrong basis, the weight shown here round-tripped correctly
+       * against the share box and therefore looked right, while disagreeing
+       * with Explore, the Portfolio page, the Portfolio lens and ACT AI.
+       *
+       * It mattered more than a display: the share count written into the
+       * idea is derived from this `price` and this `totalPortfolioValue`. On
+       * Concentrated Quality that converted at 385.20 where the book was
+       * valued at 475.46, about 23% too many shares.
+       *
+       * One query now, because the second was a subset of the first, and
+       * `buildBook` is asked for every figure. `asset_id` and the symbol are
+       * selected because the pricing authority resolves a mark by symbol.
+       */
       const { data: allHoldingsRaw, error: allError } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id, shares, price, date')
+        .select('portfolio_id, asset_id, shares, price, cost, date, assets(id, symbol)')
         .in('portfolio_id', selectedPortfolioIds)
+
+      if (allError) throw allError
+
       // portfolio_holdings is a series of dated snapshots; summing every row
       // multiplies the total by the number of dates. See latest-snapshot.ts.
       const allHoldings = latestSnapshotRows(allHoldingsRaw ?? [])
 
-      if (allError) throw allError
+      // Stored closes for every asset in every selected book. A failed read
+      // degrades to the carrying mark rather than blanking the sizing panel;
+      // `priceOrigin` below still reports which one was used.
+      const closes = await fetchLatestClosesForAssets(assetsOf(allHoldings)).catch(() => null)
 
-      // Calculate totals per portfolio
-      const portfolioTotals: Record<string, number> = {}
-      allHoldings?.forEach(h => {
-        portfolioTotals[h.portfolio_id] = (portfolioTotals[h.portfolio_id] || 0) + (h.shares * h.price)
-      })
+      // One clock reading, shared by every book, so two portfolios cannot be
+      // valued at two different instants.
+      const books = booksByPortfolio(allHoldings, { closes, now: Date.now() })
 
-      // Build result with context for each portfolio
       return selectedPortfolioIds.map(portfolioId => {
-        const holding = assetHoldings?.find(h => h.portfolio_id === portfolioId)
-        const totalValue = portfolioTotals[portfolioId] || 0
-        const marketValue = holding ? holding.shares * holding.price : 0
-        const weight = totalValue > 0 ? (marketValue / totalValue) * 100 : 0
+        const valuation = currentValuation(books, portfolioId, assetId)
+        const book = books.get(portfolioId)
+
+        if (!valuation) {
+          /*
+           * Not held, or held but unpriceable. Either way there is no
+           * actionable current mark, so `price` is 0 and the sizing helpers
+           * refuse rather than inventing a quantity. `totalPortfolioValue`
+           * still comes from the book so a NEW position can be sized against
+           * a correct denominator.
+           */
+          return {
+            portfolioId,
+            isOwned: false,
+            shares: 0,
+            price: 0,
+            marketValue: 0,
+            weight: 0,
+            totalPortfolioValue: book?.totalValue ?? 0,
+            priceOrigin: null as string | null,
+            priceAsOf: null as string | null,
+            bookValuationComplete: book?.valuationComplete ?? false,
+          }
+        }
 
         return {
           portfolioId,
-          isOwned: !!holding && holding.shares > 0,
-          shares: holding?.shares || 0,
-          price: holding?.price || 0,
-          marketValue,
-          weight,
-          totalPortfolioValue: totalValue,
+          isOwned: valuation.shares > 0,
+          shares: valuation.shares,
+          // The RESOLVED mark. `shares * price === marketValue` by
+          // construction in `buildBook`, not by two multiplications agreeing.
+          price: valuation.mark,
+          marketValue: valuation.marketValue,
+          weight: valuation.weightPct,
+          totalPortfolioValue: valuation.portfolioTotalValue,
+          priceOrigin: valuation.priceOrigin as string | null,
+          priceAsOf: valuation.priceAsOf,
+          bookValuationComplete: valuation.bookValuationComplete,
         }
       })
     },
     enabled: isOpen && selectedPortfolioIds.length > 0 && !!assetId && !isPairTrade,
   })
 
-  // Fetch current asset price (for calculations when asset not held in portfolio)
+  /*
+   * The mark for an asset the selected book does not hold, so a NEW position
+   * can still be sized.
+   *
+   * This previously read `portfolio_holdings.price` for ANY portfolio, with no
+   * ordering under `.limit(1)`, and then `assets.price`. Both are carrying
+   * values, and the denominator they were divided into is the book's MARKET
+   * value -- the same mixed basis that made recommendation sizing wrong, just
+   * arrived at from the other direction. The unordered `.limit(1)` also meant
+   * the mark could come from an unrelated portfolio's oldest upload.
+   *
+   * It now asks the same store the pricing authority asks, by symbol, and
+   * returns null when there is no close. Null is deliberate: the sizing
+   * helpers refuse on a null mark, so a new position cannot be converted into
+   * a share count at a price nobody can date.
+   */
   const { data: assetPrice } = useQuery({
-    queryKey: ['asset-price', assetId],
+    queryKey: ['asset-price-close', assetId],
     queryFn: async () => {
-      // First try to get from portfolio_holdings (most recent price)
-      const { data: holdingDataRaw } = await supabase
-        .from('portfolio_holdings')
-        .select('price, date')
-        .eq('asset_id', assetId)
-        .gt('price', 0)
-        .limit(1)
-        .single()
-      // portfolio_holdings is a series of dated snapshots; summing every row
-      // multiplies the total by the number of dates. See latest-snapshot.ts.
-      const holdingData = latestSnapshotRows(holdingDataRaw ?? [])
-
-      if (holdingData?.price) return holdingData.price
-
-      // Fallback to assets table if it has a price field
-      const { data: assetData } = await supabase
+      const { data: asset } = await supabase
         .from('assets')
-        .select('price')
+        .select('id, symbol')
         .eq('id', assetId)
         .single()
+      if (!asset?.symbol) return null
 
-      return assetData?.price || 0
+      const closes = await fetchLatestClosesForAssets([asset]).catch(() => null)
+      // `CachedClose.close` is `number | string | null` -- the column comes
+      // back as a string from PostgREST, so coerce before comparing.
+      const raw = closes?.get(asset.symbol)?.close
+      const close = raw == null ? NaN : Number(raw)
+      return Number.isFinite(close) && close > 0 ? close : null
     },
     enabled: isOpen && !!assetId && !isPairTrade,
   })
@@ -486,57 +535,21 @@ export function AddTradeIdeaModal({
     enabled: !!assetId,
   })
 
-  // For position info display, use the first selected portfolio
-  const firstSelectedPortfolioId = selectedPortfolioIds[0] || null
-
-  // Fetch portfolio holdings to check if asset is owned
-  const { data: portfolioHoldings } = useQuery({
-    queryKey: ['portfolio-holdings', firstSelectedPortfolioId],
-    queryFn: async () => {
-      const { data: rows, error } = await supabase
-        .from('portfolio_holdings')
-        .select('asset_id, shares, price, date')
-        .eq('portfolio_id', firstSelectedPortfolioId!)
-
-      if (error) throw error
-      // Dated snapshots — only the newest is a current position.
-      return latestSnapshotRows(rows ?? [])
-    },
-    enabled: !!firstSelectedPortfolioId,
-  })
-
-  // Calculate position info for selected asset
-  const positionInfo = useMemo(() => {
-    if (!portfolioHoldings || !assetId) return null
-
-    const holding = portfolioHoldings.find(h => h.asset_id === assetId)
-    const totalPortfolioValue = portfolioHoldings.reduce(
-      (sum, h) => sum + (h.shares * h.price), 0
-    )
-
-    if (!holding) {
-      return {
-        isOwned: false,
-        shares: 0,
-        marketValue: 0,
-        currentWeight: 0,
-        totalPortfolioValue,
-      }
-    }
-
-    const marketValue = holding.shares * holding.price
-    const currentWeight = totalPortfolioValue > 0
-      ? (marketValue / totalPortfolioValue) * 100
-      : 0
-
-    return {
-      isOwned: true,
-      shares: holding.shares,
-      marketValue,
-      currentWeight,
-      totalPortfolioValue,
-    }
-  }, [portfolioHoldings, assetId])
+  /*
+   * REMOVED: a `portfolioHoldings` query and a `positionInfo` memo.
+   *
+   * They were a SECOND, independent carrying-basis valuation inside this same
+   * file -- `sum(shares * price)` for the denominator and `shares * price` for
+   * the numerator, over the first selected portfolio only -- and `positionInfo`
+   * had no consumer anywhere in the component. It was computed on every render
+   * and rendered nowhere.
+   *
+   * Deleted rather than converted. Routing dead code through the authority
+   * would have kept a Supabase query running on every modal open to produce a
+   * value nothing reads, and would have left this file needing an exemption
+   * for a defect with no live surface. `selectedPortfolioHoldings` above is
+   * the live path and now asks `buildBook`.
+   */
 
   // Compute provenance from current context
   const provenance = useMemo<Provenance>(() => {
@@ -795,9 +808,13 @@ export function AddTradeIdeaModal({
     const price = holding?.price || assetPrice || 0
     const totalPortfolioValue = holding?.totalPortfolioValue || 0
     const benchWeight = 0 // TODO: fetch from benchmark
-    const benchShares = (price > 0 && totalPortfolioValue > 0)
-      ? Math.round((benchWeight / 100) * totalPortfolioValue / price)
-      : 0
+    // Same weight-to-shares conversion as the editor, through the same
+    // helper, so the benchmark delta cannot be computed on a different basis
+    // from the target it is subtracted from.
+    const benchShares = sharesForTargetWeight(benchWeight, {
+      mark: price,
+      portfolioTotalValue: totalPortfolioValue,
+    }) ?? 0
 
     switch (sizingMode) {
       case 'absolute':
@@ -857,10 +874,19 @@ export function AddTradeIdeaModal({
           break
       }
 
-      // Calculate shares from absolute weight
-      if (absoluteWeight !== null && price > 0 && totalPortfolioValue > 0) {
-        const targetMarketValue = (absoluteWeight / 100) * totalPortfolioValue
-        absoluteShares = Math.round(targetMarketValue / price)
+      /*
+       * Weight -> shares, at the canonical mark and denominator.
+       *
+       * `sharesForTargetWeight` returns null rather than a quantity when
+       * either is missing, so an unpriceable asset cannot become an order. The
+       * arithmetic is identical to what was here; what changed is that `price`
+       * is now the resolved mark instead of the carrying price.
+       */
+      if (absoluteWeight !== null) {
+        absoluteShares = sharesForTargetWeight(absoluteWeight, {
+          mark: price,
+          portfolioTotalValue: totalPortfolioValue,
+        })
       }
     } else if (field === 'shares') {
       // Convert input to absolute shares based on sizing mode
@@ -883,10 +909,16 @@ export function AddTradeIdeaModal({
           break
       }
 
-      // Calculate absolute weight from shares
-      if (absoluteShares !== null && price > 0 && totalPortfolioValue > 0) {
-        const targetMarketValue = absoluteShares * price
-        absoluteWeight = (targetMarketValue / totalPortfolioValue) * 100
+      /*
+       * Shares -> weight, at the SAME mark and denominator as the inverse
+       * above. Both now come from one place, which is the point: they were
+       * separately derived here and could drift apart.
+       */
+      if (absoluteShares !== null) {
+        absoluteWeight = weightForShares(absoluteShares, {
+          mark: price,
+          portfolioTotalValue: totalPortfolioValue,
+        })
       }
     }
 

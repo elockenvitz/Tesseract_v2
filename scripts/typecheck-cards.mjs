@@ -367,9 +367,14 @@ const MAX_ERRORS = 0
 //   NODE_OPTIONS=--max-old-space-size=8192 npm run guard:types
 //   -> repo-wide errors: 8554  (ceiling 8566)   card-surface errors: 0
 //
-// Held at 8554 so the ground is not quietly given back. Proven to fail at
-// 8553, same as every number above it.
-const MAX_REPO_ERRORS = 8532
+// Held at the measured figure so the ground is not quietly given back.
+//
+// 8496 as of the valuation-consumer correction: routing the three Portfolio
+// tabs and the three trade-idea surfaces through `buildBook` deleted 36 errors
+// outright, because the inline `parseFloat(h.price)` arithmetic was operating
+// on `any` row shapes and the canonical `Position` is typed. A ratchet that
+// keeps the old number would bank the win and then allow it to be spent.
+const MAX_REPO_ERRORS = 8496
 
 /**
  * A floor on real source files, now that they are counted as source files.
