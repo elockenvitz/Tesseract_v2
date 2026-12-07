@@ -906,15 +906,60 @@ the registry exists to explain a basis change.
 
 | # | Action | Who | Expected | Stop if |
 |---|---|---|---|---|
-| D-1 | Add `SUPABASE_DB_PASSWORD` to the `production` environment (A2b) | **you only** | two secrets listed | — |
-| D-2 | Re-dispatch the dry run, `dry_run=true` | **you** approve, I prepare | pending inventory printed, **nothing applied** | the inventory does not match §4 |
-| D-3 | Apply the three release-relevant Class C migrations in version order: `20261125120000`, `20261201090000`, then **`20261202090000`** (F-003b, the most material) | **you** approve each | each verified by its own objects, not by the ledger | any verification fails — **stop, do not continue to the next** |
-| D-4 | Apply #406's two migrations, `20261203020000` then `20261203030000` | **you** approve each | `issuers`/`securities`/etc. exist; `price_history_cache` gains three nullable columns | — |
-| D-5 | **Separately**, repair the six Class B history records, one version at a time, `mode=repair` | **you** approve each | history records appear; **no DDL runs** | any repair attempts DDL — that is a workflow defect, abort |
-| D-6 | Re-capture the security posture | **me** | the four new tables appear as expected `USING(true)` global-reference findings (§4's forward-looking note) | the capture shows anything beyond those four |
+| D-1 | Add `SUPABASE_DB_PASSWORD` to the `production` environment | **DONE** 2026-12-07 14:10:34Z | two secrets listed | — |
+| D-2 | Approve the dispatched dry run (**A2c**) | **you** | pending inventory printed, **nothing applied** | the inventory does not match §4, or any later step runs |
+| D-3 | The eleven gated runs in the forced order below | **you** approve each | per-run expectation in the table | as stated per run |
+| D-4 | Re-capture the security posture | **me** | the four new tables appear as expected `USING(true)` global-reference findings (§4's forward-looking note) | the capture shows anything beyond those four |
 
-**D-5 after D-3/D-4, never before.** A history repair that lands before the
-real migrations would make the ledger claim things that are not there.
+#### The order is forced by the workflow, and I had it backwards
+
+My recovery pass said "repair the history records **after** the applies, never
+before." **That is wrong, and the workflow itself says so.** Its apply step
+carries this refusal:
+
+```
+# Refuse unless the requested version is the OLDEST pending one.
+# `migration up` applies pending migrations in order and has no
+# "only this one" flag. So if an older migration is also pending, ...
+::error:: $oldest is pending and older than $IN_VERSION.
+          Apply migrations in order, oldest first, one run each.
+```
+
+**The six Class B migrations are applied but unrecorded, so
+`supabase migration list` reports them as pending.** Until each is repaired it
+looks older-and-pending and makes every apply refuse. So repairs and applies
+**interleave in version order**; they are not two phases.
+
+`mode=repair` has no such constraint, which is why repairing first works.
+
+| Run | Mode | Version | What it is | Expected |
+|---|---|---|---|---|
+| 1 | `repair` | `20261120010000` | Class B — pilot seed freezes reasoning | **This is the dry run already waiting in A2c.** Re-dispatch with `dry_run=false` once the dry run looks right |
+| 2 | `apply` | `20261125120000` | Class C — `terms_acceptances` | now the oldest pending. Creates the table, `record_terms_acceptance`, `is_active_org_admin_of` |
+| 3 | `repair` | `20261128120000` | Class B — price target tenant uniqueness | history row only |
+| 4 | `repair` | `20261129140000` | Class B — `organization_members_v` | history row only |
+| 5 | `repair` | `20261130150000` | Class B — platform managed AI tables | history row only |
+| 6 | `repair` | `20261130150100` | Class B — the 8 platform AI functions | history row only |
+| 7 | `repair` | `20261130210000` | Class B — the Ops `WHERE` fix | history row only |
+| 8 | `apply` | `20261201090000` | Class C — price cache source allowlist | adds the provider licensing CHECK |
+| 9 | `apply` | **`20261202090000`** | Class C — **F-003b financial enforcement** | `assert_simulation_sizing_resolved` + its trigger. **The most material item in the release** |
+| 10 | `apply` | `20261203020000` | #406 Stage 3a — price basis columns | three nullable columns + two indexes. **Only after #406 merges** |
+| 11 | `apply` | `20261203030000` | #406 Stage 2 — the four identity tables | `issuers`, `issuer_names`, `securities`, `security_relationships`, + two `assets` columns. **Only after #406 merges** |
+
+**Every run:** `confirm_prod_ref=wfcebeagznzgeuyysbnt`, and `sha` = the full
+40-char `origin/main` tip at the time, which must contain that migration file.
+For runs 1-9 that is `ace485fabfeee372e7c49e0c805fe2f9c90f901d` or later; runs
+10-11 need a `sha` from after #406 merges.
+
+**Do a `dry_run=true` pass on each before its real run.** It costs one extra
+approval and it is the only thing that proves the pending set is what you
+think. **Stop the whole sequence** if any run's verification fails: a partially
+reconciled history is recoverable, a wrongly applied migration is not.
+
+**F-003b is the priority and it is still ninth.** Priority is not order here.
+It cannot go earlier because eight older migrations are pending or
+pending-looking ahead of it, and the workflow refuses out-of-order applies by
+design. Runs 1-8 are the cost of getting to it safely.
 
 ### E. Frontend and financial consumer integration
 
