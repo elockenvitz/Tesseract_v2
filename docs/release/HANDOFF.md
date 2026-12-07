@@ -65,6 +65,75 @@ Three new cases prove the clock parameter is consulted in both directions.
 
 ---
 
+## 0i. The backfill is BLOCKED ON STAGE 4, not the other way round
+
+Per the instruction not to label the cache `split_adjusted` just because the
+adapter reads `quote.close`, I classified by ingestion method instead. The
+conclusion is that the backfill cannot run yet, and that is a sequencing
+finding rather than a delay.
+
+### Two ingestion populations, measured
+
+| Ingestion | Write batches | Rows | Symbols | Dates per write | Write lag |
+|---|---|---|---|---|---|
+| **Bulk series** | 967 | **45,769** | 207 | 2–252 | 1–730 days |
+| **Incremental** | 5,971 | **5,971** | 197 | 1 | 0–28 days |
+
+A bulk row came from a chart call that returned a historical series, so it is
+back-adjusted for every event **before its write date**. An incremental row was
+written within days of its observation, so it is as-observed: adjusted for
+events before its *observation* date and **unadjusted for anything after**.
+
+### BKNG confirms the rule, against a verified event
+
+All 231 BKNG rows were written in **one bulk batch on 2026-12-01**, eight
+months after the 2026-04-02 split. The series is continuous straight through
+the split date:
+
+```
+2026-04-01  167.38
+2026-04-02  167.77   <- 25-for-1 effective
+2026-04-06  176.19
+```
+
+No 25x discontinuity, and the whole range sits at post-split scale. So those
+rows are genuinely `split_adjusted` — established against a **verified event
+date and a known ratio**, not inferred from a price gap.
+
+### Why that does not generalise, which is the point
+
+A row's basis is a function of its write date and of what happened between the
+observation and that write. The same bulk fetch is adjusted for splits before
+2026-12-01 and unadjusted for any after it. An incremental row observed before
+an event and never refetched keeps its pre-event value forever, because the
+proxy upserts with `ignoreDuplicates: true` and **never overwrites an existing
+row**.
+
+That is not hypothetical. **39 overlapping batch pairs across 26 symbols** have
+an older write sitting inside a later fetch's date range, so those rows kept
+whatever basis they had at their own write time while their neighbours were
+re-fetched on a later one. A basis break *inside a single symbol's series*.
+
+**So labelling any row requires knowing which events fall in its window, and
+that is the corporate action registry.** The backfill cannot verify its own
+input until Stage 4 exists. Labelling now would mean guessing, which the
+instruction forbids and which would be worse than NULL: a wrong label reads as
+verified.
+
+### AVB: cause NOT established, and I will not guess
+
+| Row | Finding |
+|---|---|
+| `2026-08-14` = 184.06, neighbours 65.85 / 63.66 | a single bad value **inside one bulk batch** — same `created_at` as its neighbours, so NOT a mixed-ingestion artifact. Upstream data or a parse fault. Cannot be distinguished from production alone |
+| `2025-08-18`–`08-22` at 188–193, rest of series at 57–70 | a level shift at the series start, ~2.8x. Consistent with a corporate action, but I have **no verified AVB event** for August 2025 and per §4 will not infer a ratio from the shift |
+
+Verifying either needs an independent authorized observation. The EODHD path
+is live but expanding its use is on the standing prohibition list, so I have
+**not** called it. Both rows are flagged for registry verification and
+quarantine; nothing is deleted or modified.
+
+---
+
 ## 0h. RETRACTED: §0g's classification, and the gate it justified
 
 Two of my conclusions in §0g were wrong, and one of them had a large blast
