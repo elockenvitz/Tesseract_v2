@@ -1,8 +1,10 @@
 # Authoritative handoff — stabilization release and security master workstream
 
-**One document. Everything you need when you return on Sunday 6 December.**
+**One document. Everything you need to resume.**
 
-Written 2026-12-03 and updated as work progresses. Every status below was
+Written 2026-12-03, **re-verified end to end on 2026-12-07** after the machine
+restarted. Start at **§0**, which records what changed and what I got wrong.
+Every status below was
 **verified directly against production or GitHub**, not carried over from an
 earlier report. Production reads were read-only
 (`transaction_read_only = on`); no production write, no migration applied, no
@@ -14,6 +16,121 @@ Companion documents, which this one points at rather than repeats:
 - `docs/release/packet-addendum-coverage-and-nvda.md` — coverage SQL, §C
 - `docs/release/packet-addendum-target-proximity.md` — the #405 correction
 - `docs/architecture/SECURITY-MASTER-AND-CORPORATE-ACTIONS.md` — the design
+
+---
+
+## 0. Recovery record — re-verified 2026-12-07
+
+The machine restarted after the last report of **2026-12-02 21:41 EST**. This
+section is the re-verification; where it disagrees with a later section, **this
+section wins** and the later section carries a dated correction.
+
+**Nothing happened between 2026-12-02 21:41 and 2026-12-07.** No commit on any
+ref (`git log --all --since` is empty past `cc89aa67`), no PR created or
+merged, no migration applied, no Edge Function deployed, no frontend published.
+`main` is still `ace485fa`. All 21 worktrees are present and on their own
+branches; the three with untracked files
+(`docs/maintenance/`, `docs/followup-recommendation-withdrawn.md`,
+`vite.review.config.ts`) belong to other sessions and were left untouched. The
+one stash (`hotfix/accepted-trade-lifecycle`) is untouched. **Stage 4 was never
+started.** No test run was interrupted; no background operation was pending.
+
+**Four things changed, and three of them change what you must do.**
+
+**1. The migration dry run already ran, and it failed.** Run `46990153079` is
+no longer `waiting` — it was approved, ran on 2026-12-02 22:58 UTC, and failed
+at step 9 with `SUPABASE_DB_PASSWORD is not configured for the production
+environment`. Confirmed against the API: the `production` environment holds
+exactly one secret, `SUPABASE_ACCESS_TOKEN`. **A2 is therefore no longer "approve
+a run" — it is "add a secret", and until it exists no migration can be applied
+by any route.** See the rewritten A2.
+
+**2. A defect I reported does not exist.** §7 and §11 claimed
+`src/types/database.ts` declares the wrong `lifecycle_status` vocabulary. It
+does not. That declaration is on the **`themes`** table (line 611), where
+`emerging`/`active`/`playing_out`/`played_out`/`invalidated` is correct. The
+`assets` block (line 709) **does not declare `lifecycle_status` at all**, and
+production's only `lifecycle_status` CHECK is `assets_lifecycle_status_check`
+= `active`/`renamed`/`delisted`/`unresolved`, which `identity.ts:43` mirrors
+exactly. **Retracted. There is nothing to correct in #406.** I read a field name
+in the right file and the wrong table and did not check which table owned it.
+
+**3. Stage 3b is not wired to anything.** `basis-compatibility.ts` exports
+`assessBasisCompatibility` and `isUsableForActionable`, and a repository-wide
+search for both names on the branch returns **only its own test file**. §7 says
+the predicate is "asked by the existing authority". It is not asked by
+anything. The module and its 230-line suite are correct in isolation and
+**inert in production** — exactly the shape §11 of your brief forbids calling
+complete. Wiring it into `markFor` is now a named work item, not a done one.
+
+**4. Production has been written to while you were away, all of it by
+automation.** Measured per table across every `created_at`/`updated_at` column
+since `2026-12-03 02:41Z`:
+
+| Table | Rows | What it was |
+|---|---|---|
+| `portfolio_benchmark_weights` | **33,460** | two full re-seeds, 16,730 rows × 35 portfolios, at Dec 3 21:00Z and Dec 5 03:00Z |
+| `price_history_cache` | 296 | nightly ingestion. **`yahoo_chart_v8` only — zero EODHD rows**, so the licensing posture is unchanged |
+| `benchmark_weight_snapshots` | 70 | the same two re-seeds |
+| `user_sessions` | 6 | sign-ins |
+| `workflows` / `workflow_stages` / `workflow_universe_rules` | 1 / 2 / 1 | **"Weekly Portfolio Review - Vision Fund 10K - Dec 7 2026"**, created 11:00:00.169Z. The same name and the same 11:00Z slot appear on Nov 2, 9, 16, 23 and 30 — a weekly automation rule, not a hand edit |
+
+**No new `accepted_trades`, no new `holdings` or `portfolio_holdings`, no new
+notes, research, price targets, decisions or recommendations.** So the domain
+§14 warns about — irreplaceable human content I had not audited — has in fact
+accumulated **nothing** since the backup. That lowers the backup urgency; see
+the rewritten A3.
+
+**The ten mis-based positions are unchanged and still wrong**, on fresher
+closes (2026-12-04): BKNG 4,985.00 against 150.50 is now **33.12×**; NOW
+84.46, NFLX 57.98, DECK 80.31, HUBS 190.59, LULU 102.56, TTD 14.97, NET 384.01,
+AMD 451.14. **`AVB` is still stuck at its 2026-08-24 close, now 105 days
+stale** — the separate freshness fault, and it is getting worse, not better.
+
+Class B and Class C were both re-measured object by object on 2026-12-07 and
+**every row of §4 still holds**: history still at `20261116020000` / 817
+records, the six Class B objects all still present, and all five Class C items
+still absent (`terms_acceptances`, zero CHECK constraints on
+`price_history_cache`, no `assert_simulation_sizing_resolved`, no `issuers` /
+`issuer_names` / `securities` / `security_relationships`, no `assets.security_id`
+or `assets.listing_effective_from`). Edge Functions are byte-identical to §5 —
+`ai-chat` v41, `seed-pilot-data` v19, `market-news` v22, 16 total, none updated
+since 2026-12-02. The live bundle is still `assets/index-BsN4bv5c.js`.
+
+All six open PRs were re-checked on 2026-12-07: **5/5 required checks pass on
+every one**, with `Tenant policy guard` and `db` red on all six exactly as
+§5 explains.
+
+### Security master stage status, on your scale
+
+The architecture document's stage numbers and the #406 commit messages'
+"Stage 1 / Stage 2" labels are **not the same numbering**, which is my fault
+for reusing the word. Mapping both to the doc's §10 numbering:
+
+| Stage | Content | Status |
+|---|---|---|
+| **1** (identity semantics) | `assets.id` is a tradable listing; 61 FKs; identity columns empty | **Designed** (the doc) |
+| **1** (EODHD capability half) | which endpoints the plan covers | **Not started** — blocked on **D3** |
+| **2** | four issuer / security / listing tables, RLS, grants, write-authority suite | **PR submitted** (#406) — 59/59 isolated checks, injections caught. Not merged |
+| **3a** | `price_history_cache.asset_id` + `currency` + `price_basis` | **PR submitted** (#406) — 26/26. Migration **not applied**; **backfill not written** |
+| **3b** | `markFor` refuses an incompatible basis | **Implemented and tested in isolation, NOT integrated.** Zero production callers. See item 3 above |
+| **3c** | provider identifier mapping | **Not started**. `identity.ts` covers resolution, not provider mapping |
+| **4** | corporate action registry + normalization | **Designed only. Not started in code.** This is where work resumes |
+| **5** | split / reverse-split reconciliation — **the stage that fixes the ten positions** | **Not started** — needs **D1** and verified terms |
+| **6** | research association + minimal frontend | **Designed** |
+| **7** | exposure, sizing, Trade Lab, targets | **Not started** — depends on 3 and 5 |
+| **8** | ACT AI identity awareness | **Not started** |
+| **9** | authorized monitoring / identity sync | **Not started** — needs authorization |
+| **10** | integrated acceptance + deployment packet | **Not started** |
+| — | FX foundation | **Not started** — blocked on **D5** |
+
+**Merged: 0. Deployed: 0. Production verified: 0.**
+
+**Sequencing change, stated plainly.** The doc's §10 ordered the safe slice
+3a → 3b → 2 → 4. What shipped into #406 was **3a, then 3b's predicate without
+its integration, then 2**, and Stage 4 was not reached. The deviation that
+matters is 3b: a predicate with no caller is not a refusal, and the ten
+positions it was written for are still valued without it.
 
 ---
 
@@ -35,6 +152,11 @@ verified each one object by object rather than trusting the ledger. §4.
 **4. The `Tenant policy guard` CI failure is measuring a nine-day-old
 snapshot and two of its three errors are false.** `ai-chat` really is deployed,
 at v41. §5.
+
+**5. Added 2026-12-07: every migration is blocked on one missing secret.**
+`SUPABASE_DB_PASSWORD` is not configured for the `production` GitHub
+environment, so the apply workflow fails closed before it can plan. Only you
+can add it. **A2b.**
 
 ---
 
@@ -342,12 +464,23 @@ not created**: the live CHECK on `assets.lifecycle_status` is already
 `active`/`renamed`/`delisted`/`unresolved`, which **is** listing lifecycle, so a
 second column would be two columns answering one question.
 
-Establishing that surfaced a pre-existing defect, **recorded unfixed**:
-`src/types/database.ts` declares `lifecycle_status` as
-`emerging`/`active`/`playing_out`/`played_out`/`invalidated`, a different
-vocabulary. **Production matches `identity.ts`, not `database.ts`.** The
-generated types file would let TypeScript accept `'emerging'`, which the
-database rejects, and reject `'delisted'`, which it requires.
+**RETRACTED 2026-12-07.** This paragraph originally reported a pre-existing
+defect: that `src/types/database.ts` declares `lifecycle_status` as
+`emerging`/`active`/`playing_out`/`played_out`/`invalidated` while production
+requires `active`/`renamed`/`delisted`/`unresolved`. **That was wrong.** The
+declaration at `database.ts:611` belongs to the **`themes`** table, where the
+theme vocabulary is correct. The `assets` block at `database.ts:709` declares
+no `lifecycle_status` at all, and `identity.ts:43` carries the asset
+vocabulary, mirroring `assets_lifecycle_status_check` exactly. **No correction
+is needed in #406 or anywhere else.**
+
+The only residue is a cosmetic gap: the generated `assets` type omits
+`lifecycle_status`, which is why `identity.ts` declares its own union rather
+than importing one. Not a correctness defect; not worth a change on its own.
+
+**Also corrected 2026-12-07:** the sentence above describing
+`basis-compatibility.ts` as "asked by the existing authority" is wrong.
+Nothing asks it. See §0 item 3.
 
 ---
 
@@ -409,58 +542,136 @@ a closed defect.
 
 ## 10. Exact approvals required from you
 
-Nothing below can be done without you. Each is ready to execute.
+**Refreshed 2026-12-07.** Nothing below can be done without you. They are
+listed in execution order, and **A2b now blocks every migration**, so read it
+before planning any of D.
 
-### A1 — Merge the five PRs, in this order
+### A1 — Merge six PRs, in this order, then close two
 
 ```
-#405  https://github.com/elockenvitz/Tesseract_v2/pull/405
-#404  https://github.com/elockenvitz/Tesseract_v2/pull/404
-#407  https://github.com/elockenvitz/Tesseract_v2/pull/407
-#408  https://github.com/elockenvitz/Tesseract_v2/pull/408
-#406  https://github.com/elockenvitz/Tesseract_v2/pull/406
+1.  #405  https://github.com/elockenvitz/Tesseract_v2/pull/405   stabilization: target proximity
+2.  #404  https://github.com/elockenvitz/Tesseract_v2/pull/404   packet addendum (docs)
+3.  #407  https://github.com/elockenvitz/Tesseract_v2/pull/407   test reliability (replaces #359)
+4.  #408  https://github.com/elockenvitz/Tesseract_v2/pull/408   withdraws a false claim (replaces #356)
+5.  #409  https://github.com/elockenvitz/Tesseract_v2/pull/409   this document
+6.  #406  https://github.com/elockenvitz/Tesseract_v2/pull/406   security master foundation
 ```
 
-Then close **#359** and **#356** as superseded.
+Then close as superseded, **only after 3 and 4 have merged**:
 
-Expected: all five required checks green on each. `Tenant policy guard` and
-`db` will be red on every one; §5 explains why that is not a defect.
+```
+    #359  https://github.com/elockenvitz/Tesseract_v2/pull/359
+    #356  https://github.com/elockenvitz/Tesseract_v2/pull/356
+```
 
-### A2 — Approve the migration dry run
+**It is six, not five.** The earlier wording said "five PRs" and then listed
+six; the list was right. #409 was folded into the order above because it is
+docs-only and merging it early keeps this document findable on `main`.
 
-**https://github.com/elockenvitz/Tesseract_v2/actions/runs/46990153079**
+- **Dependencies:** none between them. Each is independently mergeable against
+  `ace485fa`; the order only keeps the release narrative readable. #406 is last
+  because it is the largest review.
+- **Expected result:** each merge is a normal squash. `main` moves to a new SHA
+  and Netlify builds a deploy preview; **no production publish happens**, and
+  **no migration is applied by merging** — merging a migration file does not
+  run it.
+- **Stop condition:** if any required check turns red after a merge, stop and do
+  not merge the next one. The five required are `Unit tests`, `Card layout`,
+  `Type check (cards)`, `Invite entry`, `static`. `Tenant policy guard` and
+  `db` are red on all six and on `main` itself; §5 explains both.
+- **Verified 2026-12-07:** 5/5 pass on all six.
 
-Still `status=waiting`. Gate: `production` environment, `required_reviewers` =
-you. Inputs: `mode=repair`, `version=20261120010000`,
-`sha=51c15d5b83fe91cdc0358571d77fd218bfdf09d8`,
-`confirm_prod_ref=wfcebeagznzgeuyysbnt`, **`dry_run=true`**.
+### A2a — The migration dry run has already run. It failed.
 
-**It cannot apply a migration.** Steps 9-11 carry
-`if: inputs.dry_run == false`, which fails closed on a string `"false"`, and 10
-structural assertions in `npm run test:migration-gates` enforce that no
-mutating line sits outside a guarded step.
+**https://github.com/elockenvitz/Tesseract_v2/actions/runs/46990153079** —
+`conclusion: failure`, 2026-12-02 22:58 UTC. **No approval is outstanding here;
+there is nothing left for you to click on this run.**
 
-### A3 — Accept the backup position
+It got through every guard correctly and died on a missing credential:
 
-**Corrected figures.** The packet's step 1 says "0 cache rows since the
-backup"; re-measured against the 2026-12-02 08:52:36 UTC backup:
+```
+✓ Validate inputs (prod confirmation, version shape, full SHA)
+✓ Fail closed unless the production environment has required reviewers
+✓ Verify the commit is reviewed (ancestor of origin/main)
+✓ Verify exactly one migration file matches, and show it
+✗ Link the project and print the pending inventory
+    SUPABASE_DB_PASSWORD is not configured for the production environment.
+-   Plan, and stop here on a dry run          (never reached)
+-   Repair history / Apply the migration      (never reached)
+```
 
-| | Packet | **Now** |
+The gate design held: the three mutating steps were never reached, and the
+failure is a **fail-closed** one.
+
+### A2b — Add `SUPABASE_DB_PASSWORD` to the `production` environment
+
+**This is now the hard blocker on the entire migration lane (D).** Until it
+exists, no migration can be applied through the approved workflow, and the
+workflow is the only authorized route.
+
+**https://github.com/elockenvitz/Tesseract_v2/settings/environments/24730886434/edit**
+
+Verified by API on 2026-12-07 (names only, never values): the `production`
+environment holds exactly **one** secret, `SUPABASE_ACCESS_TOKEN`
+(updated 2026-11-29). Repository-level secrets are `SUPABASE_SERVICE_ROLE_KEY`
+and `VITE_SUPABASE_URL`. `SUPABASE_DB_PASSWORD` exists nowhere.
+
+- **Action:** add an environment secret named exactly `SUPABASE_DB_PASSWORD`,
+  whose value is the database password for project `wfcebeagznzgeuyysbnt`
+  (Supabase dashboard → Project Settings → Database → Database password).
+- **You must do this yourself.** I will not read, request, echo or handle that
+  value, in this session or any other. If you need to reset it, note that
+  resetting it invalidates any other consumer of the old password.
+- **Expected result:** the environment lists two secrets. No run starts; adding
+  a secret triggers nothing.
+- **Then re-dispatch the dry run** with the same inputs: `mode=repair`,
+  `version=20261120010000`,
+  `sha=51c15d5b83fe91cdc0358571d77fd218bfdf09d8`,
+  `confirm_prod_ref=wfcebeagznzgeuyysbnt`, **`dry_run=true`**. It will pause for
+  your review (`production` requires you as reviewer), then print the pending
+  inventory and **stop**, because steps 9-11 carry `if: inputs.dry_run == false`
+  and 10 structural assertions in `npm run test:migration-gates` keep every
+  mutating line inside a guarded step.
+- **Stop condition:** if the re-dispatched dry run prints a pending inventory
+  that does not match §4 — anything other than the six Class B history gaps and
+  the Class C files — **stop and send me the output**. A surprise in that list
+  means the database moved since my measurement.
+
+### A3 — Backup: my recommendation has changed. A fresh one is no longer needed first.
+
+**Reassessed 2026-12-07 against actual production activity.** On 2026-12-02 I
+recommended taking a fresh on-demand backup before applying anything, on the
+grounds that I had measured trades and simulations but **not** research, notes,
+recommendations or organization data — the domains §14 warns about.
+
+I have now measured all of them, per table, across every `created_at` and
+`updated_at` column in `public`. Since 2026-12-03 02:41Z:
+
+| Domain | New rows | Irreplaceable? |
 |---|---|---|
-| `price_history_cache` rows since backup | 0 | **237** (nightly ingestion, **regenerable**) |
-| `accepted_trades` since backup | 0 | **0** |
-| `simulations` since backup | 0 | **1** — the known Workbench row |
+| `accepted_trades`, `holdings`, `portfolio_holdings`, `simulations` | **0** | — |
+| notes, research, price targets, decisions, recommendations, contributions | **0** | — |
+| organizations, memberships, users | **0** | — |
+| `portfolio_benchmark_weights` + snapshots | 33,530 | **no** — two automated re-seeds, regenerable |
+| `price_history_cache` | 296 | **no** — nightly ingestion, regenerable |
+| `workflows` + stages + rule | 4 | **no** — the weekly automation rule regenerates it |
+| `user_sessions` | 6 | **no** |
 
-Conclusion unchanged: **no fresh backup needed.** But two limits stand:
-**recovery is whole-database only** (PITR off), and **nobody has performed a
-restore from these backups.**
+**So the window I could not vouch for is empty.** Every write since the
+2026-12-02 08:52:36 UTC backup is machine-generated and reproducible. Daily
+backups have continued on their own schedule.
 
-**§14 asks me not to assume trades and holdings cover everything, and that is
-fair.** I have not audited research, notes, recommendations or organization
-data for writes since the backup. Those domains see far more routine editing
-than trades do. **If you want a fresh on-demand backup before step 4, say so
-and it becomes a one-minute step.** My recommendation: take it. It is cheap
-insurance against a domain I did not measure.
+**Revised recommendation: proceed without an on-demand backup.** Two standing
+limits are unchanged and you should know them anyway: **PITR is off**, so
+recovery is whole-database to a daily point, and **nobody has ever performed a
+restore from these backups** — the backups are evidenced, the restore path is
+not.
+
+**If you would rather take one anyway, it costs about a minute and I have no
+argument against it.** The one case where it stops being optional: if you or
+anyone does real research or portfolio work in production between now and
+applying `20261202090000`, this measurement goes stale and the answer flips
+back to "take it first".
 
 ### A4 — Run the coverage demo SQL
 
@@ -494,8 +705,9 @@ nothing on screen.**
 | Ten positions on an incompatible basis | **Material**, demo tenant only, cannot become a trade |
 | `ZM`/`ZOOM` probable misidentification | Low, needs D2 |
 | `isin`/`figi`/`mic` empty on all 912; `exchange` missing on 507 | Data gap, not a code defect |
-| `AVB` close stale since 2026-08-24 | Low, a freshness fault |
-| **`src/types/database.ts` has the wrong `lifecycle_status` vocabulary** | **Low but real.** It declares `emerging`/`active`/`playing_out`/`played_out`/`invalidated`; production's CHECK is `active`/`renamed`/`delisted`/`unresolved`. TypeScript would accept `'emerging'` (DB rejects) and reject `'delisted'` (DB requires). `identity.ts` is correct. Found while designing Stage 2, **left unfixed** per scope discipline |
+| `AVB` close stale since 2026-08-24, now **105 days** | Low, a freshness fault, slowly worsening |
+| **`basis-compatibility.ts` has zero production callers** | **Material to the workstream's honesty, not to production behaviour.** The predicate written to stop the ten mis-based positions is not asked by `markFor` or anything else. Wiring it is the next engineering task in #406's lane |
+| ~~`src/types/database.ts` has the wrong `lifecycle_status` vocabulary~~ | **RETRACTED 2026-12-07 — not a defect.** The declaration belongs to `themes`, where it is correct. See §7 |
 
 ### Deployment dependencies
 
@@ -530,29 +742,87 @@ design.
 
 ---
 
-## 12. Recommended execution sequence when you return
+## 12. Shortest safe sequence — rewritten 2026-12-07
 
-1. **Merge** #405, #404, #407, #408, #406 in that order. Close #359, #356.
-2. **Take a fresh on-demand backup** (A3 — my recommendation, because I did not
-   audit the research and notes domains).
-3. **Approve the dry run** (A2). Confirm it reports pending migrations and
-   changes nothing.
-4. **Apply the 4 Class C migrations** through the gated workflow, in version
-   order. `20261202090000` (F-003b financial enforcement) is the most material.
-5. **Decide the 6 Class B history records** — applied but unrecorded. Needs a
-   deliberate `repair`, one version at a time, never a blind replay.
-6. **Publish the frontend.** Verify by build SHA, not by eye.
-7. **Verify the dashboard feed.** #405 changes which `target_hit` cards exist.
-   Confirm NVDA no longer claims +19%, and that every remaining card's metric
-   agrees in **sign** with its own chart.
-8. **Run the coverage SQL** (A4), then check Coverage as the **demo identity**,
-   not as a platform admin — coverage RLS is admin-only.
-9. **Create a fresh demo simulation** per addendum 1 §E. The carrying-basis
-   tell: MSFT 14.50 / COST 12.50 / V 11.50. Correct market basis: MSFT 16.74 /
+Six workstreams, **kept separately releasable** as you asked. A, B and C can
+run in parallel after step 1; **D gates on A2b and nothing else**; E gates on D;
+F gates on E. The point of the ordering is that no step can be undone by a
+later one.
+
+### A. Close the stabilization release — 4 steps, no new engineering
+
+| # | Action | Who | Expected | Stop if |
+|---|---|---|---|---|
+| A-1 | Merge #405, #404, #407, #408, #409, #406 in that order (A1) | **you** | `main` advances six times; 5/5 green each time | any required check goes red |
+| A-2 | Close #359 and #356 as superseded | **you** | both closed, neither merged | #407/#408 have not merged yet — **the fix would be lost** |
+| A-3 | Publish the frontend from the new `main` | **you** | the served bundle name changes from `assets/index-BsN4bv5c.js` | the bundle name does not change — the deploy did not take |
+| A-4 | Verify the dashboard feed: NVDA no longer claims +19%, and every remaining `target_hit` card's metric agrees in **sign** with its chart | **you**, I can watch | no sign disagreement | any card disagrees — that is a #405 regression, not a data issue |
+
+Nothing in A touches the database. **A is fully releasable on its own and
+closes the release you have been carrying since 2026-11-26.**
+
+### B. Ship the security master foundation — already done, needs only A-1
+
+#406 merges with A. Its two migrations sit unapplied until D, by design: the
+tables are empty reference data and **nothing reads them yet**, so merging them
+changes no behaviour. That is deliberate, not an oversight.
+
+### C. Finish Stage 3b and build Stage 4 — my work, no approvals needed
+
+| # | Action | Who | Expected |
+|---|---|---|---|
+| C-1 | **Wire `assessBasisCompatibility` into `markFor`**, so an incompatible basis is refused rather than silently valued. Proven by injection against the real authority, not a local copy | **me** | the ten positions stop producing a confident wrong market value |
+| C-2 | Stage 4: the corporate action registry — `corporate_actions` (global) + `corporate_action_applications` (org-owned), with `unique (organization_id, corporate_action_id, asset_id, portfolio_id)` as **structural** idempotency, proven by a double-apply test | **me** | its own PR, isolated-tested, migration prepared and **not applied** |
+| C-3 | Stage 3a's backfill, which refuses ambiguity rather than guessing | **me** | its own PR |
+
+**C-1 goes first**, because it is the only item that changes what a user sees
+and it is small. C-2 before C-3 only because C-3's backfill is more useful once
+the registry exists to explain a basis change.
+
+### D. Apply the migrations — blocked on A2b
+
+| # | Action | Who | Expected | Stop if |
+|---|---|---|---|---|
+| D-1 | Add `SUPABASE_DB_PASSWORD` to the `production` environment (A2b) | **you only** | two secrets listed | — |
+| D-2 | Re-dispatch the dry run, `dry_run=true` | **you** approve, I prepare | pending inventory printed, **nothing applied** | the inventory does not match §4 |
+| D-3 | Apply the three release-relevant Class C migrations in version order: `20261125120000`, `20261201090000`, then **`20261202090000`** (F-003b, the most material) | **you** approve each | each verified by its own objects, not by the ledger | any verification fails — **stop, do not continue to the next** |
+| D-4 | Apply #406's two migrations, `20261203020000` then `20261203030000` | **you** approve each | `issuers`/`securities`/etc. exist; `price_history_cache` gains three nullable columns | — |
+| D-5 | **Separately**, repair the six Class B history records, one version at a time, `mode=repair` | **you** approve each | history records appear; **no DDL runs** | any repair attempts DDL — that is a workflow defect, abort |
+| D-6 | Re-capture the security posture | **me** | the four new tables appear as expected `USING(true)` global-reference findings (§4's forward-looking note) | the capture shows anything beyond those four |
+
+**D-5 after D-3/D-4, never before.** A history repair that lands before the
+real migrations would make the ledger claim things that are not there.
+
+### E. Frontend and financial consumer integration
+
+Only after D-4, because these read the new columns:
+
+1. Asset Workspace instrument selection (needs Stage 2 live).
+2. Issuer exposure aggregation (needs `security_relationships` live).
+3. Research scope model (Stage 6 — needs **D4**).
+4. The split reconciliation that actually fixes the ten positions (Stage 5 —
+   needs **D1** and verified terms).
+
+**I will not build any of these ahead of D**, because an unapplied migration
+makes a UI that reads it a fabrication, which §11 of your brief forbids.
+
+### F. Verify production
+
+1. Run the coverage SQL (A4), then check Coverage as the **demo identity** —
+   coverage RLS is admin-only, so a platform admin sees a different thing.
+2. Create a fresh demo simulation per addendum 1 §E. Carrying-basis tell:
+   MSFT 14.50 / COST 12.50 / V 11.50. Correct market basis: MSFT 16.74 /
    V 14.37 / COST 13.80. **V outranks COST only on the market basis.**
-10. **Re-run the 40-criterion acceptance gate**, counting production-verified
-    closures only.
-11. **Answer D1-D5**, which unblocks Stages 3-5 of the new workstream.
+3. Re-run the 40-criterion acceptance gate, counting **production-verified**
+   closures only.
+4. Answer **D1-D5**, which unblocks Stages 3c, 5 and the FX foundation.
+
+### What this sequence deliberately does not do
+
+It does not bundle B into A. The stabilization release can close this week
+without the security master workstream, and keeping them apart means a problem
+in one does not hold the other. The only coupling is that both want the same
+migration workflow, and that workflow is blocked on one secret.
 
 ---
 
@@ -563,11 +833,15 @@ Within existing authorization, and without touching production:
 - ~~Stage 2: the issuer / security / listing tables.~~ **Done** — in #406,
   59/59 isolated checks, RLS with all four verbs, the DB suite executed and
   injected.
-- Stage 4: the corporate action registry, with the idempotency constraint
+- **C-1: wire the basis predicate into `markFor`.** Now the first item, because
+  §0 established it has no callers.
+- C-2: Stage 4, the corporate action registry, with the idempotency constraint
   proven by a double-apply test.
+- C-3: Stage 3a's refuse-on-ambiguity backfill.
 - Each as its own focused PR, pushed, with migrations prepared but **not
   applied**.
 - This document updated as each lands.
 
 I will not: apply a migration, deploy a function, publish the frontend,
-activate provider access, touch production data, or merge my own PRs.
+activate provider access, touch production data, handle a credential, or merge
+my own PRs.
