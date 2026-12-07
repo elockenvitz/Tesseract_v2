@@ -772,14 +772,143 @@ function runPoolerVerify(label, inventory, wantCode, wantPattern) {
     PGPASSWORD: 'placeholder-not-a-credential',
     GITHUB_ENV: join(invDir, 'gh-env-pool.txt'),
   }, invDir)
+  const exitMismatch = (r.code === 0 ? 0 : 1) !== wantCode
   expect(`${label}: exit`, r.code === 0 ? 0 : 1, wantCode)
   if (wantPattern) expect(`${label}: log says why`, wantPattern.test(r.out) ? 0 : 1, 0)
+  /*
+   * Print the step's own tail when a case does not behave as expected.
+   *
+   * Without this, a failing assertion says only "exit 1, expected 0" and the
+   * reason -- which the step prints as a `::error::` line -- is thrown away.
+   * Debugging the pipefail regression meant hand-reconstructing the step's
+   * output from a CI log to find out which condition had objected. The
+   * harness had the answer in `r.out` and discarded it.
+   */
+  if (exitMismatch || (wantPattern && !wantPattern.test(r.out))) {
+    const tail = String(r.out).trimEnd().split('\n').slice(-12)
+    console.log(`        ---- step output (last ${tail.length} lines) ----`)
+    for (const line of tail) console.log(`        | ${line}`)
+  }
   return r
 }
 
 // THE REGRESSION. Run 6's own output must now verify, where it was refused.
 runPoolerVerify('run 6\'s real output VERIFIES', RUN6_INVENTORY, 0,
   /conditions 1-6 all hold/)
+
+/*
+ * ── THE SIZE-DEPENDENT REGRESSION ───────────────────────────────────────────
+ *
+ * Run 47883325507 read production's inventory and was refused with "no
+ * 'Local | Remote' header" -- against output that DID contain the header.
+ *
+ * The cause was not the regex. It was `printf '%s' "$x" | grep -q` under
+ * `set -o pipefail`:
+ *
+ *   grep -q exits 0 on its FIRST match and closes the pipe
+ *   -> printf, still writing, takes SIGPIPE and dies with 141
+ *   -> pipefail makes the PIPELINE's status 141, a failure
+ *   -> `if ! pipeline` takes the error branch even though grep MATCHED
+ *
+ * Reproduced locally at the real size: 77,378 bytes fails, a few hundred
+ * bytes passes. The threshold is the 64 KiB pipe buffer -- while the output
+ * fits in the buffer, printf finishes before grep exits and there is no
+ * SIGPIPE at all.
+ *
+ * So the ONLY fixture that can catch this is one bigger than the buffer.
+ * Every assertion above used a hand-written fixture of a few hundred bytes,
+ * which is precisely why they all passed while production failed. A faithful
+ * fixture has to be faithful in SIZE, not just in shape.
+ *
+ * The same bug sat on the LOCAL-STACK guard, where it was a safety hole
+ * rather than a nuisance: a local target matches, the pipeline "fails", the
+ * `if` reads false, and the run proceeds against the local stack.
+ */
+/*
+ * The filler goes AFTER the matched lines, and that detail is the whole test.
+ *
+ * SIGPIPE only happens if `printf` still has data to write when `grep -q`
+ * exits. So what matters is not just total size but how much follows the
+ * MATCH. Production's header sits at line 35 of 1174, with ~75 KiB of rows
+ * after it -- grep matches early, printf is still writing, SIGPIPE.
+ *
+ * A first version of this helper inserted filler BEFORE the header. The
+ * fixture was the right size and still did not reproduce the bug, because
+ * grep had to read almost the whole stream before matching and printf was
+ * already finished. Padding in the wrong place is a fixture that looks
+ * faithful and is not.
+ */
+function padInventoryTo(bytes, lines) {
+  const out = [...lines]
+  let i = 0
+  while (out.join('\n').length < bytes) {
+    // Realistic trailing rows: the table is 1100+ lines long, all after the
+    // header the shape check matches on.
+    // Sequential and deterministic. An earlier version of this helper
+    // generated versions from `i % 89` and `i % 28`, which produced an
+    // accidental 20258543227xxx -- containing `54322`, which the local-stack
+    // guard then matched as a local Postgres port. That accident found a real
+    // false positive in the guard (now a named case below), but a fixture
+    // should not depend on luck to do it.
+    const v = `20240101${String(i).padStart(6, '0')}`
+    out.push(`   \` \`              | \`${v}\` | \`2024-01-01 00:00:00\` `)
+    i += 1
+  }
+  return out.join('\n')
+}
+
+// Comfortably over the 64 KiB pipe buffer, like the real 77,378 bytes.
+const RUN6_INVENTORY_FULL_SIZE = padInventoryTo(80_000, RUN6_INVENTORY.split('\n'))
+expect('the large fixture really does exceed the pipe buffer',
+  RUN6_INVENTORY_FULL_SIZE.length > 65_536 ? 0 : 1, 0)
+
+runPoolerVerify('a FULL-SIZE inventory verifies (the pipefail regression)',
+  RUN6_INVENTORY_FULL_SIZE, 0, /conditions 1-6 all hold/)
+
+// And the local-stack guard must still fire at full size, where the SIGPIPE
+// bug made it silently pass.
+runPoolerVerify('the local-stack guard fires at FULL SIZE',
+  padInventoryTo(80_000, [
+    'Target: local stack (127.0.0.1:54322) · default',
+    ...RUN6_INVENTORY.split('\n'),
+  ]),
+  1, /reported a LOCAL target/)
+
+/*
+ * ── A legitimate version containing 54322 must NOT read as a local stack ────
+ *
+ * Migration versions are timestamps. A migration created at 05:43:22 is
+ * version 20251115054322, which CONTAINS 54322 -- and the local-target guard
+ * used to list `54322` as a bare alternative alongside `local stack` and
+ * `127.0.0.1`.
+ *
+ * So a real production inventory containing one such migration would have
+ * been refused, with an error blaming a local database that was never
+ * involved. Nothing in the suite would have explained it, because the only
+ * fixtures were hand-written and none happened to contain those five digits.
+ *
+ * Dropping the bare port costs nothing: the CLI's local announcement is
+ * `Target: local stack (127.0.0.1:54322)`, which still matches twice.
+ */
+runPoolerVerify('a real migration whose version contains 54322 still verifies',
+  RUN6_INVENTORY.replace(
+    '   `20261203030000` | ` `              | `2026-12-03 03:00:00` ',
+    '   `20261203030000` | ` `              | `2026-12-03 03:00:00` \n'
+    + '   `20251115054322` | `20251115054322` | `2025-11-15 05:43:22` '),
+  0, /conditions 1-6 all hold/)
+
+// And the guard must still catch the real local announcement, which is the
+// only thing it was ever meant to catch.
+runPoolerVerify('the real local-stack announcement is still caught',
+  `Target: local stack (127.0.0.1:54322) · default\n${RUN6_INVENTORY}`,
+  1, /reported a LOCAL target/)
+
+// 6a must still refuse at full size: a wrong database with a big inventory
+// is exactly the case the bug would have waved through.
+runPoolerVerify('6a still refuses a wrong database at FULL SIZE',
+  padInventoryTo(80_000,
+    RUN6_INVENTORY.replace(/20260203004535/g, '20260299999999').split('\n')),
+  1, /Expected migration 20260203004535 to be RECORDED AS APPLIED/)
 
 // Condition 5: an error page with digits in it is not an inventory.
 runPoolerVerify('an error page is not an inventory',
