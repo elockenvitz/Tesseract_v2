@@ -544,7 +544,7 @@ jobs:
           # report a "fallback" that was nothing of the kind.
           if [ "$inv_status" -ne 0 ] \
              && [ "$REMOTE_FLAG" != "$BARE_REMOTE_FLAG" ] \
-             && printf '%s' "$inventory" | grep -qiE "IPv6 is not supported|no route to host|network is unreachable"; then
+             && grep -qiE "IPv6 is not supported|no route to host|network is unreachable" <<<"$inventory"; then
             echo "::warning::The explicit-ref form could not reach the database at the network layer. Retrying with the linked-project form, which carries the IPv4 connection details that supabase link configured."
             first_error="$inventory"
             echo "--- attempt 2: $BARE_REMOTE_FLAG ---"
@@ -580,7 +580,45 @@ jobs:
           # it looks for is the one that appeared in run 47839086994. It is
           # also format-stable in the direction that matters, because a local
           # Postgres is always loopback on 54322.
-          if printf '%s' "$inventory" | grep -qE "local stack|127\.0\.0\.1|54322"; then
+          # ── Why a herestring and not `printf | grep -q` ──────────────────
+          #
+          # This pattern was a REAL defect, and on this line it was a safety
+          # hole rather than a nuisance.
+          #
+          # `grep -q` exits 0 on its first match and closes the pipe. With a
+          # large input `printf` is still writing, so it takes SIGPIPE and
+          # dies with 141. Under `set -o pipefail` the PIPELINE's status is
+          # then 141 -- a failure -- even though grep MATCHED.
+          #
+          # On this line that inverts a guard: a LOCAL target would match,
+          # the pipeline would "fail", the `if` would be false, and the run
+          # would carry on against the local stack. Exactly the failure this
+          # check exists to stop.
+          #
+          # Measured, not reasoned: production's inventory is 77,378 bytes,
+          # and the 64 KiB pipe buffer is the threshold. A small fixture
+          # never reproduces it, which is why the gate script's fixture
+          # missed it and run 47883325507 did not.
+          #
+          # A herestring has no pipeline, so there is no PIPESTATUS to poison
+          # and no SIGPIPE to take.
+          # ── Why `54322` is NOT one of the alternatives ───────────────────
+          #
+          # It used to be, and it was a false positive waiting to happen.
+          #
+          # Migration versions are timestamps, so a migration created at
+          # 05:43:22 is version 20251115054322 -- which CONTAINS 54322. The
+          # bare substring matches a legitimate production inventory and
+          # refuses the run, with an error blaming a local stack that was
+          # never involved.
+          #
+          # Not hypothetical: a 1,100-row generated fixture produced such a
+          # version by accident and tripped this guard.
+          #
+          # Nothing is lost by dropping it. The CLI's local announcement is
+          # `Target: local stack (127.0.0.1:54322) · default`, which still
+          # matches on two independent alternatives.
+          if grep -qE "local stack|127\.0\.0\.1|localhost:[0-9]+" <<<"$inventory"; then
             echo "::error::The inventory command reported a LOCAL target. It must address production ($PROD_REF). Refusing to continue."
             exit 1
           fi
@@ -624,7 +662,7 @@ jobs:
 
             # 5. Shape. The CLI prints a three-column table; an error page or
             #    a truncated response does not.
-            if ! printf '%s' "$inventory" | grep -qE "Local[[:space:]]*\|[[:space:]]*Remote"; then
+            if ! grep -qE "Local[[:space:]]*\|[[:space:]]*Remote" <<<"$inventory"; then
               echo "::error::The inventory has no 'Local | Remote' header, so it is not a migration listing. Refusing to treat it as one."
               exit 1
             fi
@@ -633,8 +671,7 @@ jobs:
             #     row format is  `<local>` | `<remote>` | `<time>`, so the
             #     anchor must be present on both sides of the first pipe.
             for anchor in $EXPECTED_APPLIED_ANCHORS; do
-              if ! printf '%s' "$inventory" \
-                   | grep -qE "\`$anchor\`[[:space:]]*\|[[:space:]]*\`$anchor\`"; then
+              if ! grep -qE "\`$anchor\`[[:space:]]*\|[[:space:]]*\`$anchor\`" <<<"$inventory"; then
                 echo "::error::Expected migration $anchor to be RECORDED AS APPLIED on the remote, and it is not. This database does not match production's known history. Refusing."
                 exit 1
               fi
@@ -644,15 +681,14 @@ jobs:
             # 6b. And the repair target must NOT be applied. If it were, this
             #     is either the wrong database or the work is already done --
             #     both of which must stop the run rather than proceed.
-            if printf '%s' "$inventory" \
-               | grep -qE "\`$EXPECTED_PENDING_ANCHOR\`[[:space:]]*\|[[:space:]]*\`$EXPECTED_PENDING_ANCHOR\`"; then
+            if grep -qE "\`$EXPECTED_PENDING_ANCHOR\`[[:space:]]*\|[[:space:]]*\`$EXPECTED_PENDING_ANCHOR\`" <<<"$inventory"; then
               echo "::error::$EXPECTED_PENDING_ANCHOR is already recorded as applied on the remote. Either this is not the expected database or the repair is already done. Refusing."
               exit 1
             fi
             echo "  condition 6: $EXPECTED_PENDING_ANCHOR is pending, as expected."
 
             echo "Verified: conditions 1-6 all hold. Target is $PROD_REF via the approved session pooler."
-          elif printf '%s' "$inventory" | grep -qF "$PROD_REF"; then
+          elif grep -qF "$PROD_REF" <<<"$inventory"; then
             echo "Verified: the inventory output names $PROD_REF."
           else
             echo "::error::Could not confirm from the inventory output that the target is $PROD_REF, and this CLI does not accept an explicit ref. Refusing to continue rather than mutate an unverified database."
