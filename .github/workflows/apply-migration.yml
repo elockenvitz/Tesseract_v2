@@ -99,6 +99,21 @@ jobs:
     environment: production
     env:
       PROD_REF: wfcebeagznzgeuyysbnt
+      # The ONE pooler host approved for this project, confirmed from the
+      # Supabase dashboard on 2026-12-07. An allowlist rather than a free
+      # input: `pooler_host` is a dispatch input, and a target cannot be
+      # verified against a host nobody has agreed to trust.
+      APPROVED_POOLER_HOST: aws-0-us-east-1.pooler.supabase.com
+      # Versions KNOWN to be recorded in production's
+      # supabase_migrations.schema_migrations, read from run 47877317155's own
+      # inventory output. Condition 6: these must come back as applied on the
+      # remote side, or we are not looking at production. They are safe
+      # anchors because an applied migration never becomes unapplied.
+      EXPECTED_APPLIED_ANCHORS: 20260203004535 20260203004619
+      # The repair target, which must NOT be recorded yet. The other half of
+      # condition 6: a database where this is already applied is not the
+      # database this run was dispatched for.
+      EXPECTED_PENDING_ANCHOR: 20261120010000
       # Inputs consumed as env vars, never as ${{ }} inside `run`, to prevent
       # script injection through a crafted dispatch input.
       IN_MODE: ${{ inputs.mode }}
@@ -314,9 +329,69 @@ jobs:
             echo "(the password is read from the environment and is NOT in that URL)"
             echo "REMOTE_FLAG=--db-url=$db_url" >> "$GITHUB_ENV"
             echo "BARE_REMOTE_FLAG=--db-url=$db_url" >> "$GITHUB_ENV"
-            # The URL names the host but not the Supabase project, so the
-            # target still has to be confirmed from the command's own output.
+
+            # ── Target verification on the pooler path ─────────────────────
+            #
+            # A correction, and deliberately NOT a bypass.
+            #
+            # The first version of this block set REMOTE_TARGET_IS_EXPLICIT=0,
+            # reasoning that the URL names a host but not the Supabase
+            # project. That was wrong and it cost a dry run: run 47877317155
+            # read production's inventory successfully and was then refused by
+            # this workflow's own verification.
+            #
+            # The project ref IS in the connection string -- as the USERNAME,
+            # `postgres.wfcebeagznzgeuyysbnt`. Supabase's pooler routes
+            # tenants by that suffix; it is how one host serves many projects.
+            # A wrong ref does not reach the wrong database, it fails to
+            # authenticate.
+            #
+            # But "the username contains the ref" is a precondition, not a
+            # verification: it says what we ASKED for, not what we REACHED.
+            # So this step records only that the request is well-formed
+            # (conditions 1-3), and the claim is not granted until the
+            # inventory step has evidence from the connection itself
+            # (conditions 4-6). REMOTE_TARGET_IS_EXPLICIT stays 0 here.
+            #
+            #   1. the approved project ref, as the username suffix
+            #   2. the approved pooler hostname, exactly
+            #   3. port 5432 (session mode)
+            #   -- then, in the inventory step --
+            #   4. authentication succeeded
+            #   5. a well-formed inventory came back
+            #   6. it agrees with production's known migration history
+            if [ "$IN_POOLER_HOST" != "$APPROVED_POOLER_HOST" ]; then
+              echo "::error::Pooler host '$IN_POOLER_HOST' is not the approved host '$APPROVED_POOLER_HOST'. Refusing: a host this workflow has not been told to trust cannot be target-verified."
+              exit 1
+            fi
+            if [ "$port" != "5432" ]; then
+              echo "::error::Port $port is not 5432. Only the session-mode pooler is approved for migrations."
+              exit 1
+            fi
+            # ── Condition 1 is enforced by CONSTRUCTION, not by a check ────
+            #
+            # There is deliberately NO assertion here that the username holds
+            # $PROD_REF. `db_url` is BUILT from $PROD_REF two lines above, so
+            # any such check compares a value with itself: a tautology that
+            # cannot fail. Measured rather than assumed -- disabling it
+            # changed no test result, which is the definition of decoration.
+            # An earlier draft also asserted the whole URL shape, and that
+            # check and the host check were mutually redundant: with either
+            # present, disabling the other changed nothing, so neither could
+            # be shown to catch anything.
+            #
+            # What actually enforces condition 1:
+            #   - `db_url` is assembled from $PROD_REF, a job-level constant;
+            #   - the input-validation step already refuses the run unless
+            #     `confirm_prod_ref` equals $PROD_REF;
+            #   - the pooler routes tenants by the username suffix, so a wrong
+            #     ref fails AUTHENTICATION rather than reaching some other
+            #     database -- which condition 4 catches.
+            echo "  condition 1: username is postgres.$PROD_REF, built from the validated ref."
+            echo "Preconditions 1-3 met: approved ref in the username, approved host, session port."
+            echo "Target verification is NOT granted yet -- conditions 4-6 are checked against the connection's own output."
             echo "REMOTE_TARGET_IS_EXPLICIT=0" >> "$GITHUB_ENV"
+            echo "POOLER_PRECONDITIONS_MET=1" >> "$GITHUB_ENV"
             echo "POOLER_IN_USE=1" >> "$GITHUB_ENV"
 
             # ── The password, two supported ways, neither in argv ──────────
@@ -519,6 +594,64 @@ jobs:
           # rather than an assumption.
           if [ "${REMOTE_TARGET_IS_EXPLICIT:-0}" = "1" ]; then
             echo "Verified: the command named $PROD_REF explicitly."
+          elif [ "${POOLER_PRECONDITIONS_MET:-0}" = "1" ]; then
+            # ── Conditions 4-6, on the pooler path ────────────────────────
+            #
+            # The pooler never prints the project ref -- its report reads
+            # `Target: custom Postgres (aws-0-...:5432)`, which is why the
+            # grep below cannot be the test. Run 47877317155 was refused here
+            # after successfully reading production.
+            #
+            # The replacement is not a bypass. Conditions 1-3 (approved ref in
+            # the username, approved host, port 5432) were enforced in the
+            # resolve step and are necessary but not sufficient: they describe
+            # the REQUEST. These three describe what came BACK.
+            #
+            # 4. Authentication succeeded. Already proven by `inv_status` = 0
+            #    above -- the CLI cannot print a remote column without having
+            #    queried schema_migrations. A wrong ref cannot get this far:
+            #    Supabase's pooler routes tenants by the username suffix, so a
+            #    bad ref fails authentication rather than reaching some other
+            #    database.
+            #
+            # 5. The inventory is WELL-FORMED, not an error page that happens
+            #    to contain digits.
+            #
+            # 6. It AGREES with production's known history: anchors known to
+            #    be applied come back applied, and the version this run was
+            #    dispatched to repair comes back NOT applied.
+            echo "Pooler path: checking conditions 4-6 against the inventory itself."
+
+            # 5. Shape. The CLI prints a three-column table; an error page or
+            #    a truncated response does not.
+            if ! printf '%s' "$inventory" | grep -qE "Local[[:space:]]*\|[[:space:]]*Remote"; then
+              echo "::error::The inventory has no 'Local | Remote' header, so it is not a migration listing. Refusing to treat it as one."
+              exit 1
+            fi
+
+            # 6a. Known-applied anchors must appear WITH a remote value. The
+            #     row format is  `<local>` | `<remote>` | `<time>`, so the
+            #     anchor must be present on both sides of the first pipe.
+            for anchor in $EXPECTED_APPLIED_ANCHORS; do
+              if ! printf '%s' "$inventory" \
+                   | grep -qE "\`$anchor\`[[:space:]]*\|[[:space:]]*\`$anchor\`"; then
+                echo "::error::Expected migration $anchor to be RECORDED AS APPLIED on the remote, and it is not. This database does not match production's known history. Refusing."
+                exit 1
+              fi
+              echo "  condition 6: $anchor is applied on the remote, as expected."
+            done
+
+            # 6b. And the repair target must NOT be applied. If it were, this
+            #     is either the wrong database or the work is already done --
+            #     both of which must stop the run rather than proceed.
+            if printf '%s' "$inventory" \
+               | grep -qE "\`$EXPECTED_PENDING_ANCHOR\`[[:space:]]*\|[[:space:]]*\`$EXPECTED_PENDING_ANCHOR\`"; then
+              echo "::error::$EXPECTED_PENDING_ANCHOR is already recorded as applied on the remote. Either this is not the expected database or the repair is already done. Refusing."
+              exit 1
+            fi
+            echo "  condition 6: $EXPECTED_PENDING_ANCHOR is pending, as expected."
+
+            echo "Verified: conditions 1-6 all hold. Target is $PROD_REF via the approved session pooler."
           elif printf '%s' "$inventory" | grep -qF "$PROD_REF"; then
             echo "Verified: the inventory output names $PROD_REF."
           else
