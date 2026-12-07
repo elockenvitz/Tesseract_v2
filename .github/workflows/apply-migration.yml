@@ -260,6 +260,10 @@ jobs:
           # If the help text documents the `--remote=<ref>` form, use it: the
           # command then names its own target and there is nothing left to
           # infer. Detected, not assumed, like the flag itself.
+          # The bare form is always exported, because the inventory step needs
+          # it as a fallback when the explicit-ref form cannot reach the
+          # database over IPv6. See the comment there.
+          echo "BARE_REMOTE_FLAG=$flag" >> "$GITHUB_ENV"
           if supabase migration list --help 2>&1 | grep -qE -- "$flag(\[|=)"; then
             echo "This CLI accepts an explicit ref: using $flag=<ref>."
             echo "REMOTE_FLAG=$flag=$PROD_REF" >> "$GITHUB_ENV"
@@ -313,11 +317,71 @@ jobs:
           # Output is captured so the TARGET can be verified from the
           # command's own report, then printed in full either way. A dry run
           # exists to be read by a human, so nothing is swallowed.
-          set +e
-          inventory="$(supabase migration list "$REMOTE_FLAG" 2>&1)"
-          inv_status=$?
-          set -e
+          # ── Two target forms, because one of them cannot reach the DB ────
+          #
+          # Run 47865545060 reached production, named it correctly, and then
+          # failed on:
+          #
+          #   Target: project Tesseract (wfcebeagznzgeuyysbnt) · production
+          #   IPv6 is not supported on your current network
+          #   Run supabase link --project-ref ... to setup IPv4 connection.
+          #
+          # A GitHub runner has no IPv6 route, and Supabase's DIRECT database
+          # host is IPv6-only without the paid IPv4 add-on. The CLI's own
+          # advice is to link, which this step already did -- so the linked
+          # path is the one carrying IPv4 (pooler) connection details, and the
+          # explicit `--remote=<ref>` form appears to bypass it.
+          #
+          # "Appears to" is why this tries BOTH rather than asserting one.
+          # Each attempt is a read, the working form is named in the log, and
+          # it is exported so the mutating steps use the form actually proven
+          # to connect rather than one assumed to.
+          #
+          # `--db-url` with the pooler is deliberately NOT used: it needs the
+          # password inside a command-line argument, which is visible to other
+          # processes and captured in logs. `SUPABASE_DB_URL` was tested and
+          # the CLI does not honour it ("Cannot find project ref"), so there
+          # is no environment-variable route to a connection string either.
+          attempt_inventory() {
+            # Named rather than used as `$1` so the target is still visible to
+            # the static check in scripts/test-apply-migration-gates.mjs, which
+            # requires every `supabase migration` call to name where it points.
+            local flag="$1"
+            set +e
+            inventory="$(supabase migration list "$flag" 2>&1)"
+            inv_status=$?
+            set -e
+          }
+
+          echo "--- attempt 1: $REMOTE_FLAG ---"
+          attempt_inventory "$REMOTE_FLAG"
           printf '%s\n' "$inventory"
+
+          if [ "$inv_status" -ne 0 ] \
+             && printf '%s' "$inventory" | grep -qiE "IPv6 is not supported|no route to host|network is unreachable"; then
+            echo "::warning::The explicit-ref form could not reach the database at the network layer. Retrying with the linked-project form, which carries the IPv4 connection details that supabase link configured."
+            first_error="$inventory"
+            echo "--- attempt 2: $BARE_REMOTE_FLAG ---"
+            attempt_inventory "$BARE_REMOTE_FLAG"
+            printf '%s\n' "$inventory"
+            if [ "$inv_status" -eq 0 ]; then
+              echo "Connected via the linked-project form. Using $BARE_REMOTE_FLAG for the remaining commands."
+              echo "REMOTE_FLAG=$BARE_REMOTE_FLAG" >> "$GITHUB_ENV"
+              # The target is no longer named on the command line, so it has to
+              # be confirmed from the output instead. Set for this shell too,
+              # because GITHUB_ENV only reaches LATER steps.
+              echo "REMOTE_TARGET_IS_EXPLICIT=0" >> "$GITHUB_ENV"
+              REMOTE_TARGET_IS_EXPLICIT=0
+            else
+              echo "::error::Neither target form could reach the production database."
+              echo "===== attempt 1 ($REMOTE_FLAG) ====="
+              printf '%s\n' "$first_error"
+              echo "===== attempt 2 ($BARE_REMOTE_FLAG) ====="
+              printf '%s\n' "$inventory"
+              echo "::error::This is a NETWORK reachability problem, not a credential or workflow one: a GitHub runner has no IPv6 route and Supabase's direct database host is IPv6-only without the paid IPv4 add-on. It needs a decision about the connection path and cannot be retried into working."
+              exit 1
+            fi
+          fi
 
           # ── Verify the target from the command's own report ──────────────
           #
