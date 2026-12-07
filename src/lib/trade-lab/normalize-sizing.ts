@@ -83,6 +83,23 @@ export interface NormalizationContext {
    * See `SizingConstraints` for why these are separate from the target.
    */
   constraints?: SizingConstraints | null
+  /**
+   * The clock this price's age is judged against. Defaults to `Date.now()`.
+   *
+   * Exists because the normalizer is otherwise impure in the one way that
+   * matters: it decides whether a price is too old to size from, and it read
+   * the wall clock to do it. So a caller with a pinned clock could not get a
+   * deterministic answer.
+   *
+   * That is not hypothetical. `financial-lifecycle.test.ts` pins its fixture
+   * at 2026-12-01 and dates its sizing price one day earlier. It passed on
+   * 2026-12-02 and FAILED on 2026-12-07 with the identical fixture, because
+   * only the fixture's clock was pinned and the staleness check's was not --
+   * seven failures in a REQUIRED check, on `main`, from the passage of time
+   * alone. Passing the clock in is the fix; faking the global one would have
+   * left the real gap in place.
+   */
+  now?: number
 }
 
 // =============================================================================
@@ -576,6 +593,9 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
     {
       allowStaleBasis: ctx.allow_stale_basis ?? false,
       allowSeverelyStaleBasis: ctx.allow_severely_stale_basis ?? false,
+      // Omitted by every production call site, so `assessSizingPrice` keeps
+      // its own `Date.now()` default and nothing changes for them.
+      ...(ctx.now !== undefined ? { now: ctx.now } : {}),
     },
   )
 

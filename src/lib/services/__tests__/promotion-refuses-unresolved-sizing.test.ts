@@ -113,6 +113,23 @@ const variant = (
   ...over,
 })
 
+/*
+ * Yesterday, read once.
+ *
+ * This was the literal `'2026-12-01'`. `createAcceptedTrade` calls
+ * `assertBookablePrice`, which judges age against the wall clock and throws
+ * on a stale price, so the literal meant these cases asserted "a resolved
+ * batch promotes" only for as long as 2026-12-01 stayed recent. They passed
+ * on 2026-12-02 and threw `UnusablePriceError` on 2026-12-07 -- two failures
+ * in a REQUIRED check, on `main`, with no code change.
+ *
+ * The subject here is a FRESH price, so the fixture has to stay fresh. One
+ * clock reading for the whole file: two `Date.now()` calls a millisecond
+ * apart have reddened CI in this repo before.
+ */
+const RUN_NOW = Date.now()
+const YESTERDAY = new Date(RUN_NOW - 86_400_000).toISOString().slice(0, 10)
+
 const RESOLVED = {
   target_shares: 1200,
   delta_shares: 300,
@@ -120,7 +137,7 @@ const RESOLVED = {
   delta_weight: 0.5,
   notional_value: 1200 * 475.46,
   price_used: 475.46,
-  price_as_of: '2026-12-01',
+  price_as_of: YESTERDAY,
   price_basis: 'stored_close',
 }
 

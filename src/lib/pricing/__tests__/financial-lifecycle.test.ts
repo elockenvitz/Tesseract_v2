@@ -292,6 +292,11 @@ describe('7-9. proposing, sizing and simulating a trade', () => {
       has_benchmark: false,
       price_enforcement: 'enforce',
       allow_stale_basis: false,
+      // The fixture's clock, not the wall clock. Without this the price dated
+      // `ymd(1)` ages against real time, and `'enforce'` refuses it once the
+      // suite runs more than a few days after it was written. That is exactly
+      // what happened between 2026-12-02 and 2026-12-07.
+      now: NOW,
     })
 
   it('sizes from the canonical price and the canonical total', () => {
@@ -390,6 +395,7 @@ describe('7-9. proposing, sizing and simulating a trade', () => {
       trigger: 'user_edit',
       price_enforcement: 'enforce',
       allow_stale_basis: false,
+      now: NOW,
     })
 
     expect(r.direction_conflict).not.toBeNull()
