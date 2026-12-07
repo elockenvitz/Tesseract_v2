@@ -33,10 +33,22 @@ on:
         required: true
         default: true
         type: boolean
+      manifest:
+        description: >-
+          Which frozen manifest to release. A FIXED CHOICE, never free text:
+          an operator must not be able to aim this job at an arbitrary file,
+          because the manifest is the thing that bounds every write it makes.
+        required: true
+        default: supabase/release/stabilization-manifest.json
+        type: choice
+        options:
+          - supabase/release/stabilization-manifest.json
+          - supabase/release/demo-split-correction-manifest.json
       acknowledge_manifest_sha:
         description: >-
-          Paste the sha256 of stabilization-manifest.json from the approval
-          request. A different manifest means a different release.
+          Paste the sha256 of the CHOSEN manifest from the approval request.
+          A different manifest, or a changed version of the same one, means a
+          different release.
         required: true
         type: string
 
@@ -65,6 +77,11 @@ jobs:
       IN_CONFIRM: ${{ inputs.confirm_prod_ref }}
       IN_DRY_RUN: ${{ inputs.dry_run }}
       IN_MANIFEST_SHA: ${{ inputs.acknowledge_manifest_sha }}
+      # Consumed as an env var and referenced as a quoted shell variable, never
+      # interpolated as ${{ }} inside a run script. It is a fixed choice, so it
+      # cannot carry shell metacharacters, and this keeps it that way if the
+      # options list ever grows.
+      IN_MANIFEST: ${{ inputs.manifest }}
 
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +99,24 @@ jobs:
             exit 1
           fi
 
-          actual="$(sha256sum supabase/release/stabilization-manifest.json | cut -d' ' -f1)"
+          # Re-check the allowlist at runtime. `type: choice` is enforced by the
+          # dispatch UI and the API, but a gate that only exists in the UI is
+          # not a gate -- and this one decides which rows the job may write.
+          case "$IN_MANIFEST" in
+            supabase/release/stabilization-manifest.json) ;;
+            supabase/release/demo-split-correction-manifest.json) ;;
+            *)
+              echo "::error::manifest '$IN_MANIFEST' is not on the approved allowlist. Refusing."
+              exit 1 ;;
+          esac
+
+          if [ ! -f "$IN_MANIFEST" ]; then
+            echo "::error::manifest '$IN_MANIFEST' does not exist on this commit. Refusing."
+            exit 1
+          fi
+
+          actual="$(sha256sum "$IN_MANIFEST" | cut -d' ' -f1)"
+          echo "manifest:        $IN_MANIFEST"
           echo "manifest sha256: $actual"
           if [ "$IN_MANIFEST_SHA" != "$actual" ]; then
             echo "::error::The manifest on this commit does not match the approved one."
@@ -100,7 +134,7 @@ jobs:
           echo "actor:     ${{ github.actor }}"
           echo "dry_run:   $IN_DRY_RUN"
           echo "target:    postgres.$PROD_REF@$APPROVED_POOLER_HOST:$POOLER_PORT"
-          echo "manifest:  supabase/release/stabilization-manifest.json"
+          echo "manifest:  $IN_MANIFEST"
 
       - name: Run the release
         env:
@@ -113,6 +147,9 @@ jobs:
           RELEASE_PGUSER: postgres.wfcebeagznzgeuyysbnt
           RELEASE_PGDATABASE: postgres
           RELEASE_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          # The runner already reads this; it defaulted to the stabilization
+          # manifest, which is why the path was hardcoded here before.
+          RELEASE_MANIFEST: ${{ inputs.manifest }}
         run: |
           set -euo pipefail
           if [ -z "${PGPASSWORD:-}" ]; then
@@ -128,17 +165,32 @@ jobs:
         run: |
           set -euo pipefail
           # An independent read, not a re-run of the runner's own check.
+          #
+          # The expected COUNT is read from the chosen manifest rather than
+          # written here as a literal. A hardcoded 12 is the shape of ratchet
+          # this repository has been bitten by before: it asserts a number
+          # instead of the subject the number is about, so it passes
+          # vacuously the moment the manifest it is supposed to be checking
+          # stops having twelve entries in it.
+          want="$(node -e "
+            const m = require('./' + process.env.IN_MANIFEST);
+            process.stdout.write(String(m.migrations.length));
+          ")"
           versions="$(node -e "
-            const m = require('./supabase/release/stabilization-manifest.json');
+            const m = require('./' + process.env.IN_MANIFEST);
             process.stdout.write(m.migrations.map(x => \"'\" + x.version + \"'\").join(','));
           ")"
+          if [ -z "$want" ] || [ "$want" = "0" ]; then
+            echo "::error::Could not read any version from '$IN_MANIFEST'. Failing closed."
+            exit 1
+          fi
           got="$(psql -X -q -t -A -v ON_ERROR_STOP=1 \
             -d "postgresql://postgres.$PROD_REF@$APPROVED_POOLER_HOST:$POOLER_PORT/postgres" \
             -c "select count(*) from supabase_migrations.schema_migrations where version in ($versions)")"
-          echo "manifest versions now recorded: $got of 12"
-          if [ "$got" != "12" ]; then
-            echo "::error::Expected all 12 manifest versions to be recorded, found $got."
+          echo "manifest versions now recorded: $got of $want"
+          if [ "$got" != "$want" ]; then
+            echo "::error::Expected all $want manifest versions to be recorded, found $got."
             echo "::error::The release did not complete. Read the runner's committed-state report above."
             exit 1
           fi
-          echo "All 12 manifest versions are recorded applied."
+          echo "All $want manifest versions are recorded applied."
