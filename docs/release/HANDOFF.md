@@ -19,6 +19,113 @@ Companion documents, which this one points at rather than repeats:
 
 ---
 
+## 0j. READ FIRST — the live blocker, and the real dependency order
+
+Written 2026-12-07, latest state. Supersedes the sequencing in §0i and §12
+where they disagree.
+
+### The live blocker: the production database is unreachable from CI
+
+Not a credential problem, not a workflow defect, and not something another
+dispatch fixes.
+
+```
+db.wfcebeagznzgeuyysbnt.supabase.co
+  AAAA  2600:1f18:2e13:9d2a:ad3e:d5d6:bc6:f27c
+  A     (none)
+```
+
+**The direct database host is IPv6-only. A GitHub runner has no IPv6 route.**
+Run `47869443991` tried both CLI target forms and both failed on the same
+error, which is the only reason we know the flag was never the problem:
+
+```
+--- attempt 1: --remote=wfcebeagznzgeuyysbnt ---
+IPv6 is not supported on your current network
+--- attempt 2: --remote ---
+IPv6 is not supported on your current network
+```
+
+Everything the workflow controls now works: the explicit ref is accepted,
+`--yes` is detected, `Target: project Tesseract (wfcebeagznzgeuyysbnt) ·
+production` prints twice, and the local-stack fallback that broke the earlier
+run is gone.
+
+**Resolved by**: PR #413, which accepts a `pooler_host` input and builds
+`postgresql://postgres.<ref>@<host>:5432/postgres` — **no password field**;
+the password stays in `SUPABASE_DB_PASSWORD`. Port 6543 is refused because
+transaction mode holds no session state and breaks migration advisory locks.
+
+**Waiting on one value**: the pooler host from Dashboard → Project Settings →
+Database → Connection pooling. `aws-0-us-east-1` and `aws-1-us-east-1` both
+resolve to real IPv4 addresses, so it cannot be guessed. The CLI cannot
+discover it either — `supabase projects list` returns `Missing required
+permission(s): projects_read`.
+
+Ruled out with evidence: `SUPABASE_DB_URL` is not honoured (tested:
+`Cannot find project ref`); `--db-url` with an inline password would put a
+credential in argv, which `CLAUDE.md` forbids; the IPv4 add-on is a paid
+product and was not purchased.
+
+### The real dependency order for Security Master and Corporate Actions
+
+**This replaces any earlier text implying the historical price-basis backfill
+can run on its own.** It cannot. It depends on the registry, because
+"which observations were adjusted, over which window, by what ratio" is a
+question only a verified event can answer.
+
+| # | Stage | Depends on | State |
+|---|---|---|---|
+| 1 | Security and listing identity | — | **integrated** (#406) |
+| 2 | Price and quantity basis metadata foundation | 1 | **integrated** (#406), predicate corrected |
+| 3 | Corporate action registry | 1, 2 | **next** |
+| 4 | Provider corporate action mapping | 3 | not started |
+| 5 | Historical observation basis classification | 3, 4 | not started |
+| 6 | Market data normalization and reconciliation | 5 | not started |
+| 7 | Verified metadata backfill | 5, 6 | **blocked on 3** |
+| 8 | Holdings quantity reconciliation | 3, 6 | not started |
+| 9 | Financial consumer integration | 6 | not started |
+| 10 | Production acceptance | all | not started |
+
+**Why stage 7 is blocked, concretely.** The backfill would have to label
+45,769 cached rows with an adjustment basis. The only evidence available at
+write time was the adapter's source field, and labelling every row
+`split_adjusted` because the adapter reads `quote.close` is the inference this
+workstream is specifically meant to stop making. A discontinuity across a
+split is not proof of successful back-adjustment, and 39 overlapping batch
+pairs across 26 symbols prove the series are not uniformly based.
+
+**One honest limit, recorded so nobody designs around a false promise.** For
+those 45,769 bulk-ingested rows the **original pre-adjustment values no longer
+exist anywhere** — the proxy stored only the adjusted close. Point-in-time
+reconstruction is therefore impossible for them. The schema must say so rather
+than imply recoverability, and historical decision reviews over that window
+cannot be made provably free of look-ahead bias. Where evidence is gone, the
+correct output is "unknown", not a reconstructed number.
+
+### What is NOT a corporate action defect
+
+Corrected 2026-12-07 after I got this wrong twice. Kept here because the error
+is easy to repeat.
+
+- **Price dispersion is a gain or a loss.** A holding bought at 100 and
+  trading at 140 is not an incompatibility. A carrying price differing from a
+  cached close by more than 15% is a diagnostic discrepancy and nothing more.
+- **BKNG's 150.50 close is correct.** A verified 25-for-1 forward split took
+  effect 2026-04-02 (SEC Form 8-K, CIK 1075531). The historical 4,985.00 is a
+  pre-split record whose adjusted equivalent is 199.40, so 150.50 is an
+  ordinary ~25% decline. I previously called the cache wrong because the
+  issuer "trades in the thousands" — true before the split, irrelevant after
+  it. **Pre-split prices must never be restored to a current market cache.**
+- **The "106 positions" figure was wrong.** The real shape, measured: 1,466
+  holding records, 149 securities, 40 portfolios, 30 organizations.
+  **1,422 of 1,466 (97.0%) have `price` exactly equal to `cost`**, at 97–100%
+  in every one of the 30 organizations. That is a cost basis sitting in the
+  price column — no price basis at all, and not the registry's subject. It
+  cannot be scoped to the demo tenant.
+
+---
+
 ## 0a. Release blocker found 2026-12-07 after the secret landed — PR #410
 
 **`main` is red on a required check right now, and no code changed to make it
