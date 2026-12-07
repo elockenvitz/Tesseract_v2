@@ -65,7 +65,86 @@ Three new cases prove the clock parameter is consulted in both directions.
 
 ---
 
-## 0b. Production migration lane — unblocked, awaiting one approval
+## 0d. The dry run failed on a workflow defect — PR #411
+
+**Run 47839086994 was approved and failed. The credentials were fine.** This
+was my defect, in the workflow I wrote.
+
+| Question | Answer |
+|---|---|
+| Which step failed | **"Link the project and print the pending inventory"** — specifically the `supabase migration list` command, not the link |
+| `SUPABASE_DB_PASSWORD` recognised | **Yes.** Its presence guard passed, and the step env shows it masked as `***` |
+| Database authentication | **Never attempted against production.** The CLI tried `127.0.0.1:54322` and was refused at TCP level, so there was no auth exchange to succeed or fail |
+| Project linked | **Yes.** `Target: project Tesseract (wfcebeagznzgeuyysbnt) · production`, then `Finished supabase link.` |
+| Inventory retrieved | **No.** It read the wrong database |
+| Production mutations | **None, on either failed run.** All three mutating steps show as skipped, and the only connection attempted was to localhost |
+| Cause category | **Workflow implementation.** Not credentials, not connectivity, not CLI configuration, not migration state |
+
+The log, verbatim:
+
+```
+Finished supabase link.
+===== migration list (local vs remote) =====
+Target: local stack (127.0.0.1:54322) · default;
+        pass --remote for Tesseract (wfcebeagznzgeuyysbnt)
+failed to connect to postgres: failed to connect to
+  `host=127.0.0.1 user=postgres database=postgres`:
+  dial error (connect ECONNREFUSED 127.0.0.1:54322)
+To use the linked project instead, pass --remote.
+```
+
+`supabase link` does **not** change where the `migration` subcommands point.
+On CLI 3.4.0 they default to a local Docker stack, which no runner has.
+
+### Compared with the previous failure
+
+Different cause, and the earlier one was hiding this one.
+
+| | `46990153079` (2026-12-02) | `47839086994` (2026-12-07) |
+|---|---|---|
+| Failed at | the `SUPABASE_DB_PASSWORD` presence guard | `supabase migration list`, two commands later |
+| Cause | the secret did not exist | the command targeted the wrong database |
+| Production writes | none | none |
+
+So this is forward progress: the secret guard now passes and execution reached
+the next defect. Each failure has been one step further in.
+
+### The serious part, which is not the failure you saw
+
+The inventory step failed loudly and wrote nothing. The **apply** step's
+ordering guard did something worse. It read the inventory as
+`supabase migration list --output json 2>/dev/null || echo '[]'`, so a refused
+connection became an empty pending set, `oldest` came out empty, and the
+`if [ -n "$oldest" ]` refusal **never fired**. The gate that exists to stop an
+out-of-order production apply **was vacuous.**
+
+Demonstrated, not inferred: restoring those two lines makes the new
+behavioural cases report `reached apply = 1` where they require `0`.
+
+### Fixed in https://github.com/elockenvitz/Tesseract_v2/pull/411
+
+- A new read-only step **resolves** the target flag from the installed CLI's
+  own `--help` and fails closed if neither `--remote` nor `--linked` is found.
+  Not hardcoded, because the flag is not stable across versions: v2 is
+  `--linked`, v3 is `--remote` and accepts `--linked` as deprecated, v4 drops
+  `--linked`. It also detects `--yes` on `migration repair`, because a hosted
+  repair prompts and defaults to No while a runner has no TTY.
+- All six real `supabase migration` calls pass `"$REMOTE_FLAG"`.
+- The ordering guard fails closed three ways: a non-zero read is fatal, stderr
+  is kept, and an **empty** pending set is fatal, because on an apply the
+  requested version is pending by definition.
+- **19 new assertions** in `test:migration-gates`. The behavioural group
+  extracts the apply step's own script and runs it against a **stubbed
+  `supabase`** with `migration up` replaced by a marker, covering all three
+  ways the inventory read can go wrong plus a control that must proceed.
+  Three injections, each caught.
+
+**Do not re-dispatch until #411 merges.** A fourth run on the current workflow
+would fail the same way and spend another approval.
+
+---
+
+## 0b. Production migration lane — secret in place, workflow being fixed
 
 **`SUPABASE_DB_PASSWORD` now exists.** Verified by API at 2026-12-07
 14:10:34Z: the `production` environment holds exactly two secrets,
@@ -638,7 +717,8 @@ before planning any of D.
 **Revised 2026-12-07. #410 is new and goes first; see §0a for why.**
 
 ```
-1.  #410  https://github.com/elockenvitz/Tesseract_v2/pull/410   UNBLOCKS CI. Merge this first
+0.  #411  https://github.com/elockenvitz/Tesseract_v2/pull/411   UNBLOCKS the migration lane. Independent of the rest
+1.  #410  https://github.com/elockenvitz/Tesseract_v2/pull/410   UNBLOCKS CI. 5/5 green, verified 2026-12-07
 2.  #405  https://github.com/elockenvitz/Tesseract_v2/pull/405   stabilization: target proximity
 3.  #404  https://github.com/elockenvitz/Tesseract_v2/pull/404   packet addendum (docs)
 4.  #407  https://github.com/elockenvitz/Tesseract_v2/pull/407   test reliability (replaces #359)
@@ -732,15 +812,33 @@ and `VITE_SUPABASE_URL`. `SUPABASE_DB_PASSWORD` exists nowhere.
   inventory and **stop**, because steps 9-11 carry `if: inputs.dry_run == false`
   and 10 structural assertions in `npm run test:migration-gates` keep every
   mutating line inside a guarded step.
-### A2c — Approve the re-dispatched dry run — AWAITING YOU NOW
+### A2c — The dry run you approved FAILED on a workflow defect. Do not re-dispatch yet.
 
-**https://github.com/elockenvitz/Tesseract_v2/actions/runs/47839086994**
+**Run 47839086994: approved, ran, failed.** Credentials were fine; the
+workflow pointed `supabase migration list` at a local database that does not
+exist on a runner. Full diagnosis in **§0d**, including why the apply step's
+ordering guard was vacuous. **No production mutation occurred.**
 
-Dispatched by me at 2026-12-07 after the secret landed. Status `waiting`, gate
-`production`, reviewer you.
+**Nothing for you to do on that run.** The next action is A2d.
 
-**Action:** open the link, click **Review deployments**, tick `production`,
-click **Approve and deploy**.
+### A2d — Merge #411, then I re-dispatch — AWAITING YOU NOW
+
+**https://github.com/elockenvitz/Tesseract_v2/pull/411**
+
+| | |
+|---|---|
+| What it fixes | every `supabase migration` call now names production explicitly, resolved from the CLI's own `--help` rather than hardcoded; and the ordering guard fails closed instead of shrugging |
+| Coverage | 19 new assertions, including a behavioural group that runs the apply step's real script against a stubbed CLI. Three injections caught |
+| Dependencies | none. Independent of #410 and of every other open PR |
+| Expected | 5/5 required checks. `test:migration-gates` runs inside `static` |
+| Reversible | yes. It is a workflow and a test script; nothing is applied |
+
+**After it merges I re-dispatch the dry run myself** with the same inputs and a
+`sha` from the new `main`, and you approve that one. That is run 1 of the
+eleven in §12.
+
+**Do not approve a fourth dispatch on the current workflow.** It would fail
+identically and spend the approval for nothing.
 
 | | |
 |---|---|
@@ -875,7 +973,8 @@ later one.
 
 | # | Action | Who | Expected | Stop if |
 |---|---|---|---|---|
-| **A-0** | **Merge #410 first.** It fixes a `Unit tests` failure present on `main` itself | **you** | `main` goes green on all five required checks | #410's own checks are not 5/5 |
+| **A-0** | **Merge #410 first.** It fixes a `Unit tests` failure present on `main` itself | **you** | `main` goes green on all five required checks. **#410 verified 5/5 on 2026-12-07** | #410's own checks are not 5/5 |
+| **D-0** | **Merge #411** — independent of A, unblocks the migration lane (§0d) | **you** | the dry run can target production at all | its checks are not 5/5 |
 | A-1 | Merge #405, #404, #407, #408, #409, #406 in that order (A1), re-running checks against the new `main` for each | **you** | `main` advances six times; 5/5 green each time | any required check goes red |
 | A-2 | Close #359 and #356 as superseded | **you** | both closed, neither merged | #407/#408 have not merged yet — **the fix would be lost** |
 | A-3 | Publish the frontend from the new `main` | **you** | the served bundle name changes from `assets/index-BsN4bv5c.js` | the bundle name does not change — the deploy did not take |
