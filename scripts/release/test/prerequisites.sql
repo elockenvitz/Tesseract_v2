@@ -229,3 +229,69 @@ create table if not exists public.trade_lab_simulations (
   sizing_resolved boolean,
   created_at timestamptz not null default now()
 );
+
+-- ── Financial rows, for the demo split-basis correction (20261207230000) ────
+--
+-- These are reproduced at production's EXACT numeric precision, because the
+-- precision is load-bearing for the migration that reads them: it divides a
+-- price by a split ratio and asserts the product is unchanged to the cent. A
+-- looser scale would round the difference away and let the assertion pass on
+-- a number production would never produce.
+--
+-- Production's own definitions, read from information_schema on 2026-12-07:
+--   shares numeric(15,4)   price numeric(12,4)   cost numeric(15,2)
+
+create table if not exists public.portfolio_holdings (
+  id uuid primary key default gen_random_uuid(),
+  portfolio_id uuid not null references public.portfolios(id),
+  asset_id uuid not null references public.assets(id),
+  shares numeric(15,4) not null,
+  price numeric(12,4) not null,
+  cost numeric(15,2) not null,
+  date date not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz default now(),
+  created_by uuid
+);
+
+-- `simulations` PERSISTS a copy of the book in `baseline_holdings`, which is
+-- the only reason a holdings correction has to consider it at all.
+create table if not exists public.simulations (
+  id uuid primary key default gen_random_uuid(),
+  portfolio_id uuid not null references public.portfolios(id),
+  name text not null,
+  status text not null,
+  baseline_holdings jsonb,
+  baseline_total_value numeric,
+  created_by uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz default now()
+);
+
+-- The actual Trade Lab drafts. NOT `trade_lab_simulation_items`, which is the
+-- shared-view inclusion table and holds zero rows in production.
+create table if not exists public.simulation_trades (
+  id uuid primary key default gen_random_uuid(),
+  simulation_id uuid not null references public.simulations(id),
+  asset_id uuid references public.assets(id),
+  visibility_tier text default 'active',
+  created_at timestamptz not null default now()
+);
+
+-- Production carries a BEFORE UPDATE trigger on each of these. Reproduced
+-- because a trigger that rewrites a column during an UPDATE is exactly the
+-- kind of thing that can invalidate an assertion made immediately after it.
+create or replace function public.update_updated_at_column() returns trigger
+language plpgsql as $$
+begin new.updated_at = now(); return new; end
+$$;
+
+drop trigger if exists update_portfolio_holdings_updated_at on public.portfolio_holdings;
+create trigger update_portfolio_holdings_updated_at
+  before update on public.portfolio_holdings
+  for each row execute function public.update_updated_at_column();
+
+drop trigger if exists simulations_updated_at on public.simulations;
+create trigger simulations_updated_at
+  before update on public.simulations
+  for each row execute function public.update_updated_at_column();

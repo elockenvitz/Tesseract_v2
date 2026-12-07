@@ -1,0 +1,56 @@
+{
+  "release": "demo-split-basis-correction-2026-12",
+  "project_ref": "wfcebeagznzgeuyysbnt",
+  "frozen_at": "2026-12-07",
+  "notes": [
+    "IMMUTABLE, and SEPARATE from stabilization-manifest.json on purpose. That",
+    "manifest is the frozen record of a release that has already executed; its",
+    "twelve versions are recorded in production and its sha256 is quoted in a",
+    "granted approval. Editing it to add a thirteenth entry would invalidate",
+    "that record and that approval at the same time.",
+    "",
+    "ONE operation. This is a financial DML correction, not schema work: it",
+    "restates five portfolio_holdings rows in organization af5ca65e (Tesseract",
+    "Demo) from a pre-split to a post-split corporate-action basis, and",
+    "discards two stale Trade Lab draft baselines that persisted a copy of the",
+    "pre-split book.",
+    "",
+    "Two real forward splits, verified against the issuers' filings rather",
+    "than inferred from a price gap:",
+    "  NOW   5-for-1, effective 2025-12-17  (ServiceNow FY2025 Form 10-K)",
+    "  BKNG 25-for-1, effective 2026-04-02  (Booking Holdings Form 8-K, 10-Q)",
+    "",
+    "Aggregate carrying value and cost basis are preserved to the cent: shares",
+    "are multiplied by the ratio while price and cost are divided by it. The",
+    "migration measures that rather than asserting it in a comment, and aborts",
+    "if either total moves by any amount.",
+    "",
+    "NOT a basis backfill. price_history_cache.price_basis is not written. Once",
+    "both sides of a position are post-split there is no incompatibility left",
+    "to declare, so these rows need no basis metadata.",
+    "",
+    "NOT a multi-tenant correction. Roughly 29 other organizations carry the",
+    "same class of defect across eleven symbols, and their carrying prices mix",
+    "a split factor WITH price drift -- so no clean ratio recovers them, and",
+    "some are seed placeholders (V and META both at exactly 100.00). They are",
+    "deliberately untouched and need evidence per position.",
+    "",
+    "op=apply means: none of the migration's effects are present. The file is",
+    "executed, its postcondition verified, and only then is the row recorded."
+  ],
+  "known_applied_anchors": [
+    "20261203030000",
+    "20261207120000"
+  ],
+  "migrations": [
+    {
+      "version": "20261207230000",
+      "op": "apply",
+      "file": "supabase/migrations/20261207230000_demo_split_basis_correction.sql",
+      "sha256": "6720150ffef15dbf1d3f855bf8a6f905b0d7a6b6e2cea9c8dbf4ed0d0756185c",
+      "self_managed_transaction": false,
+      "pre_sql": "select (select count(*) from portfolio_holdings h join portfolios p on p.id = h.portfolio_id where p.organization_id = 'af5ca65e-e645-4ec9-8d78-f7ead9ec6832' and h.id in ('4957ca57-8141-4152-a870-71da6506cd8d','a1830af4-5dea-4d78-b2d9-287cd66e7935') and h.shares = 546.0000 and h.price = 4985.0000 and h.cost = 4985.00) = 2 and (select count(*) from portfolio_holdings h join portfolios p on p.id = h.portfolio_id where p.organization_id = 'af5ca65e-e645-4ec9-8d78-f7ead9ec6832' and h.id in ('7c9cdc3f-0cb2-4274-a6d0-0df7595f2fc6','dc163999-0182-4060-afe5-03abedd9db1d') and h.shares = 2526.0000 and h.price = 942.3000 and h.cost = 942.30) = 2 and (select count(*) from portfolio_holdings h join portfolios p on p.id = h.portfolio_id where p.organization_id = 'af5ca65e-e645-4ec9-8d78-f7ead9ec6832' and h.id = '9f377796-bcdd-446b-9b9d-f2078ad159a0' and h.shares = 18572.0000 and h.price = 942.3000 and h.cost = 942.30) = 1 and (select count(*) from portfolio_holdings h join portfolios p on p.id = h.portfolio_id where p.organization_id = 'af5ca65e-e645-4ec9-8d78-f7ead9ec6832' and h.asset_id in ('632778f8-266f-4f30-ae41-b653befe069c','972cf605-9223-4706-a9c8-435589bbddeb')) = 5 and (select count(*) from simulation_trades st where st.simulation_id in ('b17bd4d2-8893-4e67-9846-931c4180637d','83d5e518-f61a-49fe-a46d-db757a2ea2ee')) = 0",
+      "verify_sql": "select (select count(*) from portfolio_holdings h where h.id in ('4957ca57-8141-4152-a870-71da6506cd8d','a1830af4-5dea-4d78-b2d9-287cd66e7935') and h.shares = 13650.0000 and h.price = 199.4000 and h.cost = 199.40) = 2 and (select count(*) from portfolio_holdings h where h.id in ('7c9cdc3f-0cb2-4274-a6d0-0df7595f2fc6','dc163999-0182-4060-afe5-03abedd9db1d') and h.shares = 12630.0000 and h.price = 188.4600 and h.cost = 188.46) = 2 and (select count(*) from portfolio_holdings h where h.id = '9f377796-bcdd-446b-9b9d-f2078ad159a0' and h.shares = 92860.0000 and h.price = 188.4600 and h.cost = 188.46) = 1 and (select round(sum(h.shares * h.price), 2) from portfolio_holdings h where h.id in ('4957ca57-8141-4152-a870-71da6506cd8d','a1830af4-5dea-4d78-b2d9-287cd66e7935','7c9cdc3f-0cb2-4274-a6d0-0df7595f2fc6','dc163999-0182-4060-afe5-03abedd9db1d','9f377796-bcdd-446b-9b9d-f2078ad159a0')) = 27704515.20 and (select round(sum(h.shares * h.cost), 2) from portfolio_holdings h where h.id in ('4957ca57-8141-4152-a870-71da6506cd8d','a1830af4-5dea-4d78-b2d9-287cd66e7935','7c9cdc3f-0cb2-4274-a6d0-0df7595f2fc6','dc163999-0182-4060-afe5-03abedd9db1d','9f377796-bcdd-446b-9b9d-f2078ad159a0')) = 27704515.20 and (select count(*) from simulations s where s.id in ('b17bd4d2-8893-4e67-9846-931c4180637d','83d5e518-f61a-49fe-a46d-db757a2ea2ee')) = 0"
+    }
+  ]
+}
