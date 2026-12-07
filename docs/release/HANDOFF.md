@@ -65,6 +65,113 @@ Three new cases prove the clock parameter is consulted in both directions.
 
 ---
 
+## 0h. RETRACTED: §0g's classification, and the gate it justified
+
+Two of my conclusions in §0g were wrong, and one of them had a large blast
+radius. The corrected position is here; §0g is kept below for the audit trail
+and should not be read as current.
+
+### The serious one: the gate would have emptied every book
+
+As merged on #406, the basis gate refused to value **every position in every
+book** the moment the backfill labelled a cache row. Not ten, not 106: all of
+them.
+
+`markFor` gated a valuation on `usableForActionable`, and the predicate
+returned not-usable for `split_adjusted` + `as_recorded`. That pair is the
+ordinary one — nearly every line in the product is an as-recorded quantity
+priced from the cache. The gate's specified behaviour was "no book reports a
+market value", and a test asserted it:
+
+```ts
+expect(usable).not.toContain('split_adjusted/as_recorded')
+```
+
+It was inert only because `price_basis` is NULL everywhere today. The backfill
+was the trigger — precisely the thing I described as "wiring it in now and
+turning it on later".
+
+The reasoning, not just the scope, was wrong. An as-recorded quantity carries
+no proof of its adjustment state; that is true. "Therefore refuse" inverts the
+base rate. A position opened after the last split is simply fine, and most
+are. Absence of proof is not proof of mismatch.
+
+**Corrected in `3a09fb8c` on #406.** Two flags (`usableForValuation` beside
+`usableForActionable`), `split_adjusted` + `as_recorded` is compatible, and a
+refusal now requires a verified unapplied corporate action from the registry
+seam (`BookMarks.unappliedEvents`) or a dividend-adjusted series. Eight
+regression cases through the real `markFor`/`buildBook`; four injections
+caught, each half proven separately.
+
+### BKNG: I had it backwards
+
+BKNG completed a verified **25-for-1 forward split effective 2026-04-02**
+(SEC Form 8-K, CIK 1075531). The 4,985.00 carrying price is a pre-split
+record; its adjusted equivalent is **199.40**. A later close of **150.50** is
+a ~25% market decline from that, **not a corrupt cache row**.
+
+I claimed the cache was wrong because the issuer "trades in the thousands" —
+true before the split, irrelevant after it. A regression case now pins that
+the 150.50 observation is never replaced by 4,985.00.
+
+### The 15% scan was measuring gain and loss
+
+A carrying price differing from today's close is the normal condition of a
+held position. My population was mostly ordinary market movement over a long
+holding period, not unapplied splits. A gain is not an incompatibility.
+
+### What the numbers actually are
+
+"106" was unique *securities* above a 15% threshold. The real inventory:
+
+| | |
+|---|---|
+| Holding records | **1,466** |
+| Unique securities | **149** |
+| Portfolios | **40** |
+| Organizations | **30** |
+| Records where `price` = `cost` exactly | **1,422 (97.0%)** |
+| Records where `price` ≠ `cost` | **44** |
+| Records with no market observation at all | **41** |
+
+So the cost-in-the-price-column condition is not 87 positions. It is
+**97% of every holding record in production**, across all 30 organizations:
+
+| Organization | Records | `price` = `cost` |
+|---|---|---|
+| Tesseract Demo | 129 | **100%** |
+| Kappy Capital | 104 | **100%** |
+| Tesseract | 102 | 66.7% |
+| Aruba Capital | 72 | 97.2% |
+| QA Lifecycle Validation | 72 | **100%** |
+| Xtina / Campbell / Homler | ~71 each | 97–99% |
+| 22 further orgs | 36 each | **100%** |
+
+**This cannot be scoped to the demo tenant.** It is systemic seeding across
+every organization, the personal `Tesseract` org included.
+
+The right reading: `portfolio_holdings.price` is **not a carrying mark
+anywhere in production** — it is the cost column duplicated. Which is an
+argument *for* the canonical resolver, not for a gate: a current valuation
+must come from a market observation, and these rows have no price basis to be
+incompatible with.
+
+### What I have NOT established, and will not infer
+
+- **Which positions genuinely need a corporate action adjustment.** That needs
+  a verified event, an effective date, a ratio, and the holding's acquisition
+  and snapshot dates. Production has no corporate action registry, so I cannot
+  answer it from production, and per your §4 an issuer having split at some
+  point proves nothing about a particular position. Stage 4's job.
+- **The cache's adjustment semantics per source, instrument and date.** My
+  `split_adjusted` claim generalised from four symbols to 51,740 rows across
+  three sources. Withdrawn as a backfill instruction; the backfill labels
+  nothing until it is verified per your §5.
+
+---
+
+## 0g. SUPERSEDED BY §0h — original classification, kept for the audit trail
+
 ## 0g. It is not ten incompatible positions. It is 106, and they have TWO different causes
 
 Measured 2026-12-07 against production, read-only. This supersedes the "ten
@@ -994,25 +1101,22 @@ ordering guard was vacuous. **No production mutation occurred.**
 
 **Nothing for you to do on that run.** The next action is A2d.
 
-### A6 — How should the 87 seeded book marks be settled? — DECISION NEEDED
+### A6 — WITHDRAWN. The question was based on a misclassification.
 
-Not an approval to grant or withhold; a choice about what the right answer is.
-Background in §0g.
+I asked you to choose between repricing 87 holdings, excluding them, or
+letting the gate refuse them. You declined all three, correctly: see §0h.
 
-87 production holdings carry `price = cost` exactly. They are not a basis
-mismatch, so no amount of Stage 4 or backfill work moves them. Three options:
+There are not 87. There are **1,422 records across all 30 organizations**, and
+they are not incompatible positions — `portfolio_holdings.price` is the cost
+column duplicated, so there is no price basis there to be incompatible with.
+No production write is needed to make these value correctly, because the
+canonical resolver already values from a market observation rather than from
+the carrying field. That is what `3a09fb8c` restores.
 
-| | What it means | Cost |
-|---|---|---|
-| **1. Leave them, and let the gate refuse them** | the basis gate marks them unusable for actionable output; weights and market values stop being computed from them. Honest, and visible to a pilot user as "no market value" | nothing to build; the book looks emptier |
-| **2. Reprice from the resolver** | write the cached close onto each holding, once, as a dated mark. Makes the book valuable again | **a production write to 87 holdings.** On the prohibition list; needs your explicit per-statement approval |
-| **3. Treat them as demo-tenant junk and exclude** | scope the correction to the demo org and leave real orgs alone | needs the per-org split measured first; I have not done that |
-
-I recommend **1 now, 2 later under approval**. Option 1 needs no production
-write, ships with the backfill, and is the honest rendering. It makes the demo
-book look thin, which is a fair description of its actual state.
-
-I am not proceeding on 2 or 3 without you.
+**Nothing is needed from you on this.** The remaining work is Stage 4 (verify
+real corporate actions through the registry) and the backfill (verify
+adjustment semantics per source before labelling anything), both of which
+proceed without a production write.
 
 ### A0 — Close #359 and #356 as superseded — AWAITING YOU NOW
 
