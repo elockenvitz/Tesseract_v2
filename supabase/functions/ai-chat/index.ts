@@ -54,6 +54,11 @@ import {
 import { gradeTradesFromEvidence, PROOF_PHRASE } from "../_shared/execution-proof.ts";
 import { describeEmptyResponse } from "../_shared/empty-response.ts";
 import {
+  describeAssetPrice,
+  hasPrice,
+  loadAssetPrice,
+} from "../_shared/asset-price-context.ts";
+import {
   type ToolStatus,
   type ToolSourceRef,
   SECTION_LABELS,
@@ -1707,7 +1712,15 @@ async function buildContextPrompt(
 
     if (asset) {
       prompt += `ASSET: ${asset.symbol} - ${asset.company_name || asset.name || ""}\nSector: ${asset.sector || "N/A"}\nIndustry: ${asset.industry || "N/A"}\n`;
-      if (asset.current_price) prompt += `Current Price: $${asset.current_price}\n`;
+      // Was: `Current Price: $${asset.current_price}`. That asserted three
+      // things production cannot support -- that the figure is current, that
+      // it is in dollars, and by omission that its age did not matter. See
+      // ../_shared/asset-price-context.ts. The line is ALWAYS emitted now,
+      // including when no price exists, because silence is what let the model
+      // supply a number of its own.
+      prompt += `${describeAssetPrice(
+        await loadAssetPrice(supabase, asset),
+      )}\n`;
       if (asset.market_cap) prompt += `Market Cap: $${(asset.market_cap / 1e9).toFixed(1)}B\n`;
     }
 
@@ -2292,6 +2305,12 @@ async function executeResearchTool(
         : null;
       if (badStage) return toolError("get_asset", badStage);
 
+      // Resolved the same way as the asset context prompt, through the same
+      // module, so the tool result and the prompt cannot disagree about what
+      // one instrument is worth -- which is the cross-surface failure this
+      // product has already had five separate times.
+      const resolvedPrice = await loadAssetPrice(supabase, asset);
+
       const sections: Record<string, { id: string; text: string; updated_at: string | null }> = {};
       for (const c of (contribs.data || [])) {
         if (!sections[c.section]) {
@@ -2308,7 +2327,28 @@ async function executeResearchTool(
         company: asset.company_name,
         sector: asset.sector,
         industry: asset.industry,
-        current_price: asset.current_price,
+        /*
+         * `current_price` is GONE from this payload on purpose. The key name
+         * was itself the bug: a field called `current_price` reads as a
+         * current price whatever the value is, and the model has no way to
+         * discover that it was a fossil with no timestamp.
+         *
+         * What replaces it carries the number AND its provenance, so an
+         * answer can be qualified rather than merely confident.
+         */
+        price: hasPrice(resolvedPrice)
+          ? {
+            amount: resolvedPrice.price,
+            origin: resolvedPrice.origin,
+            as_of: resolvedPrice.effectiveAt,
+            age_days: resolvedPrice.ageDays,
+            freshness: resolvedPrice.freshness,
+            source: resolvedPrice.provider,
+            currency: resolvedPrice.currency,
+            adjustment: resolvedPrice.adjustment,
+          }
+          : { amount: null, reason: resolvedPrice.reason },
+        price_statement: describeAssetPrice(resolvedPrice),
         sections,
         price_targets: (targets.data || []).map((t: any) => ({
           id: t.id, type: t.type, price: t.price, timeframe: t.timeframe,
