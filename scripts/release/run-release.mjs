@@ -56,6 +56,54 @@ const PSQL = process.env.RELEASE_PSQL ?? 'psql'
  */
 const LOCK_ID = '8412771903'
 
+/*
+ * ── Bounded timeouts, so the release cannot block production indefinitely ──
+ *
+ * This runs against a live database serving users. A migration that waits
+ * forever on a lock is worse than one that fails: it holds its own locks
+ * while it waits, and the queue behind it stalls ordinary traffic.
+ *
+ * lock_timeout      how long any single statement waits for a lock before
+ *                   giving up. 15s is long enough to ride out a normal
+ *                   query, short enough that a stuck session is reported
+ *                   rather than endured.
+ * statement_timeout an upper bound on a single statement. 10 minutes is
+ *                   generous for this manifest's DDL and still finite.
+ * idle_in_transaction_session_timeout
+ *                   if this runner dies mid-transaction, Postgres rolls it
+ *                   back rather than leaving locks held by a dead client.
+ *
+ * All three are SET LOCAL inside each operation's transaction, so they apply
+ * to the release and to nothing else on the server. A timeout aborts the
+ * transaction, which rolls back the migration AND its history row together --
+ * so a timed-out migration is never recorded as applied.
+ */
+const LOCK_TIMEOUT = process.env.RELEASE_LOCK_TIMEOUT ?? '15s'
+const STATEMENT_TIMEOUT = process.env.RELEASE_STATEMENT_TIMEOUT ?? '10min'
+const IDLE_TX_TIMEOUT = process.env.RELEASE_IDLE_TX_TIMEOUT ?? '2min'
+
+function timeouts() {
+  return `set local lock_timeout = '${LOCK_TIMEOUT}';\n`
+    + `set local statement_timeout = '${STATEMENT_TIMEOUT}';\n`
+    + `set local idle_in_transaction_session_timeout = '${IDLE_TX_TIMEOUT}';`
+}
+
+/*
+ * The two files that carry their own BEGIN/COMMIT are executed as-is, so a
+ * `SET LOCAL` cannot be injected into their transaction. PGOPTIONS applies
+ * the same bounds at CONNECTION level instead, which covers every psql this
+ * runner starts -- the self-managed files included.
+ *
+ * Belt and braces on purpose: a migration that waits forever on a lock in
+ * production is the failure mode worth paying twice to avoid.
+ */
+process.env.PGOPTIONS = [
+  process.env.PGOPTIONS ?? '',
+  `-c lock_timeout=${LOCK_TIMEOUT}`,
+  `-c statement_timeout=${STATEMENT_TIMEOUT}`,
+  `-c idle_in_transaction_session_timeout=${IDLE_TX_TIMEOUT}`,
+].join(' ').trim()
+
 let committed = []
 let failedAt = null
 
@@ -167,6 +215,57 @@ if (anchorsFound !== anchors.length) {
 const totalApplied = Number(sql('select count(*) from supabase_migrations.schema_migrations'))
 log(`identity:  ${anchorsFound}/${anchors.length} anchors present, ${totalApplied} versions recorded applied`)
 
+/* ── 3b. Can this role actually do the work? Asked as the role itself ───── */
+
+/*
+ * The release runs as `postgres.<ref>` through the session pooler, which maps
+ * to `postgres`. That role owns the objects this manifest touches -- but
+ * ownership was read through a DIFFERENT role (the read-only MCP user, which
+ * has no INSERT on schema_migrations and no CREATE on public), so it is
+ * inference, not measurement.
+ *
+ * This is the measurement, taken as the actual execution role, inside the
+ * approved run, BEFORE the first mutation. It fails closed.
+ *
+ * Deliberately privilege CHECKS, never a trial write: CLAUDE.md is explicit
+ * that write protection must never be tested by attempting a write.
+ */
+const role = sql('select current_user')
+const canRecord = sqlBool(
+  "select has_table_privilege(current_user, 'supabase_migrations.schema_migrations', 'INSERT')")
+const canCreate = sqlBool("select has_schema_privilege(current_user, 'public', 'CREATE')")
+log(`role:      ${role} (insert on schema_migrations: ${canRecord}, create in public: ${canCreate})`)
+
+if (!canRecord) {
+  fail(`role ${role} cannot INSERT into supabase_migrations.schema_migrations. `
+    + 'Every operation in this manifest needs that, repairs included. Refusing '
+    + 'before anything is attempted.')
+}
+if (entries.some(e => e.op === 'apply') && !canCreate) {
+  fail(`role ${role} cannot CREATE in schema public, which the apply operations `
+    + 'require. Refusing.')
+}
+
+/*
+ * Ownership of what the apply migrations ALTER. A non-owner can hold INSERT
+ * and still be unable to ALTER TABLE, which would fail halfway through an
+ * apply rather than before it.
+ */
+const altered = ['price_history_cache', 'assets', 'platform_ai_config', 'audit_events']
+const notOwned = sql(
+  `select string_agg(c.relname, ', ') from pg_class c
+   join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relname in (${altered.map(t => `'${t}'`).join(',')})
+     and pg_get_userbyid(c.relowner) <> current_user`)
+if (notOwned) {
+  log(`::warning::${role} does not own: ${notOwned}. An ALTER on these may be refused.`)
+} else {
+  log(`ownership:  ${role} owns every table the apply operations alter`)
+}
+
+log(`timeouts:  lock ${LOCK_TIMEOUT}, statement ${STATEMENT_TIMEOUT}, idle-in-tx ${IDLE_TX_TIMEOUT}`)
+log(`server:    PostgreSQL ${sql('select current_setting($$server_version$$)')}`)
+
 /* ── 4. Historical drift: measured, reported, and left alone ─────────────── */
 
 /*
@@ -255,6 +354,7 @@ for (const p of toDo) {
      */
     const script = [
       'begin;',
+      timeouts(),
       lockAssert(),
       assertSql(p.verify_sql,
         `${p.version}: effects are no longer present at execution time`),
@@ -300,6 +400,7 @@ for (const p of toDo) {
     const body = readFileSync(resolve(REPO, p.file), 'utf8')
     const script = [
       'begin;',
+      timeouts(),
       lockAssert(),
       body,
       assertSql(p.verify_sql,

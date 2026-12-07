@@ -154,6 +154,39 @@ try {
   check('dry run wrote NO history rows', afterDry === seeded, `${seeded} -> ${afterDry}`)
   check('credential values never appear in output',
     !/PGPASSWORD=\S|password=\S/i.test(dry.out))
+  check('dry run measures the execution role\'s own privileges',
+    /role:\s+\S+ \(insert on schema_migrations: true, create in public: true\)/.test(dry.out),
+    dry.out.slice(0, 600))
+  check('dry run states the bounded timeouts it will use',
+    /timeouts:\s+lock \S+, statement \S+, idle-in-tx \S+/.test(dry.out))
+
+  /*
+   * The privilege preflight must FAIL CLOSED. A role that cannot write the
+   * history table must be refused before any mutation, not discovered
+   * halfway through the manifest.
+   */
+  const weak = `release_weak_${Date.now().toString(36)}`
+  q('postgres', `create database ${weak}`)
+  try {
+    psql(weak, ['-f', resolve(REPO, 'scripts/release/test/prerequisites.sql')])
+    q(weak, `insert into supabase_migrations.schema_migrations (version, name, statements)
+             values ${MANIFEST.known_applied_anchors.map(a => `('${a}','anchor','{}')`).join(',')}`)
+    for (const r of repairs) psql(weak, ['-f', resolve(REPO, r.file)])
+    q(weak, `do $$ begin
+               if not exists (select 1 from pg_roles where rolname = 'release_weak_role')
+                 then create role release_weak_role login; end if;
+             end $$;
+             grant connect on database ${weak} to release_weak_role;
+             grant usage on schema supabase_migrations, public to release_weak_role;
+             grant select on all tables in schema supabase_migrations to release_weak_role;
+             grant select on all tables in schema public to release_weak_role;`)
+    const w = runner(weak, { RELEASE_PGUSER: 'release_weak_role' })
+    check('a role without INSERT on schema_migrations is refused up front',
+      w.code === 1 && /cannot INSERT into supabase_migrations/.test(w.out), w.out.slice(-400))
+  } finally {
+    q('postgres', `drop database if exists ${weak} with (force)`)
+    try { q('postgres', 'drop role if exists release_weak_role') } catch { /* ignore */ }
+  }
 
   console.log('\n──── execute ────')
   const exec = runner(DB, { RELEASE_DRY_RUN: '0' })
@@ -354,6 +387,60 @@ try {
   } finally {
     if (holder) { try { holder.kill() } catch { /* ignore */ } }
     q('postgres', `drop database if exists ${conc} with (force)`)
+  }
+
+  console.log('\n──── bounded locks ────')
+  /*
+   * A release must not be able to block production indefinitely.
+   *
+   * This holds an ACCESS EXCLUSIVE lock on a table the first APPLY needs,
+   * then runs the release with lock_timeout set to 2s. The operation must
+   * give up and roll back, not wait -- and must not be recorded.
+   *
+   * Asserting that `set lock_timeout` appears in the script would prove
+   * nothing. This blocks a real table and measures that the runner lets go.
+   */
+  const lockdb = `release_lock_${Date.now().toString(36)}`
+  q('postgres', `create database ${lockdb}`)
+  let blocker = null
+  try {
+    psql(lockdb, ['-f', resolve(REPO, 'scripts/release/test/prerequisites.sql')])
+    q(lockdb, `insert into supabase_migrations.schema_migrations (version, name, statements)
+               values ${MANIFEST.known_applied_anchors.map(a => `('${a}','anchor','{}')`).join(',')}`)
+    for (const r of repairs) psql(lockdb, ['-f', resolve(REPO, r.file)])
+
+    const cp = await import('node:child_process')
+    blocker = cp.spawn(`${PG}/psql.exe`,
+      ['-X', '-q', '-t', '-A', '-p', PORT, '-U', SUPER, '-d', lockdb,
+        '-c', 'begin; lock table public.price_history_cache in access exclusive mode; select pg_sleep(60);'],
+      { stdio: 'ignore' })
+
+    let locked = false
+    for (let i = 0; i < 40; i += 1) {
+      locked = q(lockdb,
+        `select count(*) > 0 from pg_locks l join pg_class c on c.oid = l.relation
+         where c.relname = 'price_history_cache' and l.mode = 'AccessExclusiveLock' and l.granted`) === 't'
+      if (locked) break
+      execFileSync(process.execPath, ['-e', 'setTimeout(()=>{},250)'], { timeout: 5000 })
+    }
+    check('the fixture really is holding an exclusive table lock', locked)
+
+    const t0 = Date.now()
+    const timed = runner(lockdb, { RELEASE_DRY_RUN: '0', RELEASE_LOCK_TIMEOUT: '2s' })
+    const elapsed = Date.now() - t0
+
+    check('a blocked operation times out instead of waiting',
+      timed.code === 1 && /lock timeout|canceling statement/i.test(timed.out),
+      timed.out.slice(-400))
+    check('it gives up in seconds, not indefinitely', elapsed < 90_000, `${elapsed}ms`)
+    const lockRecorded = Number(q(lockdb,
+      `select count(*) from supabase_migrations.schema_migrations
+       where version in ('20261201090000','20261203020000')`))
+    check('a timed-out migration is NOT recorded as applied', lockRecorded === 0,
+      `${lockRecorded} recorded`)
+  } finally {
+    if (blocker) { try { blocker.kill() } catch { /* ignore */ } }
+    q('postgres', `drop database if exists ${lockdb} with (force)`)
   }
 
   console.log('\n──── large output cannot break the runner ────')
