@@ -216,6 +216,10 @@ jobs:
           version: 3.4.0
 
       - name: Resolve the CLI's remote-target flag, and fail closed
+        env:
+          # Needed only to write the .pgpass fallback below. Never echoed,
+          # never an argument.
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
           # ── Why this step exists ────────────────────────────────────────
@@ -314,6 +318,44 @@ jobs:
             # target still has to be confirmed from the command's own output.
             echo "REMOTE_TARGET_IS_EXPLICIT=0" >> "$GITHUB_ENV"
             echo "POOLER_IN_USE=1" >> "$GITHUB_ENV"
+
+            # ── The password, two supported ways, neither in argv ──────────
+            #
+            # Run 47873300019 reached the pooler and failed at AUTHENTICATION,
+            # not at the network:
+            #
+            #   Target: custom Postgres (aws-0-us-east-1.pooler.supabase.com:5432)
+            #   SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string
+            #
+            # "must be a string" means absent, not wrong. So the host, the
+            # port, the user and the IPv4 route are all CORRECT, and the CLI
+            # simply does not apply SUPABASE_DB_PASSWORD to a --db-url
+            # connection.
+            #
+            # PGPASSWORD (set in each step's env) is the primary route. This
+            # .pgpass is the fallback, because pgx consults PGPASSFILE when a
+            # DSN carries no password and it is not certain which of the two
+            # this CLI build honours. Writing both costs nothing and saves an
+            # approval round-trip.
+            #
+            # The password is REDIRECTED into a 0600 file from an environment
+            # variable. It is never echoed and never an argument, so it
+            # appears in no log and in no other process's command line. The
+            # file lives only on the ephemeral runner.
+            pgpass="$HOME/.pgpass"
+            umask 077
+            printf '%s:%s:%s:%s:%s\n' \
+              "$IN_POOLER_HOST" "$port" "postgres" \
+              "postgres.${PROD_REF}" "$SUPABASE_DB_PASSWORD" > "$pgpass"
+            chmod 600 "$pgpass"
+            echo "PGPASSFILE=$pgpass" >> "$GITHUB_ENV"
+            # Proves the file was written and has the right shape WITHOUT
+            # revealing the secret: field count and permissions only.
+            echo "Wrote $pgpass ($(wc -c < "$pgpass") bytes, mode $(stat -c '%a' "$pgpass"), $(awk -F: '{print NF}' < "$pgpass") fields)"
+            if [ -z "${SUPABASE_DB_PASSWORD:-}" ]; then
+              echo "::error::SUPABASE_DB_PASSWORD is empty, so neither PGPASSWORD nor .pgpass can authenticate. Refusing before the attempt."
+              exit 1
+            fi
           fi
 
           # Skipped, NOT exited, when a pooler URL was built above. An early
@@ -347,6 +389,13 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does NOT apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. Run 47873300019 reached the pooler and failed at
+          # authentication with "SASL: SCRAM-SERVER-FIRST-MESSAGE: client
+          # password must be a string", i.e. the password was absent, not
+          # wrong. PGPASSWORD is the libpq/pgx variable for a DSN that omits
+          # one, and it keeps the credential out of argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
           # Both secrets are masked job env vars. Neither is echoed, and
@@ -518,6 +567,13 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does NOT apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. Run 47873300019 reached the pooler and failed at
+          # authentication with "SASL: SCRAM-SERVER-FIRST-MESSAGE: client
+          # password must be a string", i.e. the password was absent, not
+          # wrong. PGPASSWORD is the libpq/pgx variable for a DSN that omits
+          # one, and it keeps the credential out of argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
           # `repair --status applied` asserts "this migration is ALREADY in
@@ -535,6 +591,13 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does NOT apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. Run 47873300019 reached the pooler and failed at
+          # authentication with "SASL: SCRAM-SERVER-FIRST-MESSAGE: client
+          # password must be a string", i.e. the password was absent, not
+          # wrong. PGPASSWORD is the libpq/pgx variable for a DSN that omits
+          # one, and it keeps the credential out of argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
           # Refuse unless the requested version is the OLDEST pending one.
@@ -605,6 +668,13 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does NOT apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. Run 47873300019 reached the pooler and failed at
+          # authentication with "SASL: SCRAM-SERVER-FIRST-MESSAGE: client
+          # password must be a string", i.e. the password was absent, not
+          # wrong. PGPASSWORD is the libpq/pgx variable for a DSN that omits
+          # one, and it keeps the credential out of argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
           echo "===== migration list after the operation ====="

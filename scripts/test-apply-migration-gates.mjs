@@ -40,7 +40,7 @@
  * Run: node scripts/test-apply-migration-gates.mjs
  */
 
-import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -637,6 +637,11 @@ function runResolve(label, poolerHost, poolerPort, wantCode, checks = {}) {
     PROD_REF,
     IN_POOLER_HOST: poolerHost,
     IN_POOLER_PORT: poolerPort,
+    // A placeholder, not a credential. Required because the pooler path
+    // writes a .pgpass and refuses an empty password before connecting; HOME
+    // is redirected so the real one is never touched.
+    SUPABASE_DB_PASSWORD: 'placeholder-not-a-credential',
+    HOME: mkdtempSync(join(tmpdir(), 'apply-migration-resolve-home-')),
     GITHUB_ENV: ghEnv,
   }, invDir)
   expect(`${label}: exit`, r.code === 0 ? 0 : 1, wantCode)
@@ -677,6 +682,108 @@ expect('no pooler host means no POOLER_IN_USE',
   /POOLER_IN_USE/.test(
     runResolve('(control re-read)', '', '5432', 0).env,
   ) ? 1 : 0, 0)
+
+/*
+ * ===========================================================================
+ * The pooler password, and where it must never appear
+ * ===========================================================================
+ *
+ * Run 47873300019 reached the pooler and failed at AUTHENTICATION:
+ *
+ *   Target: custom Postgres (aws-0-us-east-1.pooler.supabase.com:5432)
+ *   SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string
+ *
+ * "must be a string" means absent, not wrong -- so host, port, user and the
+ * IPv4 route were all correct, and the CLI does not apply
+ * SUPABASE_DB_PASSWORD to a --db-url connection.
+ *
+ * These cases are mostly about the CREDENTIAL BOUNDARY rather than the
+ * mechanism: a password may be an env var or a 0600 file, never an argument
+ * and never a logged value.
+ */
+console.log('\nThe pooler password')
+console.log('-------------------')
+
+// Every step that runs a migration command needs PGPASSWORD, or the pooler
+// path authenticates in some steps and not others.
+const migrationStepNames = steps
+  .filter(s => migrationCallSegments(s.run).length > 0)
+  .map(s => s.name ?? '(unnamed)')
+for (const s of steps) {
+  if (migrationCallSegments(s.run).length === 0) continue
+  expect(`PGPASSWORD is set for: ${(s.name ?? '').slice(0, 44)}`,
+    s.env && 'PGPASSWORD' in s.env ? 0 : 1, 0)
+}
+expect('at least two steps run migration commands',
+  migrationStepNames.length >= 2 ? 0 : 1, 0)
+
+// THE BOUNDARY. A password must never be echoed, nor become an argument.
+/*
+ * Backslash-newline continuations are collapsed FIRST. Without this, a
+ * password could become a command-line argument across a continuation and
+ * every line-scoped check below would miss it -- the same line-versus-logical
+ * -statement hole that made the `--help` exemption unsound earlier in this
+ * file. These checks care about logical statements, not source lines.
+ */
+const allRun = steps
+  .map(s => String(s.run ?? ''))
+  .join('\n')
+  .replace(/\\\n\s*/g, ' ')
+expect('no step echoes the password',
+  /echo[^\n]*\$\{?(SUPABASE_DB_PASSWORD|PGPASSWORD)\}?/.test(allRun) ? 1 : 0, 0)
+expect('the password is never a command-line argument',
+  /(--db-url|--password|-W|psql)[^\n]*\$\{?(SUPABASE_DB_PASSWORD|PGPASSWORD)\}?/.test(allRun)
+    ? 1 : 0, 0)
+// It may only ever reach a file by redirection, which does not log it.
+expect('the password reaches .pgpass only by redirection',
+  /printf[^\n]*\$SUPABASE_DB_PASSWORD[^\n]*>\s*"\$pgpass"/.test(allRun) ? 0 : 1, 0)
+expect('the .pgpass file is mode 600',
+  /chmod 600 "\$pgpass"/.test(allRun) ? 0 : 1, 0)
+
+// Behavioural: the file must be written with the five libpq fields, and the
+// step must refuse when the secret is empty rather than fail at SASL.
+function runPassword(label, password, wantCode, checks = {}) {
+  writeFileSync(join(invBin, 'supabase'), `#!/usr/bin/env bash\necho "--remote=REF --yes"\n`, { mode: 0o755 })
+  writeFileSync(join(invDir, 'resolve.sh'), String(resolveStep?.run ?? ''))
+  const home = mkdtempSync(join(tmpdir(), 'apply-migration-home-'))
+  const ghEnv = join(invDir, 'gh-env-pw.txt')
+  writeFileSync(ghEnv, '')
+  const r = runShell('resolve.sh', {
+    PATH: `${invBin}:${process.env.PATH}`,
+    PROD_REF,
+    HOME: home,
+    IN_POOLER_HOST: 'aws-0-us-east-1.pooler.supabase.com',
+    IN_POOLER_PORT: '5432',
+    SUPABASE_DB_PASSWORD: password,
+    GITHUB_ENV: ghEnv,
+  }, invDir)
+  expect(`${label}: exit`, r.code === 0 ? 0 : 1, wantCode)
+  for (const [name, fn] of Object.entries(checks)) {
+    expect(`${label}: ${name}`, fn({ out: r.out, home, env: readFileSync(ghEnv, 'utf8') }) ? 0 : 1, 0)
+  }
+  return r
+}
+
+const PW = 'probe-password-not-real'
+runPassword('a password writes a 0600 .pgpass', PW, 0, {
+  'the file exists with five fields': ({ home }) => {
+    const f = join(home, '.pgpass')
+    if (!existsSync(f)) return false
+    return readFileSync(f, 'utf8').trim().split(':').length === 5
+  },
+  'it names the pooler user and host': ({ home }) =>
+    /aws-0-us-east-1\.pooler\.supabase\.com:5432:postgres:postgres\.wfcebeagznzgeuyysbnt:/
+      .test(readFileSync(join(home, '.pgpass'), 'utf8')),
+  'PGPASSFILE is exported': ({ env }) => /^PGPASSFILE=/m.test(env),
+  // THE one that matters: the step's own log must not contain the secret.
+  'the password is absent from the log': ({ out }) => !out.includes(PW),
+  'and absent from the exported env file': ({ env }) => !env.includes(PW),
+})
+
+// Fail before the attempt rather than at SASL, which is a clearer diagnosis.
+runPassword('an empty password refuses before connecting', '', 1, {
+  'the error names the cause': ({ out }) => /SUPABASE_DB_PASSWORD is empty/.test(out),
+})
 
 console.log('\nOrdering guard, run against a stubbed CLI')
 console.log('-----------------------------------------')
