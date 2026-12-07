@@ -57,6 +57,7 @@ import {
   type PriceFreshness,
   type PriceResolution,
 } from '../pricing/authority'
+import type { PriceBasis } from '../market-data/price-adjustment'
 
 export interface CurrentPrice {
   price: number
@@ -82,6 +83,16 @@ export interface CurrentPrice {
 export interface CachedClose {
   close: number | string | null
   date: string
+  /**
+   * What was done to this bar, from `price_history_cache.price_basis`.
+   *
+   * Optional, and absent on every row today: the column arrives with
+   * `20261203020000` and stays NULL until the backfill populates it. A caller
+   * that does not select it leaves this `undefined`, which the basis gate in
+   * `markFor` reads as "not declared" rather than as "fine". See
+   * `src/lib/market-data/basis-compatibility.ts`.
+   */
+  priceBasis?: PriceBasis | null
 }
 
 /**

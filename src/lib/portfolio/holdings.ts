@@ -69,6 +69,30 @@
  * book therefore carries `valuationComplete`, `unpricedCount` and
  * `unpricedAssetIds`, so a surface can say "partial" rather than implying it
  * has valued everything.
+ *
+ * ── The price/quantity BASIS gate, and what it does not yet do ────────────
+ *
+ * A correct price multiplied by a correct quantity is still wrong when the two
+ * are on different bases. Measured on production 2026-12-03: ten positions
+ * where `price_history_cache` holds a split-adjusted close and
+ * `portfolio_holdings.shares` holds an unadjusted count. BKNG read as a 97%
+ * loss on a position whose economic value had not changed, and because a
+ * weight divides by the book total, the error spread to every OTHER line.
+ *
+ * `markFor` now asks `assessBasisCompatibility` about the pair it is about to
+ * multiply, and the verdict travels on every `Position` as
+ * `basisCompatibility` / `basisCode`. There is no basis rule in this file; the
+ * predicate has one owner so a test can exercise the production rule rather
+ * than a copy of it.
+ *
+ * IT REFUSES ONLY ON A DECLARED BASIS, AND NOTHING DECLARES ONE YET.
+ * `price_history_cache.price_basis` arrives with `20261203020000` and stays
+ * NULL until the backfill runs. Refusing on an undeclared basis would mark
+ * every non-cash line in the product unpriced, which is a worse failure than
+ * the one being prevented. So this change is deliberately inert on screen
+ * today: it wires the gate into the one place that values a book, and the
+ * backfill is what turns it on. The ten positions are still mis-valued until
+ * then.
  */
 
 import { isCashLine } from '../signals/instruments'
@@ -79,6 +103,11 @@ import {
   type PriceOrigin,
 } from '../pricing/authority'
 import type { CachedClose } from '../outcomes/current-price'
+import {
+  assessBasisCompatibility,
+  type BasisVerdict,
+  type QuantityBasis,
+} from '../market-data/basis-compatibility'
 
 export interface HoldingRow {
   portfolio_id: string
@@ -149,6 +178,19 @@ export interface Position {
    * nothing, but because nothing could say what it is worth.
    */
   priced: boolean
+
+  // ── Price/quantity basis, from the shared gate ──────────────────────────
+
+  /**
+   * Whether this line's price and share count were on compatible bases.
+   *
+   * From `assessBasisCompatibility`, never from a local rule. `'unknown'` is
+   * the value on every line until `price_history_cache.price_basis` is
+   * populated, and it does NOT suppress the valuation; see the module header.
+   */
+  basisCompatibility: BasisVerdict['compatibility']
+  /** The gate's machine-readable reason. Logged and asserted, not rendered. */
+  basisCode: string
 }
 
 export interface Book {
@@ -207,6 +249,25 @@ export interface BookMarks {
   /** One clock reading for the whole book, so no two lines age differently. */
   now?: number
 }
+
+/**
+ * The basis `portfolio_holdings.shares` is on.
+ *
+ * `as_recorded` and not `pre_event`: the column is whatever the holdings
+ * source wrote, and nothing in the row records whether that source had applied
+ * a corporate action. Claiming `pre_event` would assert knowledge we do not
+ * have, and claiming `corporate_action_adjusted` would be the exact assumption
+ * that produced the ten mis-valued positions.
+ */
+const HOLDINGS_BASIS: QuantityBasis = 'as_recorded'
+
+/**
+ * The basis a cash balance is on.
+ *
+ * A balance has no share count and no corporate action history, so it is
+ * trivially adjusted for every event that has ever happened.
+ */
+const CASH_BASIS: QuantityBasis = 'corporate_action_adjusted'
 
 const num = (v: unknown): number => {
   const n = typeof v === 'number' ? v : parseFloat(String(v ?? ''))
@@ -288,6 +349,8 @@ export function buildBook(
       priceAgeDays: p.mark.ageDays,
       priceConcern: p.mark.concern,
       priced: p.mark.priced,
+      basisCompatibility: p.mark.basis.compatibility,
+      basisCode: p.mark.basis.code,
     }
   }).sort((a, b) => b.weightPct - a.weightPct || a.assetId.localeCompare(b.assetId))
 
@@ -356,6 +419,7 @@ export function markFor(
   ageDays: number | null
   concern: string | null
   priced: boolean
+  basis: BasisVerdict
 } {
   const bookPrice = num(row.price)
 
@@ -370,6 +434,10 @@ export function markFor(
       ageDays: 0,
       concern: null,
       priced: true,
+      // A balance has no corporate action history and no quantity to adjust.
+      // Asked through the shared gate anyway so there is no line in the book
+      // whose basis was decided locally.
+      basis: assessBasisCompatibility({ priceBasis: 'raw', quantityBasis: CASH_BASIS }),
     }
   }
 
@@ -411,6 +479,51 @@ export function markFor(
       // The line exists and has shares; what is missing is a price. Zero here
       // is the ABSENCE of a valuation, and `priced: false` is what says so.
       priced: false,
+      // No price means no pair to judge. Reported through the gate rather than
+      // hard-coded so this branch cannot drift from the others.
+      basis: assessBasisCompatibility({ priceBasis: null, quantityBasis: HOLDINGS_BASIS }),
+    }
+  }
+
+  /*
+   * Ask the basis gate about the pair that is actually about to be multiplied.
+   *
+   * The price that won, not the price that was offered: a book mark and the
+   * share count come from the SAME upload, so they are consistent with each
+   * other by construction and the gate is asked with `raw`. A stored close is
+   * an outside observation and carries whatever basis the cache declared.
+   */
+  const priceBasis =
+    r.price.origin === 'stored_close' ? (close?.priceBasis ?? null) : 'raw'
+  const basis = assessBasisCompatibility({
+    priceBasis,
+    quantityBasis: HOLDINGS_BASIS,
+  })
+
+  /*
+   * Refuse only on a DECLARED incompatible basis.
+   *
+   * `price_basis` is absent on every cached close today, and will stay NULL
+   * until `20261203020000` is applied and the backfill populates it. Refusing
+   * on an undeclared basis would mark every non-cash line in the product
+   * unpriced, which would be a far worse failure than the one being prevented.
+   *
+   * So the gate is consulted on every line and its verdict travels with the
+   * number, but the refusal fires only where the cache has said what the price
+   * is. That makes this change inert on screen today, ON PURPOSE, and makes
+   * the backfill the step that turns it into enforcement.
+   */
+  if (priceBasis != null && !basis.usableForActionable) {
+    return {
+      price: 0,
+      origin: r.price.origin,
+      asOf: r.price.effectiveAt,
+      freshness: r.price.freshness,
+      ageDays: r.price.ageDays,
+      concern:
+        'This price and this share count are on different bases, so a market value cannot be computed from them.',
+      priced: false,
+      basis,
     }
   }
 
@@ -422,6 +535,7 @@ export function markFor(
     ageDays: r.price.ageDays,
     concern: r.state === 'ok' ? null : r.concern,
     priced: true,
+    basis,
   }
 }
 
