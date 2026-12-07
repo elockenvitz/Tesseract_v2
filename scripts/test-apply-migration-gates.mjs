@@ -203,6 +203,13 @@ function mutatingLines(run) {
   return String(run ?? '')
     .split('\n')
     .filter(l => !/^\s*(#|echo\b)/.test(l))
+    // A `--help` probe reads the CLI's own usage text and touches no
+    // database. The flag-resolution step runs `migration repair --help` to
+    // DISCOVER the remote-target flag rather than hardcode a version-specific
+    // one, and that step is deliberately unguarded because it must run on a
+    // dry run too. Narrowed to `--help` only: anything else matching below
+    // is still treated as a mutation.
+    .filter(l => !/--help\b/.test(l))
     .filter(l => /(^|[;&|(]|\s)(supabase\s+(migration\s+(repair|up)|db\s+push)|psql)\b/.test(l))
 }
 
@@ -231,6 +238,143 @@ expect('the plan step itself runs nothing mutating',
 let preMutating = 0
 for (let i = 0; i < planIdx; i += 1) preMutating += mutatingLines(steps[i].run).length
 expect('no step before the plan mutates', preMutating === 0 ? 0 : 1, 0)
+
+/*
+ * ===========================================================================
+ * Every `supabase migration` call must name its target explicitly
+ * ===========================================================================
+ *
+ * The defect, 2026-12-07. A human approval was spent on a dry run that then
+ * failed, because `supabase link` does NOT change where the `migration`
+ * subcommands point. CLI 3.4.0 said so itself:
+ *
+ *   Target: local stack (127.0.0.1:54322) · default;
+ *           pass --remote for Tesseract (wfcebeagznzgeuyysbnt)
+ *   failed to connect to postgres: ... ECONNREFUSED 127.0.0.1:54322
+ *
+ * The inventory step merely failed, loudly, and wrote nothing. The step that
+ * mattered was the ordering guard inside the apply: it read the inventory
+ * with `2>/dev/null || echo '[]'`, so the refused connection became an empty
+ * pending set, `oldest` came out empty, and the refusal NEVER FIRED. The
+ * gate that was supposed to stop an out-of-order apply was decoration --
+ * exactly the class CLAUDE.md names.
+ *
+ * Two properties are asserted, and the second is behavioural rather than
+ * structural, because a source scan cannot tell a guard that refuses from one
+ * that shrugs.
+ */
+console.log('\nRemote-target discipline')
+console.log('------------------------')
+
+/*
+ * A `--help` invocation is excluded on purpose. The flag-resolution step
+ * reads the CLI's own help to DISCOVER the target flag, so requiring a target
+ * flag there would be circular -- and `--help` touches no database.
+ */
+const isHelpProbe = (line) => /--help\b/.test(line)
+
+function migrationCallLines(run) {
+  return String(run ?? '')
+    .split('\n')
+    .filter(l => !/^\s*(#|echo\b)/.test(l))
+    .filter(l => /supabase\s+migration\s+(list|repair|up)\b/.test(l))
+    .filter(l => !isHelpProbe(l))
+}
+
+const migrationCalls = []
+for (const s of steps) {
+  for (const line of migrationCallLines(s.run)) {
+    migrationCalls.push({ step: s.name ?? '(unnamed)', line: line.trim() })
+  }
+}
+// Without this the loop below proves nothing if a rename hides every call.
+expect('at least four supabase migration calls were found',
+  migrationCalls.length >= 4 ? 0 : 1, 0)
+for (const c of migrationCalls) {
+  const targeted = /\$\{?REMOTE_FLAG\}?|--remote|--linked/.test(c.line)
+  expect(`names its target: ${c.line.slice(0, 56)}`, targeted ? 0 : 1, 0)
+}
+console.log(`  (checked ${migrationCalls.length} supabase migration call(s))`)
+
+// The flag must be resolved, not assumed, and resolved BEFORE first use.
+const flagIdx = steps.findIndex(s => /remote-target flag/i.test(s.name ?? ''))
+expect('a step resolves the remote-target flag', flagIdx >= 0 ? 0 : 1, 0)
+const firstUseIdx = steps.findIndex(s => migrationCallLines(s.run).length > 0)
+expect('it runs before the first migration call',
+  flagIdx >= 0 && firstUseIdx >= 0 && flagIdx < firstUseIdx ? 0 : 1, 0)
+expect('it fails closed when no known flag is found',
+  /::error::.*neither --remote nor --linked/.test(String(steps[flagIdx]?.run ?? '')) ? 0 : 1, 0)
+
+/*
+ * The ordering guard, exercised rather than read.
+ *
+ * The real guard's first act is to read the inventory. Here `supabase` is a
+ * stub on PATH, so the three cases below are the three ways that read can go
+ * wrong -- and all three must REFUSE. Before this fix, cases 1 and 2 both
+ * proceeded to `supabase migration up`.
+ */
+console.log('\nOrdering guard, run against a stubbed CLI')
+console.log('-----------------------------------------')
+
+const applyStep = steps.find(s => /Apply the migration/i.test(s.name ?? ''))
+expect('the apply step is present', applyStep ? 0 : 1, 0)
+
+const guardDir = mkdtempSync(join(tmpdir(), 'apply-migration-guard-'))
+const binDir = join(guardDir, 'bin')
+mkdirSync(binDir, { recursive: true })
+
+// The guard script, with the real `migration up` replaced by a marker so a
+// pass-through is visible as output instead of attempting anything.
+const guardBody = String(applyStep?.run ?? '').replace(
+  /supabase migration up "\$REMOTE_FLAG"/,
+  'echo GUARD_PASSED_THROUGH_TO_APPLY',
+)
+writeFileSync(join(guardDir, 'guard.sh'), guardBody)
+
+function stubCli(behaviour) {
+  writeFileSync(
+    join(binDir, 'supabase'),
+    `#!/usr/bin/env bash\n${behaviour}\n`,
+    { mode: 0o755 },
+  )
+}
+
+function runGuard(label, behaviour, wantCode, wantPassThrough) {
+  stubCli(behaviour)
+  const r = runShell('guard.sh', {
+    PATH: `${binDir}:${process.env.PATH}`,
+    REMOTE_FLAG: '--remote',
+    IN_VERSION: '20261202090000',
+  }, guardDir)
+  const passed = /GUARD_PASSED_THROUGH_TO_APPLY/.test(r.out)
+  expect(`${label}: exit`, r.code === 0 ? 0 : 1, wantCode)
+  expect(`${label}: reached apply`, passed ? 1 : 0, wantPassThrough)
+}
+
+// 1. THE REGRESSION. The connection is refused, exactly as on 2026-12-07.
+//    Before the fix this produced `[]` and sailed through.
+runGuard('inventory read fails', 'echo "dial error ECONNREFUSED" >&2; exit 1', 1, 0)
+
+// 2. The inventory is readable but names no pending version. On an apply the
+//    requested version is pending by definition, so this means "not read".
+runGuard('inventory reports nothing pending', 'echo "[]"', 1, 0)
+
+// 3. An older migration really is pending. The original purpose of the gate.
+runGuard(
+  'an older migration is pending',
+  `echo '[{"local":"20261125120000","remote":""},{"local":"20261202090000","remote":""}]'`,
+  1,
+  0,
+)
+
+// 4. Control. Without this the three refusals above would be satisfied by a
+//    guard that refuses everything, which is the other way to be vacuous.
+runGuard(
+  'the requested version IS the oldest pending',
+  `echo '[{"local":"20261202090000","remote":""}]'`,
+  0,
+  1,
+)
 
 console.log('\n----------------------------------------')
 if (failures > 0) {

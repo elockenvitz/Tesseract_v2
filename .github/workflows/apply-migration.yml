@@ -199,6 +199,68 @@ jobs:
           # on 2026-11-29 for runs that then did nothing.
           version: 3.4.0
 
+      - name: Resolve the CLI's remote-target flag, and fail closed
+        run: |
+          set -euo pipefail
+          # ── Why this step exists ────────────────────────────────────────
+          #
+          # On 2026-12-07 a human approval was spent on a dry run that then
+          # failed, because `supabase migration list` with no target flag
+          # does not mean "the project I just linked". CLI 3.4.0 said so
+          # itself:
+          #
+          #   Target: local stack (127.0.0.1:54322) · default;
+          #           pass --remote for Tesseract (wfcebeagznzgeuyysbnt)
+          #   failed to connect to postgres: ... ECONNREFUSED 127.0.0.1:54322
+          #   To use the linked project instead, pass --remote.
+          #
+          # The flag is also not stable across versions: v2 spells it
+          # `--linked`, v3 spells it `--remote` and still accepts `--linked`
+          # as deprecated, and v4 removes `--linked`. Hardcoding either one
+          # makes this workflow silently version-dependent -- and "silently
+          # pointed at the wrong database" is the worst failure mode a
+          # production migration tool can have.
+          #
+          # So the flag is DETECTED from the installed CLI's own help, the
+          # help is printed into the log where the approver can read it, and
+          # the step fails closed if no known flag is found rather than
+          # falling through to a default that means "local".
+          echo "===== supabase --version ====="
+          supabase --version
+          flag=""
+          for candidate in --remote --linked; do
+            ok=1
+            for sub in list repair up; do
+              if ! supabase migration "$sub" --help 2>&1 | grep -q -- "$candidate"; then
+                ok=0
+                break
+              fi
+            done
+            if [ "$ok" = "1" ]; then
+              flag="$candidate"
+              break
+            fi
+          done
+          if [ -z "$flag" ]; then
+            echo "::error::This Supabase CLI accepts neither --remote nor --linked on all of migration list/repair/up. Refusing to run against an unknown default target."
+            echo "===== migration list --help ====="
+            supabase migration list --help 2>&1 || true
+            exit 1
+          fi
+          echo "Remote-target flag for this CLI: $flag"
+          echo "REMOTE_FLAG=$flag" >> "$GITHUB_ENV"
+          # `migration repair` against a hosted project prompts for
+          # confirmation and defaults to No. A runner has no TTY, so the
+          # prompt either aborts the repair or blocks. Detected rather than
+          # assumed, for the same reason as above.
+          if supabase migration repair --help 2>&1 | grep -q -- "--yes"; then
+            echo "Non-interactive flag for repair: --yes"
+            echo "YES_FLAG=--yes" >> "$GITHUB_ENV"
+          else
+            echo "This CLI's migration repair has no --yes flag; relying on its non-TTY default."
+            echo "YES_FLAG=" >> "$GITHUB_ENV"
+          fi
+
       - name: Link the project and print the pending inventory
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -221,7 +283,12 @@ jobs:
           # THE inventory. This is the artifact that was missing when the
           # backlog accumulated: a dated record of what production believed
           # was applied at the moment of the change.
-          supabase migration list
+          #
+          # $REMOTE_FLAG is resolved and printed by the preceding step. It is
+          # required on EVERY `supabase migration` call here: linking does
+          # not change where these subcommands point, and without it they
+          # read and write the LOCAL stack.
+          supabase migration list "$REMOTE_FLAG"
 
       # WHAT ACTUALLY PROTECTS A DRY RUN.
       #
@@ -246,11 +313,11 @@ jobs:
           set -euo pipefail
           echo "Planned operation:"
           if [ "$IN_MODE" = "repair" ]; then
-            echo "  supabase migration repair --status applied $IN_VERSION"
+            echo "  supabase migration repair $REMOTE_FLAG $YES_FLAG --status applied $IN_VERSION"
             echo "  Effect: ONE row written to supabase_migrations.schema_migrations."
             echo "  No DDL. No data change."
           else
-            echo "  supabase migration up  (restricted to $IN_VERSION)"
+            echo "  supabase migration up $REMOTE_FLAG  (restricted to $IN_VERSION)"
             echo "  Effect: REAL DDL, as printed above."
           fi
           if [ "$IN_DRY" = "true" ]; then
@@ -272,7 +339,8 @@ jobs:
           # repo's reconciliation required object-level evidence per migration
           # before classifying one this way -- not merely that one referenced
           # object exists.
-          supabase migration repair --status applied "$IN_VERSION"
+          # shellcheck disable=SC2086
+          supabase migration repair "$REMOTE_FLAG" $YES_FLAG --status applied "$IN_VERSION"
           echo "History repaired for $IN_VERSION."
 
       - name: Apply the migration (real DDL)
@@ -289,18 +357,41 @@ jobs:
           # running this would apply that one too -- silently, and without it
           # having been printed for the approver. Rather than apply a batch
           # nobody inspected, stop and make the operator sequence it.
-          pending="$(supabase migration list --output json 2>/dev/null || echo '[]')"
+          # ── This guard used to fail OPEN, which made it decoration ──────
+          #
+          # It read `supabase migration list --output json 2>/dev/null ||
+          # echo '[]'`, with no remote flag. Against the runner's absent
+          # local stack that connection is refused, stderr is discarded, the
+          # fallback yields `[]`, `oldest` comes out EMPTY, and
+          # `[ -n "$oldest" ]` is false -- so the ordering refusal never
+          # fired. A gate that cannot read the pending set must refuse, not
+          # shrug: CLAUDE.md's rule is that a gate which cannot observe its
+          # own failure mode is decoration, and this was an instance.
+          #
+          # So: the remote flag is required, stderr is kept, a non-zero exit
+          # is fatal, and an empty pending set is fatal too -- because the
+          # requested version is BY DEFINITION pending on an apply run, so
+          # "nothing is pending" means the inventory was not read, not that
+          # there is no work.
+          if ! pending="$(supabase migration list "$REMOTE_FLAG" --output json)"; then
+            echo "::error::Could not read the migration inventory from production. Refusing to apply without knowing the pending set."
+            exit 1
+          fi
           oldest="$(printf '%s' "$pending" \
             | tr ',' '\n' \
             | grep -oE '"local"[[:space:]]*:[[:space:]]*"[0-9]{14}"' \
             | grep -oE '[0-9]{14}' \
             | sort | head -1 || true)"
-          echo "Oldest pending (best effort): ${oldest:-unknown}"
-          if [ -n "$oldest" ] && [ "$oldest" != "$IN_VERSION" ]; then
+          if [ -z "$oldest" ]; then
+            echo "::error::The migration inventory reported no pending version, but $IN_VERSION was requested for apply and must itself be pending. Treating this as an unread inventory and refusing."
+            exit 1
+          fi
+          echo "Oldest pending: $oldest"
+          if [ "$oldest" != "$IN_VERSION" ]; then
             echo "::error::$oldest is pending and older than $IN_VERSION. Apply migrations in order, oldest first, one run each."
             exit 1
           fi
-          supabase migration up
+          supabase migration up "$REMOTE_FLAG"
           echo "Applied $IN_VERSION."
 
       - name: Post-application verification
@@ -311,12 +402,16 @@ jobs:
         run: |
           set -euo pipefail
           echo "===== migration list after the operation ====="
-          supabase migration list
+          supabase migration list "$REMOTE_FLAG"
           # The operation is only finished when production's history says the
           # version is there. A CLI exit code of 0 is not that claim: the
           # whole backlog this workflow exists to prevent consisted of
           # migrations whose SQL had run while the history disagreed.
-          if ! supabase migration list | grep -q "$IN_VERSION"; then
+          #
+          # Without $REMOTE_FLAG this read the LOCAL stack, so the check
+          # would have failed on a successful apply and, worse, could have
+          # passed on a local one.
+          if ! supabase migration list "$REMOTE_FLAG" | grep -q "$IN_VERSION"; then
             echo "::error::$IN_VERSION does not appear in the migration list after the operation. Investigate before re-running."
             exit 1
           fi
