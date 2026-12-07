@@ -59,6 +59,49 @@ describe('the normalizer carries provenance into computed', () => {
   })
 })
 
+/*
+ * The staleness verdict is a function of a clock, and the clock is an input.
+ *
+ * Before this, `normalizeSizing` read `Date.now()` with no way to override it,
+ * so "is this price too old" had a different answer every day the suite ran.
+ * `financial-lifecycle.test.ts` pinned its fixture at 2026-12-01, dated a
+ * price one day earlier, passed on 2026-12-02 and failed on 2026-12-07 with
+ * SEVEN failures in a required check, on `main`, without a line of code
+ * changing.
+ *
+ * These cases assert the parameter is genuinely consulted, in both directions,
+ * which is the part a fix to the symptom alone would not have established.
+ */
+describe('the staleness clock is an injected input, not the wall clock', () => {
+  const AS_OF = '2026-06-15'
+  const fresh = dated(82.4, AS_OF)
+  const oneDayLater = Date.UTC(2026, 5, 16, 16, 0, 0)
+  const sixMonthsLater = Date.UTC(2026, 11, 7, 16, 0, 0)
+
+  it('admits the price when the injected clock is one day after it', () => {
+    const r = normalizeSizing(ctx(fresh, { price_enforcement: 'enforce', now: oneDayLater }))
+    expect(r.is_valid).toBe(true)
+    expect(r.price_verdict?.usable).toBe(true)
+  })
+
+  it('refuses the SAME price when the injected clock is six months after it', () => {
+    const r = normalizeSizing(ctx(fresh, { price_enforcement: 'enforce', now: sixMonthsLater }))
+    expect(r.is_valid).toBe(false)
+    expect(r.price_verdict?.usable).toBe(false)
+    expect(r.price_verdict?.code).toBe('severely_stale')
+  })
+
+  it('falls back to the wall clock when no clock is given, so callers are unchanged', () => {
+    // 2026-06-15 is months before any plausible run date, so the wall-clock
+    // default must reach the same severe verdict as the injected far clock
+    // above. This is what pins "omitting `now` changes nothing".
+    const injected = normalizeSizing(ctx(fresh, { price_enforcement: 'enforce', now: Date.now() }))
+    const defaulted = normalizeSizing(ctx(fresh, { price_enforcement: 'enforce' }))
+    expect(defaulted.is_valid).toBe(injected.is_valid)
+    expect(defaulted.price_verdict?.code).toBe(injected.price_verdict?.code)
+  })
+})
+
 describe('enforcement', () => {
   const stale = dated(82.4, '2026-01-01')
 
