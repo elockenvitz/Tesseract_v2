@@ -1,0 +1,144 @@
+name: Release the frozen migration manifest
+
+# The explicit replacement for apply-migration.yml's `supabase migration up`
+# path, which cannot be used against this database: production's recorded
+# history and this repository diverged, so ~296 repo migrations read as
+# "pending" and `up` would attempt all of them starting at 20250125010000.
+#
+# This workflow runs scripts/release/run-release.mjs, which acts ONLY on the
+# twelve versions in supabase/release/stabilization-manifest.json, verifies
+# each file's checksum, and refuses anything else.
+#
+# Reads are structured SQL against supabase_migrations.schema_migrations and
+# the catalogs. Nothing parses a CLI table and nothing prints an inventory --
+# the two things that failed runs 7 and 8.
+#
+# Verified end to end before first use: scripts/release/test/test-release-runner.mjs
+# builds a disposable PostgreSQL database, reproduces the divergence, runs
+# this same runner, and asserts 32 properties including that the drift is
+# untouched, that a failed migration cannot be recorded as applied, and that
+# a concurrent runner is refused.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_prod_ref:
+        description: Type the project ref to confirm the target. Must be wfcebeagznzgeuyysbnt.
+        required: true
+        type: string
+      dry_run:
+        description: >-
+          true = read-only. Verifies identity, checksums, classifications and
+          preconditions, prints the plan, writes nothing.
+        required: true
+        default: true
+        type: boolean
+      acknowledge_manifest_sha:
+        description: >-
+          Paste the sha256 of stabilization-manifest.json from the approval
+          request. A different manifest means a different release.
+        required: true
+        type: string
+
+concurrency:
+  # Belt and braces: the runner also takes a Postgres advisory lock, which is
+  # what actually prevents two concurrent releases. This stops a second job
+  # from even starting.
+  group: release-manifest-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: release (frozen manifest)
+    runs-on: ubuntu-latest
+    # The reviewer gate. Nothing below runs until a human approves the
+    # deployment, in dry-run mode as well as execute mode.
+    environment: production
+    timeout-minutes: 30
+    env:
+      PROD_REF: wfcebeagznzgeuyysbnt
+      APPROVED_POOLER_HOST: aws-0-us-east-1.pooler.supabase.com
+      POOLER_PORT: '5432'
+      IN_CONFIRM: ${{ inputs.confirm_prod_ref }}
+      IN_DRY_RUN: ${{ inputs.dry_run }}
+      IN_MANIFEST_SHA: ${{ inputs.acknowledge_manifest_sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Confirm the target and the manifest identity
+        run: |
+          set -euo pipefail
+
+          if [ "$IN_CONFIRM" != "$PROD_REF" ]; then
+            echo "::error::confirm_prod_ref was '$IN_CONFIRM', expected '$PROD_REF'. Refusing."
+            exit 1
+          fi
+
+          actual="$(sha256sum supabase/release/stabilization-manifest.json | cut -d' ' -f1)"
+          echo "manifest sha256: $actual"
+          if [ "$IN_MANIFEST_SHA" != "$actual" ]; then
+            echo "::error::The manifest on this commit does not match the approved one."
+            echo "::error::approved: $IN_MANIFEST_SHA"
+            echo "::error::on disk:  $actual"
+            echo "::error::An approval covers one exact manifest. Re-review, do not re-paste."
+            exit 1
+          fi
+          echo "Manifest matches the approved sha256."
+
+      - name: Record the release inputs
+        run: |
+          set -euo pipefail
+          echo "commit:    ${{ github.sha }}"
+          echo "actor:     ${{ github.actor }}"
+          echo "dry_run:   $IN_DRY_RUN"
+          echo "target:    postgres.$PROD_REF@$APPROVED_POOLER_HOST:$POOLER_PORT"
+          echo "manifest:  supabase/release/stabilization-manifest.json"
+
+      - name: Run the release
+        env:
+          # The password reaches psql through the environment only. It is
+          # never an argument (argv is visible to other processes and gets
+          # captured in logs) and never part of the connection string.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          RELEASE_PGHOST: aws-0-us-east-1.pooler.supabase.com
+          RELEASE_PGPORT: '5432'
+          RELEASE_PGUSER: postgres.wfcebeagznzgeuyysbnt
+          RELEASE_PGDATABASE: postgres
+          RELEASE_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PGPASSWORD:-}" ]; then
+            echo "::error::SUPABASE_DB_PASSWORD is empty. Refusing before connecting."
+            exit 1
+          fi
+          node scripts/release/run-release.mjs
+
+      - name: Confirm the recorded history after the release
+        if: ${{ inputs.dry_run == false }}
+        env:
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # An independent read, not a re-run of the runner's own check.
+          versions="$(node -e "
+            const m = require('./supabase/release/stabilization-manifest.json');
+            process.stdout.write(m.migrations.map(x => \"'\" + x.version + \"'\").join(','));
+          ")"
+          got="$(psql -X -q -t -A -v ON_ERROR_STOP=1 \
+            -d "postgresql://postgres.$PROD_REF@$APPROVED_POOLER_HOST:$POOLER_PORT/postgres" \
+            -c "select count(*) from supabase_migrations.schema_migrations where version in ($versions)")"
+          echo "manifest versions now recorded: $got of 12"
+          if [ "$got" != "12" ]; then
+            echo "::error::Expected all 12 manifest versions to be recorded, found $got."
+            echo "::error::The release did not complete. Read the runner's committed-state report above."
+            exit 1
+          fi
+          echo "All 12 manifest versions are recorded applied."

@@ -535,9 +535,49 @@ jobs:
             set -e
           }
 
+          # ── Printing the inventory is DIAGNOSTICS, not a gate ─────────────
+          #
+          # Run 47891623314 authenticated, read the inventory, and then died
+          # HERE:
+          #
+          #   line 66: printf: write error: Resource temporarily unavailable
+          #
+          # That is EAGAIN. The runner's log pipe is non-blocking, a single
+          # 77 KB write does not complete, and bash's printf does not retry a
+          # partial write. Under `set -e` a failed printf ends the step --
+          # after the read it was only reporting had already succeeded.
+          #
+          # Two fixes, because the size is the problem in both directions:
+          #
+          #  1. Print a BOUNDED excerpt. The full listing is 1,174 lines, of
+          #     which ~1,100 are "Skipping migration ...rollback" noise. The
+          #     lines that carry information are the header, the PENDING rows
+          #     (empty Remote column) and the count. Small writes, and a
+          #     readable log for once.
+          #  2. Never let printing decide the step's exit status. A gate may
+          #     fail the run; an echo may not.
+          print_inventory_excerpt() {
+            local lines bytes
+            lines=$(wc -l <<<"$inventory")
+            bytes=$(wc -c <<<"$inventory")
+            echo "inventory: $lines lines, $bytes bytes (printing header + pending rows only)"
+            while IFS= read -r line; do
+              case "$line" in
+                # The three-column header.
+                *Local*Remote*) echo "  $line" ;;
+                # A PENDING row: local version present, Remote column empty.
+                # A remote-only row has its blank in the FIRST column, before
+                # the pipe, so it does not match this.
+                *'| ` `'*) echo "  $line" ;;
+                # The CLI's own target announcement and any warning.
+                Target:*|Warning:*|*error*|*Error*) echo "  $line" ;;
+              esac
+            done <<<"$inventory"
+          }
+
           echo "--- attempt 1: $REMOTE_FLAG ---"
           attempt_inventory "$REMOTE_FLAG"
-          printf '%s\n' "$inventory"
+          print_inventory_excerpt || echo "::warning::Could not print the inventory excerpt. This is diagnostics only and does not affect the checks below."
 
           # The second condition matters: with a pooler URL both forms are the
           # SAME string, so retrying would re-run the identical command and
@@ -549,7 +589,7 @@ jobs:
             first_error="$inventory"
             echo "--- attempt 2: $BARE_REMOTE_FLAG ---"
             attempt_inventory "$BARE_REMOTE_FLAG"
-            printf '%s\n' "$inventory"
+            print_inventory_excerpt || echo "::warning::Could not print the inventory excerpt."
             if [ "$inv_status" -eq 0 ]; then
               echo "Connected via the linked-project form. Using $BARE_REMOTE_FLAG for the remaining commands."
               echo "REMOTE_FLAG=$BARE_REMOTE_FLAG" >> "$GITHUB_ENV"
@@ -560,10 +600,13 @@ jobs:
               REMOTE_TARGET_IS_EXPLICIT=0
             else
               echo "::error::Neither target form could reach the production database."
+              # `|| true` for the same reason as above: this branch is
+              # already failing, and a printf that cannot complete its write
+              # must not replace the diagnosis with an EAGAIN message.
               echo "===== attempt 1 ($REMOTE_FLAG) ====="
-              printf '%s\n' "$first_error"
+              printf '%s\n' "$first_error" || true
               echo "===== attempt 2 ($BARE_REMOTE_FLAG) ====="
-              printf '%s\n' "$inventory"
+              printf '%s\n' "$inventory" || true
               echo "::error::This is a NETWORK reachability problem, not a credential or workflow one: a GitHub runner has no IPv6 route and Supabase's direct database host is IPv6-only without the paid IPv4 add-on. It needs a decision about the connection path and cannot be retried into working."
               exit 1
             fi
@@ -713,6 +756,38 @@ jobs:
       # direction that matters: were `dry_run` to arrive as the STRING
       # "false", `"false" == false` is not equal, so the mutating step is
       # SKIPPED rather than run.
+      # ── This workflow's apply path is RETIRED ─────────────────────────────
+      #
+      # `supabase migration up` applies every migration the CLI considers
+      # pending. Against this project that is roughly 296 files beginning at
+      # 20250125010000, because production's recorded history and this
+      # repository diverged long ago -- production records 817 versions while
+      # the repository holds 380 files, and at least 284 unrecorded ones are
+      # OLDER than production's newest recorded version.
+      #
+      # So this path is refused explicitly, here, rather than left available
+      # and guarded only by the "oldest pending" ordering check. That check
+      # was in fact doing its job -- it is why no apply ever ran -- but a
+      # safeguard nobody can explain is one somebody eventually removes.
+      #
+      # The replacement is .github/workflows/release-manifest.yml, which acts
+      # only on the twelve versions in the frozen manifest and never computes
+      # a pending set. The repair path below is left usable, since it writes
+      # one history row and performs no DDL.
+      - name: Refuse the retired apply path
+        run: |
+          set -euo pipefail
+          if [ "$IN_MODE" != "repair" ]; then
+            echo "::error::mode=$IN_MODE is RETIRED in this workflow."
+            echo "::error::It runs 'supabase migration up', which would attempt every migration"
+            echo "::error::the CLI thinks is pending -- about 296 files from 20250125010000 onward,"
+            echo "::error::because production's migration history and this repository diverged."
+            echo "::error::Use .github/workflows/release-manifest.yml, which acts only on the"
+            echo "::error::twelve versions in supabase/release/stabilization-manifest.json."
+            exit 1
+          fi
+          echo "mode=repair: permitted. One history row, no DDL."
+
       - name: Print the plan (the guards below, not this step, stop a dry run)
         run: |
           set -euo pipefail

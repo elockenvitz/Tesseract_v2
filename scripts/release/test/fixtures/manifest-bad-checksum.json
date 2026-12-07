@@ -1,0 +1,118 @@
+{
+  "release": "stabilization-2026-12",
+  "project_ref": "wfcebeagznzgeuyysbnt",
+  "frozen_at": "2026-12-07",
+  "notes": [
+    "FIXTURE: one checksum deliberately wrong. Used only by the release runner test."
+  ],
+  "known_applied_anchors": [
+    "20260203004535",
+    "20260203004619",
+    "20261116020000"
+  ],
+  "migrations": [
+    {
+      "version": "20261120010000",
+      "op": "repair",
+      "file": "supabase/migrations/20261120010000_pilot_seed_freezes_reasoning.sql",
+      "sha256": "d88c1a3ff15d4362634e7af3494f724df21f00612630fcaf24f7ebfe4a358468",
+      "effects_verified": "Sole effect is CREATE OR REPLACE FUNCTION public.ensure_pilot_decision_request_for_user. Production's function body contains all three fingerprints: trade_proposal_versions, decision_requests and reasoning.",
+      "verify_sql": "select count(*) = 1 from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'public' and f.proname = 'ensure_pilot_decision_request_for_user' and pg_get_functiondef(f.oid) ilike '%trade_proposal_versions%' and pg_get_functiondef(f.oid) ilike '%decision_requests%' and pg_get_functiondef(f.oid) ilike '%reasoning%'"
+    },
+    {
+      "version": "20261125120000",
+      "op": "apply",
+      "file": "supabase/migrations/20261125120000_terms_acceptances.sql",
+      "sha256": "7bd85a2504e1ee1132e0d725808025163db739c4b17290e5430aebee4c7a5660",
+      "self_managed_transaction": false,
+      "pre_sql": "select count(*) = 0 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'terms_acceptances'",
+      "verify_sql": "select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'terms_acceptances') = 1 and (select count(*) from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'public' and f.proname = 'record_terms_acceptance') = 1 and (select count(*) from pg_policies where schemaname = 'public' and tablename = 'terms_acceptances') >= 2 and (select relrowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'terms_acceptances')"
+    },
+    {
+      "version": "20261128120000",
+      "op": "repair",
+      "file": "supabase/migrations/20261128120000_price_target_tenant_uniqueness.sql",
+      "sha256": "3e58437fec5b30b0a08b664d58c4ee953d9c2200205101c9f075f78a273733d5",
+      "effects_verified": "Four constraint operations, all four observed: price_targets_asset_id_type_key absent (dropped), price_targets_org_asset_type_key present, analyst_price_targets_scenario_id_user_id_key absent (dropped), analyst_price_targets_org_scenario_user_key present. The file's two DO blocks are a server-version guard and a self-check; neither mutates data.",
+      "verify_sql": "select (select count(*) from pg_constraint where conname = 'price_targets_org_asset_type_key') = 1 and (select count(*) from pg_constraint where conname = 'analyst_price_targets_org_scenario_user_key') = 1 and (select count(*) from pg_constraint where conname = 'price_targets_asset_id_type_key') = 0 and (select count(*) from pg_constraint where conname = 'analyst_price_targets_scenario_id_user_id_key') = 0"
+    },
+    {
+      "version": "20261129140000",
+      "op": "repair",
+      "file": "supabase/migrations/20261129140000_sec_organization_members_v_authoritative.sql",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "effects_verified": "RECLASSIFIED from apply to repair on full-effect evidence. All four effects present: the view exists with 26 columns; its predicate contains current_org_id() and is_platform_admin(); anon has no SELECT and authenticated does (measured with has_table_privilege, not information_schema, which hides grants from the querying role); and the view comment is 1063 characters containing the clause 'DEFINER RIGHTS BY DESIGN', text that exists nowhere but this migration file. security_invoker remains unset, which is what the migration intends.",
+      "verify_sql": "select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname = 'organization_members_v' and obj_description(c.oid, 'pg_class') ilike '%DEFINER RIGHTS BY DESIGN%') = 1 and has_table_privilege('authenticated', 'public.organization_members_v', 'SELECT') and not has_table_privilege('anon', 'public.organization_members_v', 'SELECT')"
+    },
+    {
+      "version": "20261130150000",
+      "op": "repair",
+      "file": "supabase/migrations/20261130150000_platform_managed_ai.sql",
+      "sha256": "99a0e01f878d92bcff41ccadc9a0565a207dc2fed6a7d18f354a6d30d0b2e5fc",
+      "effects_verified": "Every effect observed: platform_ai_config.platform_model_allowlist column present; organization_ai_entitlements (12 columns) and organization_ai_budget_counters (7 columns) present; idx_org_ai_budget_counters_period present; RLS enabled on both tables (2 of 2); both named policies present (2 of 2); audit_events.valid_entity_type redefined to include process_requirement.",
+      "verify_sql": "select (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'platform_ai_config' and column_name = 'platform_model_allowlist') = 1 and (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in ('organization_ai_entitlements', 'organization_ai_budget_counters') and c.relrowsecurity) = 2 and (select count(*) from pg_policies where schemaname = 'public' and policyname in ('ai entitlement readable by admins and own org', 'ai budget readable by admins and own org')) = 2 and (select count(*) from pg_constraint where conname = 'valid_entity_type' and pg_get_constraintdef(oid) ilike '%process_requirement%') = 1"
+    },
+    {
+      "version": "20261130150100",
+      "op": "repair",
+      "file": "supabase/migrations/20261130150100_platform_managed_ai_functions.sql",
+      "sha256": "8207eea4b3dd249692101dd5c340b564c1406745501ba456d31b0007c88bf84d",
+      "effects_verified": "All eight functions the migration defines are present in public: resolve_platform_ai_entitlement, reserve_platform_ai_budget, settle_platform_ai_usage, record_platform_ai_success, ops_set_org_ai_entitlement, ops_set_platform_ai_config, ops_record_ai_credential_rotation, ops_list_org_ai_entitlements.",
+      "verify_sql": "select count(*) = 8 from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'public' and f.proname in ('resolve_platform_ai_entitlement', 'reserve_platform_ai_budget', 'settle_platform_ai_usage', 'record_platform_ai_success', 'ops_set_org_ai_entitlement', 'ops_set_platform_ai_config', 'ops_record_ai_credential_rotation', 'ops_list_org_ai_entitlements')"
+    },
+    {
+      "version": "20261130210000",
+      "op": "repair",
+      "file": "supabase/migrations/20261130210000_platform_ai_safeupdate_where.sql",
+      "sha256": "6177d1c7c19147005a2b5a045ca404e1f5a8ea4fe876b4789cc811acaa35df84",
+      "effects_verified": "This migration's entire purpose is to key two previously WHERE-less UPDATEs on the primary key. Production's bodies for BOTH ops_record_ai_credential_rotation and ops_set_platform_ai_config contain 'where c.id = v_id'. That string cannot be present unless this migration ran, because it is the fix it introduces.",
+      "verify_sql": "select count(*) = 2 from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'public' and f.proname in ('ops_record_ai_credential_rotation', 'ops_set_platform_ai_config') and pg_get_functiondef(f.oid) ilike '%where c.id = v_id%'"
+    },
+    {
+      "version": "20261201090000",
+      "op": "apply",
+      "file": "supabase/migrations/20261201090000_price_history_cache_shared_source_allowlist.sql",
+      "sha256": "c79c998c9866d5a1ce582406ff56ace47df122aad9b31ae4911427b2780576ab",
+      "self_managed_transaction": false,
+      "pre_sql": "select count(*) = 0 from pg_constraint where conname = 'price_history_cache_shared_source_allowlist'",
+      "verify_sql": "select count(*) = 1 from pg_constraint where conname = 'price_history_cache_shared_source_allowlist'"
+    },
+    {
+      "version": "20261202090000",
+      "op": "apply",
+      "file": "supabase/migrations/20261202090000_f003b_simulation_promotion_requires_resolved_sizing.sql",
+      "sha256": "3c39a8c2cb8ac7531af1ce9decd5dcafdc10624340b0159ec83147f90b86adb0",
+      "self_managed_transaction": false,
+      "pre_sql": "select count(*) = 0 from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'public' and f.proname = 'assert_simulation_sizing_resolved'",
+      "verify_sql": "select (select count(*) from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'public' and f.proname = 'assert_simulation_sizing_resolved') = 1 and (select count(*) from pg_trigger where tgname = 'trg_assert_simulation_sizing_resolved') >= 1"
+    },
+    {
+      "version": "20261203020000",
+      "op": "apply",
+      "file": "supabase/migrations/20261203020000_price_basis_and_instrument_identity.sql",
+      "sha256": "88071d61a19912dd938c7450ea1fa00f69ceee980fa4c1cae038c4d9e01e0f62",
+      "self_managed_transaction": true,
+      "pre_sql": "select (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'price_history_cache' and column_name in ('currency', 'price_basis')) = 0 and (select count(*) from pg_constraint where conname = 'price_history_cache_symbol_date_key') = 1",
+      "pre_note": "price_history_cache_symbol_date_key UNIQUE (symbol, date) is EXPECTED to exist beforehand: this migration drops it. Its presence is the required pre-state, not partial application.",
+      "verify_sql": "select (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'price_history_cache' and column_name in ('currency', 'price_basis')) = 2 and (select count(*) from pg_class where relname = 'idx_price_history_cache_asset_date') = 1"
+    },
+    {
+      "version": "20261203030000",
+      "op": "apply",
+      "file": "supabase/migrations/20261203030000_security_master_identity_tables.sql",
+      "sha256": "08a08faa873a2ab502395343de9032266da0df8892490b95768433c141307cf7",
+      "self_managed_transaction": true,
+      "pre_sql": "select count(*) = 0 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in ('issuers', 'issuer_names', 'securities', 'security_relationships')",
+      "verify_sql": "select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in ('issuers', 'issuer_names', 'securities', 'security_relationships') and c.relrowsecurity) = 4 and (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'assets' and column_name = 'security_id') = 1"
+    },
+    {
+      "version": "20261207120000",
+      "op": "apply",
+      "file": "supabase/migrations/20261207120000_corporate_action_registry.sql",
+      "sha256": "c3156fee7b35ea2a614c3081bd57219a4b33ab684e8d47b7e54f081d4b3257b4",
+      "self_managed_transaction": false,
+      "pre_sql": "select count(*) = 0 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in ('corporate_actions', 'corporate_action_applications')",
+      "verify_sql": "select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in ('corporate_actions', 'corporate_action_applications') and c.relrowsecurity) = 2 and (select count(*) from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'public' and f.proname = 'verified_unapplied_actions_for_asset') = 1 and not has_table_privilege('anon', 'public.corporate_actions', 'SELECT')"
+    }
+  ]
+}
