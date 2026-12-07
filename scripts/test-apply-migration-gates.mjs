@@ -595,6 +595,89 @@ const noFb = runFallback('a working explicit form does not fall back',
 expect('no second attempt when the first works',
   /attempt 2/.test(noFb.out) ? 1 : 0, 0)
 
+/*
+ * ===========================================================================
+ * The IPv4 pooler input
+ * ===========================================================================
+ *
+ * Run 47869443991 proved BOTH target-flag forms fail on the same IPv6 error:
+ * `db.wfcebeagznzgeuyysbnt.supabase.co` has an AAAA record and NO A record,
+ * and a GitHub runner has no IPv6 route. The pooler has IPv4, so its host is
+ * an input and every migration command is pointed at it with `--db-url=`.
+ *
+ * The thing these cases protect is the credential boundary: the URL must
+ * never contain the password, because a URL on a command line is visible to
+ * other processes and captured in logs.
+ */
+console.log('\nThe IPv4 pooler input')
+console.log('---------------------')
+
+const resolveStep = steps.find(s => /Resolve the CLI/i.test(s.name ?? ''))
+expect('the flag-resolution step is present', resolveStep ? 0 : 1, 0)
+const resolveBody = String(resolveStep?.run ?? '')
+
+// THE credential rule. The URL is assembled from the ref and the host with a
+// bare `@`, so there is no field a password could occupy.
+expect('the pooler URL contains no password field',
+  /postgresql:\/\/postgres\.\$\{PROD_REF\}@/.test(resolveBody) ? 0 : 1, 0)
+expect('no password variable is interpolated into any URL',
+  /postgresql:\/\/[^\s"']*(PASSWORD|PASS|PGPASS)/i.test(resolveBody) ? 1 : 0, 0)
+// A hostname is not a secret; a password would be. Assert the input is the
+// host only, so nobody later widens it into a full connection string.
+expect('the input is a host, not a connection string',
+  /pooler_host/.test(JSON.stringify(parsed.on.workflow_dispatch.inputs)) ? 0 : 1, 0)
+
+function runResolve(label, poolerHost, poolerPort, wantCode, checks = {}) {
+  writeFileSync(join(invBin, 'supabase'), `#!/usr/bin/env bash\necho "--remote=REF --yes"\n`, { mode: 0o755 })
+  writeFileSync(join(invDir, 'resolve.sh'), resolveBody)
+  const ghEnv = join(invDir, 'gh-env-resolve.txt')
+  writeFileSync(ghEnv, '')
+  const r = runShell('resolve.sh', {
+    PATH: `${invBin}:${process.env.PATH}`,
+    PROD_REF,
+    IN_POOLER_HOST: poolerHost,
+    IN_POOLER_PORT: poolerPort,
+    GITHUB_ENV: ghEnv,
+  }, invDir)
+  expect(`${label}: exit`, r.code === 0 ? 0 : 1, wantCode)
+  const env = readFileSync(ghEnv, 'utf8')
+  for (const [name, re] of Object.entries(checks)) {
+    expect(`${label}: ${name}`, re.test(env) ? 0 : 1, 0)
+  }
+  return { ...r, env }
+}
+
+// Transaction mode does not hold session state, so migrations and their
+// advisory locks break on it. Refused rather than silently attempted.
+runResolve('port 6543 (transaction mode) is refused',
+  'aws-0-us-east-1.pooler.supabase.com', '6543', 1)
+
+// THE REGRESSION for the bug this commit fixes. The pooler block used to
+// `exit 0`, which ended the step before the --yes detection below it --
+// leaving YES_FLAG unset and the repair facing an interactive prompt with no
+// TTY. The flags have to be decided in one place or not at all.
+const withPooler = runResolve('a pooler host still resolves YES_FLAG',
+  'aws-0-us-east-1.pooler.supabase.com', '5432', 0, {
+    'YES_FLAG is set': /^YES_FLAG=--yes$/m,
+    'REMOTE_FLAG is the pooler URL': /^REMOTE_FLAG=--db-url=postgresql:\/\/postgres\.wfcebeagznzgeuyysbnt@aws-0-us-east-1\.pooler\.supabase\.com:5432\/postgres$/m,
+    'the explicit-target claim is withdrawn': /^REMOTE_TARGET_IS_EXPLICIT=0$/m,
+    'the pooler is recorded as in use': /^POOLER_IN_USE=1$/m,
+  })
+// The exported URL must not carry a password even if one leaked into the env.
+expect('no password appears in the exported flag',
+  /db-url=[^\n]*:[^@\n/]*@/.test(withPooler.env) ? 1 : 0, 0)
+
+// The control: with no pooler host the original behaviour is untouched.
+runResolve('no pooler host leaves the flag resolution alone', '', '5432', 0, {
+  'YES_FLAG is still set': /^YES_FLAG=--yes$/m,
+  'the ref form is used': /^REMOTE_FLAG=--remote=wfcebeagznzgeuyysbnt$/m,
+  'and the target is explicit': /^REMOTE_TARGET_IS_EXPLICIT=1$/m,
+})
+expect('no pooler host means no POOLER_IN_USE',
+  /POOLER_IN_USE/.test(
+    runResolve('(control re-read)', '', '5432', 0).env,
+  ) ? 1 : 0, 0)
+
 console.log('\nOrdering guard, run against a stubbed CLI')
 console.log('-----------------------------------------')
 

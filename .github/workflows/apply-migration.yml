@@ -75,6 +75,20 @@ on:
         required: true
         default: true
         type: boolean
+      pooler_host:
+        description: >-
+          Optional IPv4 connection-pooler host from Dashboard > Project Settings >
+          Database > Connection pooling (e.g. aws-0-us-east-1.pooler.supabase.com).
+          Needed because the direct DB host is IPv6-only and a runner has no IPv6
+          route. Not a secret, so it is an input rather than a secret.
+        required: false
+        default: ''
+        type: string
+      pooler_port:
+        description: Pooler port. 5432 is SESSION mode, which migrations require. 6543 is transaction mode and breaks DDL.
+        required: false
+        default: '5432'
+        type: string
 
 permissions:
   contents: read
@@ -92,6 +106,8 @@ jobs:
       IN_SHA: ${{ inputs.sha }}
       IN_CONFIRM: ${{ inputs.confirm_prod_ref }}
       IN_DRY: ${{ inputs.dry_run }}
+      IN_POOLER_HOST: ${{ inputs.pooler_host }}
+      IN_POOLER_PORT: ${{ inputs.pooler_port }}
     steps:
       - name: Validate inputs (prod confirmation, version shape, full SHA)
         run: |
@@ -264,14 +280,56 @@ jobs:
           # it as a fallback when the explicit-ref form cannot reach the
           # database over IPv6. See the comment there.
           echo "BARE_REMOTE_FLAG=$flag" >> "$GITHUB_ENV"
-          if supabase migration list --help 2>&1 | grep -qE -- "$flag(\[|=)"; then
-            echo "This CLI accepts an explicit ref: using $flag=<ref>."
-            echo "REMOTE_FLAG=$flag=$PROD_REF" >> "$GITHUB_ENV"
-            echo "REMOTE_TARGET_IS_EXPLICIT=1" >> "$GITHUB_ENV"
-          else
-            echo "This CLI takes $flag with no argument; the target is the linked project and will be verified from the inventory output."
-            echo "REMOTE_FLAG=$flag" >> "$GITHUB_ENV"
+
+          # ── The IPv4 pooler, when one is supplied ────────────────────────
+          #
+          # Measured, not assumed: `db.wfcebeagznzgeuyysbnt.supabase.co` has an
+          # AAAA record and NO A record. It is IPv6-only, a GitHub runner has
+          # no IPv6 route, and run 47869443991 proved BOTH target-flag forms
+          # fail identically because of it. No flag can fix a missing route.
+          #
+          # The connection pooler does have IPv4. Given its host, every
+          # migration command is pointed at it with `--db-url=<url>`, which
+          # the CLI accepts as a single token.
+          #
+          # THE URL CARRIES NO PASSWORD. The CLI reads the password from
+          # SUPABASE_DB_PASSWORD (and libpq/pgx read PGPASSWORD), both already
+          # masked job env vars. A password inside the URL would be a
+          # command-line argument: visible to other processes and captured in
+          # logs. A hostname is not a secret, which is why it is a plain input
+          # rather than a secret -- a secret would be unreadable and
+          # undiffable for no gain.
+          if [ -n "${IN_POOLER_HOST:-}" ]; then
+            port="${IN_POOLER_PORT:-5432}"
+            if [ "$port" = "6543" ]; then
+              echo "::error::Port 6543 is the pooler's TRANSACTION mode. It does not hold session state, so migrations and their advisory locks break on it. Use 5432 (session mode)."
+              exit 1
+            fi
+            db_url="postgresql://postgres.${PROD_REF}@${IN_POOLER_HOST}:${port}/postgres"
+            echo "Pooler supplied. Targeting: $db_url"
+            echo "(the password is read from the environment and is NOT in that URL)"
+            echo "REMOTE_FLAG=--db-url=$db_url" >> "$GITHUB_ENV"
+            echo "BARE_REMOTE_FLAG=--db-url=$db_url" >> "$GITHUB_ENV"
+            # The URL names the host but not the Supabase project, so the
+            # target still has to be confirmed from the command's own output.
             echo "REMOTE_TARGET_IS_EXPLICIT=0" >> "$GITHUB_ENV"
+            echo "POOLER_IN_USE=1" >> "$GITHUB_ENV"
+          fi
+
+          # Skipped, NOT exited, when a pooler URL was built above. An early
+          # `exit 0` here would end the step before the --yes detection below,
+          # leaving YES_FLAG unset and the repair facing an interactive prompt
+          # with no TTY. The flags are decided in one place or not at all.
+          if [ -z "${IN_POOLER_HOST:-}" ]; then
+            if supabase migration list --help 2>&1 | grep -qE -- "$flag(\[|=)"; then
+              echo "This CLI accepts an explicit ref: using $flag=<ref>."
+              echo "REMOTE_FLAG=$flag=$PROD_REF" >> "$GITHUB_ENV"
+              echo "REMOTE_TARGET_IS_EXPLICIT=1" >> "$GITHUB_ENV"
+            else
+              echo "This CLI takes $flag with no argument; the target is the linked project and will be verified from the inventory output."
+              echo "REMOTE_FLAG=$flag" >> "$GITHUB_ENV"
+              echo "REMOTE_TARGET_IS_EXPLICIT=0" >> "$GITHUB_ENV"
+            fi
           fi
           # `migration repair` against a hosted project prompts for
           # confirmation and defaults to No. A runner has no TTY, so the
@@ -357,7 +415,11 @@ jobs:
           attempt_inventory "$REMOTE_FLAG"
           printf '%s\n' "$inventory"
 
+          # The second condition matters: with a pooler URL both forms are the
+          # SAME string, so retrying would re-run the identical command and
+          # report a "fallback" that was nothing of the kind.
           if [ "$inv_status" -ne 0 ] \
+             && [ "$REMOTE_FLAG" != "$BARE_REMOTE_FLAG" ] \
              && printf '%s' "$inventory" | grep -qiE "IPv6 is not supported|no route to host|network is unreachable"; then
             echo "::warning::The explicit-ref form could not reach the database at the network layer. Retrying with the linked-project form, which carries the IPv4 connection details that supabase link configured."
             first_error="$inventory"
