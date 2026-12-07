@@ -211,6 +211,45 @@ export const GLOBAL_READ_ALLOWLIST = {
   // removed 2026-11-09: neither carries a broad SELECT policy any more, so the
   // entries were dead weight, and a dead allowlist entry is a standing licence
   // for the next broad policy on that table to pass unreported.
+
+  /*
+   * ── The Security Master, five tables, added 2026-12-07 ────────────────────
+   *
+   * Created by the stabilization migration release. Each carries an
+   * unconditional SELECT to `authenticated`, which is the intended posture,
+   * and the claim is checkable rather than asserted. Verified in production
+   * on the day they were allowlisted:
+   *
+   *   - NONE of the five has an `organization_id` column at all. Not an org
+   *     column left unused -- no column exists to scope by, which is what
+   *     CLAUDE.md's "global reference data (no org by design)" exception
+   *     actually means.
+   *   - `anon` holds NO SELECT on any of them, so none is world-readable.
+   *   - Every write verb is gated on `is_platform_admin()`. These are
+   *     platform-curated identity records, not tenant content, so a tenant
+   *     cannot put its own data in one for another tenant to read.
+   *
+   * What would invalidate these entries: any of the five gaining a column
+   * that differs by tenant. An allowlist entry is a claim about the row being
+   * identical for everyone, and a new column is exactly how that stops being
+   * true -- it is how `assets` came to need its column-level revoke.
+   */
+  issuers: 'Security master: issuer identity. No organization_id column exists; '
+         + 'writes are is_platform_admin() only; anon holds no SELECT.',
+  issuer_names: 'Security master: issuer name history and aliases. No '
+              + 'organization_id column exists; writes are is_platform_admin() '
+              + 'only; anon holds no SELECT.',
+  securities: 'Security master: instrument and listing identity. No '
+            + 'organization_id column exists; writes are is_platform_admin() '
+            + 'only; anon holds no SELECT.',
+  security_relationships: 'Security master: instrument-to-instrument links. No '
+                        + 'organization_id column exists; writes are '
+                        + 'is_platform_admin() only; anon holds no SELECT.',
+  corporate_actions: 'Security master: filed corporate actions, with their '
+                   + 'effective dates and ratios. A split is a fact about the '
+                   + 'security, identical for every holder. No organization_id '
+                   + 'column exists; writes are is_platform_admin() only; anon '
+                   + 'holds no SELECT.',
 }
 
 /**

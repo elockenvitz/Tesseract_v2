@@ -221,7 +221,16 @@ const IDENTITY_SIGNALS = [
 export const IDENTITY_HELPERS = new Set([
   'can_read_asset_contribution', 'can_review_decision', 'can_view_contribution',
   'estimate_visible_to_caller', 'get_user_created_project_ids', 'has_note_permission',
-  'is_active_member_of_current_org', 'is_active_org_admin_of_current_org',
+  'is_active_member_of_current_org',
+  // The one-argument variant, added 2026-12-07. `is_active_org_admin_of_current_org`
+  // was already here; `is_active_org_admin_of(uuid)` was not, so
+  // `terms_acceptances_select_org_admin` --
+  //   USING (organization_id IS NOT NULL AND is_active_org_admin_of(organization_id))
+  // -- read as caller-free and was reported SEV2_WHOLLY_OPEN. It is not: the
+  // function is SECURITY DEFINER and reads auth.uid(), verified in production.
+  // Two names for the same question, one of them unlisted, is the shape of
+  // false positive that teaches a reader to discount this guard.
+  'is_active_org_admin_of', 'is_active_org_admin_of_current_org',
   'is_coverage_admin', 'is_member_of_org', 'is_org_member', 'is_platform_admin',
   'is_portfolio_pm', 'is_simulation_admin', 'is_team_admin_for_field',
   'rating_visible_to_caller', 'theme_layout_access', 'trade_lab_writable_by_caller',
