@@ -637,6 +637,9 @@ function runResolve(label, poolerHost, poolerPort, wantCode, checks = {}) {
     PROD_REF,
     IN_POOLER_HOST: poolerHost,
     IN_POOLER_PORT: poolerPort,
+    // A job-level env var in the workflow, so the harness must supply it or
+    // the host allowlist check compares against an empty string and refuses.
+    APPROVED_POOLER_HOST: 'aws-0-us-east-1.pooler.supabase.com',
     // A placeholder, not a credential. Required because the pooler path
     // writes a .pgpass and refuses an empty password before connecting; HOME
     // is redirected so the real one is never touched.
@@ -656,6 +659,20 @@ function runResolve(label, poolerHost, poolerPort, wantCode, checks = {}) {
 // advisory locks break on it. Refused rather than silently attempted.
 runResolve('port 6543 (transaction mode) is refused',
   'aws-0-us-east-1.pooler.supabase.com', '6543', 1)
+
+/*
+ * Condition 2: the pooler host is an ALLOWLIST, not a free input.
+ *
+ * `pooler_host` arrives by workflow_dispatch, so without this a dispatcher
+ * could point the run at any host and the six-condition check would be
+ * verifying a target nobody agreed to trust. aws-1 is a REAL Supabase pooler
+ * host that resolves to a real IPv4 address, which is exactly why "it looks
+ * like a pooler" cannot be the test.
+ */
+runResolve('an unapproved pooler host is refused',
+  'aws-1-us-east-1.pooler.supabase.com', '5432', 1)
+runResolve('a lookalike host is refused',
+  'aws-0-us-east-1.pooler.supabase.com.evil.test', '5432', 1)
 
 // THE REGRESSION for the bug this commit fixes. The pooler block used to
 // `exit 0`, which ended the step before the --yes detection below it --
@@ -701,6 +718,102 @@ expect('no pooler host means no POOLER_IN_USE',
  * mechanism: a password may be an env var or a 0600 file, never an argument
  * and never a logged value.
  */
+/*
+ * ===========================================================================
+ * Conditions 4-6 on the pooler path, against run 47877317155's real output
+ * ===========================================================================
+ *
+ * That run AUTHENTICATED and READ production's inventory, then was refused by
+ * this workflow's own target check -- because the pooler reports
+ * `Target: custom Postgres (aws-0-...:5432)` and never prints the project
+ * ref, so the ref-grep could not succeed.
+ *
+ * The fixture below is that run's output, sanitized: real version numbers and
+ * the real table shape, nothing else. Using invented output would prove the
+ * check works on output the CLI does not produce, which is the mistake the
+ * earlier local-stack fixture avoided by quoting run 47839086994 verbatim.
+ */
+console.log('\nPooler target verification, on run 47877317155\'s real output')
+console.log('------------------------------------------------------------')
+
+// Verbatim shape from run 47877317155. The two applied anchors and the
+// pending repair target are the actual values that run reported.
+const RUN6_INVENTORY = [
+  'Warning: --db-url is deprecated and will be removed in v4. Use --remote=<db-url> instead',
+  'Target: custom Postgres (aws-0-us-east-1.pooler.supabase.com:5432)',
+  '',
+  '   Local            | Remote           | Time (UTC)            ',
+  '   `20260203004535` | `20260203004535` | `2026-02-03 00:45:35` ',
+  '   `20260203004619` | `20260203004619` | `2026-02-03 00:46:19` ',
+  '   `20261116020000` | `20261116020000` | `2026-11-16 02:00:00` ',
+  '   `20261120010000` | ` `              | `2026-11-20 01:00:00` ',
+  '   `20261203030000` | ` `              | `2026-12-03 03:00:00` ',
+].join('\n')
+
+function runPoolerVerify(label, inventory, wantCode, wantPattern) {
+  writeFileSync(
+    join(invBin, 'supabase'),
+    `#!/usr/bin/env bash\n`
+    + `if [ "\${1:-}" = "link" ]; then echo "Finished supabase link."; exit 0; fi\n`
+    + `cat <<'INV'\n${inventory}\nINV\n`,
+    { mode: 0o755 },
+  )
+  const r = runShell('inventory.sh', {
+    PATH: `${invBin}:${process.env.PATH}`,
+    PROD_REF,
+    REMOTE_FLAG: `--db-url=postgresql://postgres.${PROD_REF}@aws-0-us-east-1.pooler.supabase.com:5432/postgres`,
+    BARE_REMOTE_FLAG: `--db-url=postgresql://postgres.${PROD_REF}@aws-0-us-east-1.pooler.supabase.com:5432/postgres`,
+    REMOTE_TARGET_IS_EXPLICIT: '0',
+    POOLER_PRECONDITIONS_MET: '1',
+    EXPECTED_APPLIED_ANCHORS: '20260203004535 20260203004619',
+    EXPECTED_PENDING_ANCHOR: '20261120010000',
+    SUPABASE_ACCESS_TOKEN: 'placeholder-not-a-credential',
+    SUPABASE_DB_PASSWORD: 'placeholder-not-a-credential',
+    PGPASSWORD: 'placeholder-not-a-credential',
+    GITHUB_ENV: join(invDir, 'gh-env-pool.txt'),
+  }, invDir)
+  expect(`${label}: exit`, r.code === 0 ? 0 : 1, wantCode)
+  if (wantPattern) expect(`${label}: log says why`, wantPattern.test(r.out) ? 0 : 1, 0)
+  return r
+}
+
+// THE REGRESSION. Run 6's own output must now verify, where it was refused.
+runPoolerVerify('run 6\'s real output VERIFIES', RUN6_INVENTORY, 0,
+  /conditions 1-6 all hold/)
+
+// Condition 5: an error page with digits in it is not an inventory.
+runPoolerVerify('an error page is not an inventory',
+  'Target: custom Postgres (aws-0-us-east-1.pooler.supabase.com:5432)\n'
+  + '<html>502 Bad Gateway `20260203004535` | `20260203004535`</html>',
+  1, /no 'Local \| Remote' header/)
+
+// Condition 6a: the wrong database. Same shape, anchors absent.
+runPoolerVerify('a database missing the known-applied anchors is refused',
+  RUN6_INVENTORY.replace(/20260203004535/g, '20260299999999'),
+  1, /Expected migration 20260203004535 to be RECORDED AS APPLIED/)
+
+// Condition 6a, subtler: the anchor is LISTED but not applied remotely. This
+// is the case a plain substring grep would have passed.
+runPoolerVerify('an anchor present LOCALLY but not applied remotely is refused',
+  RUN6_INVENTORY.replace(
+    '`20260203004535` | `20260203004535`',
+    '`20260203004535` | ` `              ',
+  ),
+  1, /Expected migration 20260203004535 to be RECORDED AS APPLIED/)
+
+// Condition 6b: the repair target already applied means wrong DB or done.
+runPoolerVerify('an already-applied repair target is refused',
+  RUN6_INVENTORY.replace(
+    '`20261120010000` | ` `              ',
+    '`20261120010000` | `20261120010000`',
+  ),
+  1, /already recorded as applied/)
+
+// And the local-stack check still outranks all of it.
+runPoolerVerify('a local stack is still refused on the pooler path',
+  'Target: local stack (127.0.0.1:54322) · default\n' + RUN6_INVENTORY,
+  1, /reported a LOCAL target/)
+
 console.log('\nThe pooler password')
 console.log('-------------------')
 
@@ -754,6 +867,7 @@ function runPassword(label, password, wantCode, checks = {}) {
     HOME: home,
     IN_POOLER_HOST: 'aws-0-us-east-1.pooler.supabase.com',
     IN_POOLER_PORT: '5432',
+    APPROVED_POOLER_HOST: 'aws-0-us-east-1.pooler.supabase.com',
     SUPABASE_DB_PASSWORD: password,
     GITHUB_ENV: ghEnv,
   }, invDir)
