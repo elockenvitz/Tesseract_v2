@@ -966,31 +966,34 @@ export function buildTargetHitCard(b: TargetBreach): CardResult {
     evidence: { kind: 'sparkline', data: { target: b.target } },
     headline: `${b.symbol} has reached the target you set for it`,
     /**
-     * "The book marks it at", not "the price is at".
+     * "Trades at", because `b.price` now IS a market observation.
      *
-     * ── A real inconsistency, fixed in the wording rather than the maths ────
+     * ── The inconsistency, and where it was finally fixed ──────────────────
      *
-     * `b.price` is the holdings mark from `portfolio_holdings`. The chart on
-     * this same card draws `price_history_cache` and prints its own last close
-     * in the header. Those are two different numbers from two different
-     * sources, and the body was calling one of them "the price" — so the card
-     * showed, say, $232.99 in the prose and $270.23 above the chart with
-     * nothing to tell a reader which was which, or that they were measuring
-     * different things.
+     * `b.price` used to be the holdings mark from `portfolio_holdings`, while
+     * the chart on this same card draws `price_history_cache` and prints its
+     * own last close in the header. Two numbers, two sources, side by side,
+     * with nothing saying they measured different things. On NVDA that read
+     * "+19%" against a $150 target off a carrying mark of $178.60, while the
+     * chart beside it showed the market about 1% BELOW the same target.
      *
-     * Naming the source costs three words and makes the two numbers
-     * distinguishable rather than contradictory. The metric above is computed
-     * from the same mark, so the card is now internally consistent about what
-     * it is comparing.
+     * An earlier phase fixed the WORDING ("the book marks it at") and left the
+     * maths, on the grounds that which price should drive `overshootPct` was a
+     * calculation decision rather than a rendering one. That was right about
+     * ownership and the wrong place to stop: a signal that argues for trimming
+     * a position cannot be measured against a number whose age nobody can
+     * establish.
      *
-     * NOT fixed here, and deliberately: which price SHOULD drive
-     * `overshootPct` is a calculation decision, not a rendering one. A mark
-     * carried forward from an upload can sit well away from the last traded
-     * close, and "has this target been reached" arguably deserves the closer of
-     * the two. Changing it would move every target_hit card in and out of
-     * existence, which is beyond a phase about response controls.
+     * `b.price` is now the resolved MARKET mark from `markFor`, and
+     * `usePortfolioLenses` raises no target card at all when only a carrying
+     * mark is available. Prose, metric and chart are three views of one
+     * observation, and `b.markAsOf` dates it.
+     *
+     * `b.bookMark` is still carried, and still reported when it diverges by
+     * 2% or more — the carrying price's legitimate use is to say what the book
+     * holds, which is a different statement from where the name trades.
      */
-    body: `The position is marked at $${b.price.toFixed(2)} against a target of $${b.target.toFixed(2)}${b.heldIn.length ? `, held in ${b.heldIn.join(', ')}` : ''}. The thesis played out and nothing in the product says so. Either the target rises or the position is a hold with no stated upside, and both are decisions somebody has to make.`,
+    body: `${b.symbol} trades at $${b.price.toFixed(2)}${b.markAsOf ? ` as of ${b.markAsOf}` : ''} against a target of $${b.target.toFixed(2)}${b.heldIn.length ? `, held in ${b.heldIn.join(', ')}` : ''}.${b.bookMark != null && b.price > 0 && Math.abs(b.bookMark - b.price) / b.price >= 0.02 ? ` The book still carries it at $${b.bookMark.toFixed(2)}.` : ''} The thesis played out and nothing in the product says so. Either the target rises or the position is a hold with no stated upside, and both are decisions somebody has to make.`,
     metric: {
       value: `+${(b.overshootPct * 100).toFixed(0)}%`,
       label: `Past a $${b.target.toFixed(0)} target`,

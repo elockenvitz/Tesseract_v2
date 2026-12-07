@@ -115,7 +115,9 @@ function researchEntry(
 function lapsedTargetEntry(symbol: string): AttentionEntry {
   const card = unwrap(buildStaleTargetCard({
     assetId: `a-${symbol}`, symbol, companyName: `${symbol} Inc.`,
-    target: 245, price: 212, timeframe: '12 months',
+    target: 245, price: 212,
+    markOrigin: 'book_mark', markAsOf: null,
+    timeframe: '12 months',
     ageMonths: 18, overdueMonths: 6,
     heldIn: ['Core Equity'], heldInIds: ['p1'],
     statedAt: '2025-02-14T00:00:00Z', expiredAt: '2026-02-13T00:00:00Z',
@@ -128,7 +130,9 @@ function lapsedTargetEntry(symbol: string): AttentionEntry {
 function targetHitEntry(symbol: string): AttentionEntry {
   const card = unwrap(buildTargetHitCard({
     assetId: `a-${symbol}`, symbol, companyName: `${symbol} Inc.`,
-    price: 200, target: 180, caseName: 'Base', cases: [], overshootPct: 0.11,
+    price: 200, target: 180,
+    markOrigin: 'stored_close', markAsOf: '2026-12-01', bookMark: 196,
+    caseName: 'Base', cases: [], overshootPct: 0.11,
     conviction: null, heldIn: ['Core Equity'], heldInIds: ['p1'],
     statedAt: '2025-06-01T00:00:00Z', asOf: new Date().toISOString(),
   }))
