@@ -65,6 +65,79 @@ Three new cases prove the clock parameter is consulted in both directions.
 
 ---
 
+## 0g. It is not ten incompatible positions. It is 106, and they have TWO different causes
+
+Measured 2026-12-07 against production, read-only. This supersedes the "ten
+incompatible financial positions" figure everywhere it appears.
+
+**106 symbols** carry a book mark that differs from their latest cached close
+by more than 15%. Not ten. And they do not share one cause, so they do not
+share one fix.
+
+### Cause A — the mark is not a price at all (87 of 106)
+
+In **87** of the 106, `portfolio_holdings.price` equals `portfolio_holdings.cost`
+**exactly**. To the cent, across every lot. That is the seeded-book-mark
+artifact: the cost basis was copied into the price column at seeding and never
+marked since. These are not two valuation bases disagreeing. There is only one
+number in the row, wearing two hats.
+
+The basis gate cannot fix this and should not pretend to. A cost basis has no
+price basis, and the sizing gate already refuses these as
+`undated_book_mark`.
+
+### Cause B — a real, unrecorded corporate action
+
+The rest are genuine basis incompatibility, and this is Stage 4's actual
+subject matter. The price cache is split-adjusted; the book mark is frozen
+pre-split. Four independent confirmations:
+
+| Symbol | Book mark | Cached close | Ratio | Known action |
+|---|---|---|---|---|
+| NFLX | 780.20 | 57.98 | 13.5 | 10:1 split |
+| TTD | 108.30 | 14.97 | 7.2 | 10:1 split |
+| NVDA | 875.30 | 138.81 | 6.3 | 10:1 split |
+| DECK | 895.20 | 80.31 | 11.1 | 6:1 split |
+
+### This settles the backfill's basis value, with evidence
+
+`price_history_cache.price_basis` should be **`split_adjusted`**, not `raw`.
+
+Established two ways rather than from API documentation:
+
+1. `supabase/functions/_shared/chart-closes.ts:98` reads
+   `indicators.quote[0].close`, **not** `indicators.adjclose[0].adjclose`, and
+   `yahoo-chart-proxy/index.ts:221` requests `events=div|split`. Yahoo's
+   `quote.close` under that request is split-adjusted and dividend-unadjusted.
+2. The four splits above appear in the cache as *level shifts with no
+   recovery*, which is what a back-adjusted series looks like. A raw series
+   would show the pre-split price.
+
+### Two adjacent findings, unfixed and not in scope here
+
+- **One corrupt cache row.** AVB `2026-08-14` = 184.06, sitting between
+  neighbours at 65.85 and 63.66. Exactly **1** isolated spike row in all
+  51,740, found by requiring a >35% move away from BOTH neighbours in the same
+  direction. Bounded, and a production data correction.
+- **BKNG's cached close is wrong, not its mark.** 150.50 against a 4,985.00
+  mark. Booking Holdings trades in the thousands, so here the *cache* is the
+  wrong number. A reminder that "mark disagrees with close" does not establish
+  which one is wrong.
+
+### Why this stops being my decision
+
+Taking the 87 Cause-A positions out of their permissive state means **writing
+prices onto production holdings**, which is on the standing prohibition list
+("Adjust existing production holdings"). I have not done it and will not
+without explicit per-statement approval.
+
+The 19 Cause-B positions are fixable in code, by Stage 4 plus the backfill,
+with no production write.
+
+**Decision needed** — see A6.
+
+---
+
 ## 0e. PR inventory reconciled — TEN open, not six. Two are duplicates
 
 Measured 2026-12-07 from `gh pr list`.
@@ -920,6 +993,26 @@ exist on a runner. Full diagnosis in **§0d**, including why the apply step's
 ordering guard was vacuous. **No production mutation occurred.**
 
 **Nothing for you to do on that run.** The next action is A2d.
+
+### A6 — How should the 87 seeded book marks be settled? — DECISION NEEDED
+
+Not an approval to grant or withhold; a choice about what the right answer is.
+Background in §0g.
+
+87 production holdings carry `price = cost` exactly. They are not a basis
+mismatch, so no amount of Stage 4 or backfill work moves them. Three options:
+
+| | What it means | Cost |
+|---|---|---|
+| **1. Leave them, and let the gate refuse them** | the basis gate marks them unusable for actionable output; weights and market values stop being computed from them. Honest, and visible to a pilot user as "no market value" | nothing to build; the book looks emptier |
+| **2. Reprice from the resolver** | write the cached close onto each holding, once, as a dated mark. Makes the book valuable again | **a production write to 87 holdings.** On the prohibition list; needs your explicit per-statement approval |
+| **3. Treat them as demo-tenant junk and exclude** | scope the correction to the demo org and leave real orgs alone | needs the per-org split measured first; I have not done that |
+
+I recommend **1 now, 2 later under approval**. Option 1 needs no production
+write, ships with the backfill, and is the honest rendering. It makes the demo
+book look thin, which is a fair description of its actual state.
+
+I am not proceeding on 2 or 3 without you.
 
 ### A0 — Close #359 and #356 as superseded — AWAITING YOU NOW
 
