@@ -19,6 +19,93 @@ Companion documents, which this one points at rather than repeats:
 
 ---
 
+## 0a. Release blocker found 2026-12-07 after the secret landed — PR #410
+
+**`main` is red on a required check right now, and no code changed to make it
+so.** `Unit tests` is one of the five required checks. At `ace485fa`, run
+today, it fails **9 assertions across 2 files**:
+
+| File | Failures |
+|---|---|
+| `src/lib/pricing/__tests__/financial-lifecycle.test.ts` | 7 |
+| `src/lib/services/__tests__/promotion-refuses-unresolved-sizing.test.ts` | 2 |
+
+Measured on a clean `main` checkout: `504` files, **9404 passed / 9 failed / 2
+skipped**. The same suite was green on 2026-12-02.
+
+**So every "5/5 pass" badge in §2 is stale.** Those runs are from 2026-12-02
+and 2026-12-03. The moment CI re-runs on any of the six PRs, `Unit tests` turns
+red on all of them. **The merge order below is void until #410 lands.**
+
+**Both failures are one defect class, which `CLAUDE.md` already names:** a date
+literal in a fixture is a time bomb. Each fixture asserts that a *fresh* price
+is usable, then pinned the price's date while leaving the clock it is judged
+against on real time.
+
+- `financial-lifecycle` pins `NOW` to 2026-12-01, dates its sizing price
+  `ymd(1)` and sets `price_enforcement: 'enforce'`. `normalizeSizing` had no
+  way to accept a clock, so `assessSizingPrice` used `Date.now()` and refused
+  the price as stale.
+- `promotion-refuses-unresolved-sizing` hardcodes `price_as_of: '2026-12-01'`
+  and promotes through `createAcceptedTrade`, which threw
+  `UnusablePriceError: Refusing to book AAPL: the price is 6 days old`.
+
+In both cases **the production code behaved correctly.** The tests were asking
+an undecidable question.
+
+**Fixed in https://github.com/elockenvitz/Tesseract_v2/pull/410**, two ways
+because the two call paths differ: `NormalizationContext` gains an optional
+`now` passed through only when supplied, so `Date.now()` stays the default and
+no production call site changes behaviour; and the promotion fixture's
+`price_as_of` becomes yesterday, read once, because threading a clock through
+`createAcceptedTrade` would widen a money-moving signature to fix a test.
+Three new cases prove the clock parameter is consulted in both directions.
+
+**#410 is now the first merge. Nothing should merge ahead of it.**
+
+---
+
+## 0b. Production migration lane — unblocked, awaiting one approval
+
+**`SUPABASE_DB_PASSWORD` now exists.** Verified by API at 2026-12-07
+14:10:34Z: the `production` environment holds exactly two secrets,
+`SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD`. Names and timestamps only.
+I did not read, request or handle either value, and will not.
+
+**Connectivity after the password rotation: intact.** Zero `FATAL`,
+authentication or password errors in `postgres_logs` since the rotation;
+traffic flowing; MCP reads `transaction_read_only = on` with 912 assets and 817
+history records; the auth and REST gateways answer `401`, a correct rejection
+rather than a 5xx; the live site answers `200`. The rotation changes the
+`postgres` role password only, which is why nothing broke: PostgREST, GoTrue
+and Realtime hold their own internal credentials.
+
+**The dry run is dispatched and waiting on you:**
+**https://github.com/elockenvitz/Tesseract_v2/actions/runs/47839086994**
+
+Inputs, expected output and the stop condition are in **A2c** in §10.
+
+---
+
+## 0c. Stage 3b is now wired — the gate has a caller
+
+The inert predicate reported in §0 item 3 is integrated. `markFor` asks
+`assessBasisCompatibility` about the pair it is about to multiply, and the
+verdict travels on every `Position`. Pushed to #406 as `6f64e588`.
+
+**It still changes nothing on screen, and that is deliberate.** It refuses only
+on a DECLARED basis, and `price_history_cache.price_basis` stays NULL until
+`20261203020000` is applied (D-4) and the backfill runs (C-3). Refusing on an
+undeclared basis would mark every non-cash line in the product unpriced. The
+ten positions are still mis-valued; C-3 and Stage 5 are what change that.
+
+Proven by three injections, each caught: disabling the refusal fails 4 cases,
+refusing on an undeclared basis fails the 2 no-regression cases, and claiming
+`portfolio_holdings.shares` is `corporate_action_adjusted` fails the 2
+ten-position cases.
+
+---
+
 ## 0. Recovery record — re-verified 2026-12-07
 
 The machine restarted after the last report of **2026-12-02 21:41 EST**. This
@@ -546,16 +633,26 @@ a closed defect.
 listed in execution order, and **A2b now blocks every migration**, so read it
 before planning any of D.
 
-### A1 — Merge six PRs, in this order, then close two
+### A1 — Merge seven PRs, in this order, then close two
+
+**Revised 2026-12-07. #410 is new and goes first; see §0a for why.**
 
 ```
-1.  #405  https://github.com/elockenvitz/Tesseract_v2/pull/405   stabilization: target proximity
-2.  #404  https://github.com/elockenvitz/Tesseract_v2/pull/404   packet addendum (docs)
-3.  #407  https://github.com/elockenvitz/Tesseract_v2/pull/407   test reliability (replaces #359)
-4.  #408  https://github.com/elockenvitz/Tesseract_v2/pull/408   withdraws a false claim (replaces #356)
-5.  #409  https://github.com/elockenvitz/Tesseract_v2/pull/409   this document
-6.  #406  https://github.com/elockenvitz/Tesseract_v2/pull/406   security master foundation
+1.  #410  https://github.com/elockenvitz/Tesseract_v2/pull/410   UNBLOCKS CI. Merge this first
+2.  #405  https://github.com/elockenvitz/Tesseract_v2/pull/405   stabilization: target proximity
+3.  #404  https://github.com/elockenvitz/Tesseract_v2/pull/404   packet addendum (docs)
+4.  #407  https://github.com/elockenvitz/Tesseract_v2/pull/407   test reliability (replaces #359)
+5.  #408  https://github.com/elockenvitz/Tesseract_v2/pull/408   withdraws a false claim (replaces #356)
+6.  #409  https://github.com/elockenvitz/Tesseract_v2/pull/409   this document
+7.  #406  https://github.com/elockenvitz/Tesseract_v2/pull/406   security master foundation + Stage 3b
 ```
+
+**The order is no longer cosmetic.** #410 fixes a failure in the `Unit tests`
+required check that is present on `main` and therefore inherited by all six
+others. Merging any of them before #410 means merging a PR whose green badge is
+six days old and whose re-run would be red. After #410 merges, each remaining
+PR needs its checks re-run against the new `main` before you merge it; pushing
+nothing and clicking "Update branch" is enough to trigger that.
 
 Then close as superseded, **only after 3 and 4 have merged**:
 
@@ -578,8 +675,10 @@ docs-only and merging it early keeps this document findable on `main`.
 - **Stop condition:** if any required check turns red after a merge, stop and do
   not merge the next one. The five required are `Unit tests`, `Card layout`,
   `Type check (cards)`, `Invite entry`, `static`. `Tenant policy guard` and
-  `db` are red on all six and on `main` itself; §5 explains both.
-- **Verified 2026-12-07:** 5/5 pass on all six.
+  `db` are red on all of them and on `main` itself; §5 explains both.
+- **Status 2026-12-07:** #410's checks are running now. The other six show
+  5/5 from 2026-12-02 and 2026-12-03, which **§0a establishes is stale** — do
+  not read those badges as current.
 
 ### A2a — The migration dry run has already run. It failed.
 
@@ -603,11 +702,12 @@ It got through every guard correctly and died on a missing credential:
 The gate design held: the three mutating steps were never reached, and the
 failure is a **fail-closed** one.
 
-### A2b — Add `SUPABASE_DB_PASSWORD` to the `production` environment
+### A2b — Add `SUPABASE_DB_PASSWORD` to the `production` environment — DONE 2026-12-07
 
-**This is now the hard blocker on the entire migration lane (D).** Until it
-exists, no migration can be applied through the approved workflow, and the
-workflow is the only authorized route.
+**Completed by you at 14:10:34Z, together with a reset of the database
+password.** Verified by API: the environment now holds two secrets. Kept below
+for the record and because the stop condition on the re-dispatched run still
+applies. The live action is **A2c**.
 
 **https://github.com/elockenvitz/Tesseract_v2/settings/environments/24730886434/edit**
 
@@ -632,10 +732,32 @@ and `VITE_SUPABASE_URL`. `SUPABASE_DB_PASSWORD` exists nowhere.
   inventory and **stop**, because steps 9-11 carry `if: inputs.dry_run == false`
   and 10 structural assertions in `npm run test:migration-gates` keep every
   mutating line inside a guarded step.
-- **Stop condition:** if the re-dispatched dry run prints a pending inventory
-  that does not match §4 — anything other than the six Class B history gaps and
-  the Class C files — **stop and send me the output**. A surprise in that list
-  means the database moved since my measurement.
+### A2c — Approve the re-dispatched dry run — AWAITING YOU NOW
+
+**https://github.com/elockenvitz/Tesseract_v2/actions/runs/47839086994**
+
+Dispatched by me at 2026-12-07 after the secret landed. Status `waiting`, gate
+`production`, reviewer you.
+
+**Action:** open the link, click **Review deployments**, tick `production`,
+click **Approve and deploy**.
+
+| | |
+|---|---|
+| Inputs | `mode=repair`, `version=20261120010000`, `sha=51c15d5b83fe91cdc0358571d77fd218bfdf09d8`, `confirm_prod_ref=wfcebeagznzgeuyysbnt`, **`dry_run=true`** |
+| Pre-flight | `51c15d5b` confirmed an ancestor of `origin/main` |
+| Dependencies | none. It does not depend on #410 or on any merge |
+| Expected | steps 1-8 pass, step 9 now authenticates, the pending inventory prints, and the job **stops** at "Plan, and stop here on a dry run". Steps 9-11 are skipped |
+| Reversible | nothing to reverse. A dry run writes nothing |
+
+**Stop conditions.** Send me the output rather than proceeding if either holds:
+
+1. The pending inventory lists anything other than the six Class B history gaps
+   and the Class C migration files named in §4. A surprise there means the
+   database moved since my measurement.
+2. Any step after "Link the project" executes. On a dry run they must all show
+   as skipped. If one runs, that is a workflow defect and the apply lane stops
+   until it is fixed.
 
 ### A3 — Backup: my recommendation has changed. A fresh one is no longer needed first.
 
@@ -753,7 +875,8 @@ later one.
 
 | # | Action | Who | Expected | Stop if |
 |---|---|---|---|---|
-| A-1 | Merge #405, #404, #407, #408, #409, #406 in that order (A1) | **you** | `main` advances six times; 5/5 green each time | any required check goes red |
+| **A-0** | **Merge #410 first.** It fixes a `Unit tests` failure present on `main` itself | **you** | `main` goes green on all five required checks | #410's own checks are not 5/5 |
+| A-1 | Merge #405, #404, #407, #408, #409, #406 in that order (A1), re-running checks against the new `main` for each | **you** | `main` advances six times; 5/5 green each time | any required check goes red |
 | A-2 | Close #359 and #356 as superseded | **you** | both closed, neither merged | #407/#408 have not merged yet — **the fix would be lost** |
 | A-3 | Publish the frontend from the new `main` | **you** | the served bundle name changes from `assets/index-BsN4bv5c.js` | the bundle name does not change — the deploy did not take |
 | A-4 | Verify the dashboard feed: NVDA no longer claims +19%, and every remaining `target_hit` card's metric agrees in **sign** with its chart | **you**, I can watch | no sign disagreement | any card disagrees — that is a #405 regression, not a data issue |
@@ -771,7 +894,7 @@ changes no behaviour. That is deliberate, not an oversight.
 
 | # | Action | Who | Expected |
 |---|---|---|---|
-| C-1 | **Wire `assessBasisCompatibility` into `markFor`**, so an incompatible basis is refused rather than silently valued. Proven by injection against the real authority, not a local copy | **me** | the ten positions stop producing a confident wrong market value |
+| ~~C-1~~ | ~~Wire `assessBasisCompatibility` into `markFor`~~ | **DONE** | `6f64e588` on #406. Three injections caught. **Inert until C-3**: it refuses only on a declared basis, and nothing declares one yet (§0c) |
 | C-2 | Stage 4: the corporate action registry — `corporate_actions` (global) + `corporate_action_applications` (org-owned), with `unique (organization_id, corporate_action_id, asset_id, portfolio_id)` as **structural** idempotency, proven by a double-apply test | **me** | its own PR, isolated-tested, migration prepared and **not applied** |
 | C-3 | Stage 3a's backfill, which refuses ambiguity rather than guessing | **me** | its own PR |
 
@@ -833,11 +956,14 @@ Within existing authorization, and without touching production:
 - ~~Stage 2: the issuer / security / listing tables.~~ **Done** — in #406,
   59/59 isolated checks, RLS with all four verbs, the DB suite executed and
   injected.
-- **C-1: wire the basis predicate into `markFor`.** Now the first item, because
-  §0 established it has no callers.
+- ~~C-1: wire the basis predicate into `markFor`.~~ **Done** — `6f64e588`.
 - C-2: Stage 4, the corporate action registry, with the idempotency constraint
-  proven by a double-apply test.
-- C-3: Stage 3a's refuse-on-ambiguity backfill.
+  proven by a double-apply test. **Held until #406 merges**, because its tables
+  carry FKs to `securities` and stacking it would get no CI of its own. Keeping
+  it unstarted is deliberate: you asked not to accumulate another pile of open
+  PRs and unapplied migrations.
+- C-3: Stage 3a's refuse-on-ambiguity backfill, which is what turns C-1 from a
+  wired gate into an enforced one.
 - Each as its own focused PR, pushed, with migrations prepared but **not
   applied**.
 - This document updated as each lands.
