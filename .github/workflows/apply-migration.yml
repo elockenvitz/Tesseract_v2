@@ -248,7 +248,27 @@ jobs:
             exit 1
           fi
           echo "Remote-target flag for this CLI: $flag"
-          echo "REMOTE_FLAG=$flag" >> "$GITHUB_ENV"
+          # ── Name the project explicitly where the CLI allows it ──────────
+          #
+          # A bare `--remote` means "whatever project is linked", which comes
+          # from CLI state rather than from anything a reviewer can see in the
+          # dispatch. `supabase/.temp/linked-project.json` is TRACKED in this
+          # repo and already contains the production ref, so a disk check
+          # would pass whether or not `link` did anything -- it would be
+          # vacuous, which is the failure mode this whole workflow is about.
+          #
+          # If the help text documents the `--remote=<ref>` form, use it: the
+          # command then names its own target and there is nothing left to
+          # infer. Detected, not assumed, like the flag itself.
+          if supabase migration list --help 2>&1 | grep -qE -- "$flag(\[|=)"; then
+            echo "This CLI accepts an explicit ref: using $flag=<ref>."
+            echo "REMOTE_FLAG=$flag=$PROD_REF" >> "$GITHUB_ENV"
+            echo "REMOTE_TARGET_IS_EXPLICIT=1" >> "$GITHUB_ENV"
+          else
+            echo "This CLI takes $flag with no argument; the target is the linked project and will be verified from the inventory output."
+            echo "REMOTE_FLAG=$flag" >> "$GITHUB_ENV"
+            echo "REMOTE_TARGET_IS_EXPLICIT=0" >> "$GITHUB_ENV"
+          fi
           # `migration repair` against a hosted project prompts for
           # confirmation and defaults to No. A runner has no TTY, so the
           # prompt either aborts the repair or blocks. Detected rather than
@@ -279,6 +299,7 @@ jobs:
             exit 1
           fi
           supabase link --project-ref "$PROD_REF"
+
           echo "===== migration list (local vs remote) ====="
           # THE inventory. This is the artifact that was missing when the
           # backlog accumulated: a dated record of what production believed
@@ -288,7 +309,47 @@ jobs:
           # required on EVERY `supabase migration` call here: linking does
           # not change where these subcommands point, and without it they
           # read and write the LOCAL stack.
-          supabase migration list "$REMOTE_FLAG"
+          #
+          # Output is captured so the TARGET can be verified from the
+          # command's own report, then printed in full either way. A dry run
+          # exists to be read by a human, so nothing is swallowed.
+          set +e
+          inventory="$(supabase migration list "$REMOTE_FLAG" 2>&1)"
+          inv_status=$?
+          set -e
+          printf '%s\n' "$inventory"
+
+          # ── Verify the target from the command's own report ──────────────
+          #
+          # On 2026-12-07 this command silently addressed a local database.
+          # The CLI announces its target, and the local form is unmistakable:
+          #
+          #   Target: local stack (127.0.0.1:54322) · default; ...
+          #
+          # This check is evidenced rather than hypothesised: the exact string
+          # it looks for is the one that appeared in run 47839086994. It is
+          # also format-stable in the direction that matters, because a local
+          # Postgres is always loopback on 54322.
+          if printf '%s' "$inventory" | grep -qE "local stack|127\.0\.0\.1|54322"; then
+            echo "::error::The inventory command reported a LOCAL target. It must address production ($PROD_REF). Refusing to continue."
+            exit 1
+          fi
+          if [ "$inv_status" -ne 0 ]; then
+            echo "::error::Reading the migration inventory from production failed (exit $inv_status). See the output above."
+            exit 1
+          fi
+          # With an explicit ref the command named its own target, so there is
+          # nothing to infer. With a bare flag the target came from CLI state,
+          # so the report must name production for this to be a verification
+          # rather than an assumption.
+          if [ "${REMOTE_TARGET_IS_EXPLICIT:-0}" = "1" ]; then
+            echo "Verified: the command named $PROD_REF explicitly."
+          elif printf '%s' "$inventory" | grep -qF "$PROD_REF"; then
+            echo "Verified: the inventory output names $PROD_REF."
+          else
+            echo "::error::Could not confirm from the inventory output that the target is $PROD_REF, and this CLI does not accept an explicit ref. Refusing to continue rather than mutate an unverified database."
+            exit 1
+          fi
 
       # WHAT ACTUALLY PROTECTS A DRY RUN.
       #
@@ -377,11 +438,30 @@ jobs:
             echo "::error::Could not read the migration inventory from production. Refusing to apply without knowing the pending set."
             exit 1
           fi
+          # Malformed output fails closed too. An HTML error page, a truncated
+          # body or a plain-text message can all contain 14 consecutive
+          # digits, so "I found a number" is not "I read an inventory". The
+          # payload must look like JSON before anything is extracted from it.
+          case "$(printf '%s' "$pending" | tr -d '[:space:]' | cut -c1)" in
+            '['|'{') : ;;
+            *)
+              echo "::error::The migration inventory was not JSON. Refusing to extract a version from output of an unknown shape."
+              printf '%s\n' "$pending" | head -20
+              exit 1
+              ;;
+          esac
           oldest="$(printf '%s' "$pending" \
             | tr ',' '\n' \
             | grep -oE '"local"[[:space:]]*:[[:space:]]*"[0-9]{14}"' \
             | grep -oE '[0-9]{14}' \
             | sort | head -1 || true)"
+          # Belt and braces on the extraction itself: a 14-digit version is
+          # the only acceptable shape, so anything else is a parse failure
+          # rather than a value.
+          if [ -n "$oldest" ] && ! printf '%s' "$oldest" | grep -qE '^[0-9]{14}$'; then
+            echo "::error::Extracted an oldest-pending value that is not a 14-digit version. Refusing."
+            exit 1
+          fi
           if [ -z "$oldest" ]; then
             echo "::error::The migration inventory reported no pending version, but $IN_VERSION was requested for apply and must itself be pending. Treating this as an unread inventory and refusing."
             exit 1
