@@ -865,6 +865,53 @@ expect('the large fixture really does exceed the pipe buffer',
 runPoolerVerify('a FULL-SIZE inventory verifies (the pipefail regression)',
   RUN6_INVENTORY_FULL_SIZE, 0, /conditions 1-6 all hold/)
 
+/*
+ * ── The log print must be BOUNDED, and must not be able to fail the step ────
+ *
+ * Run 47891623314 authenticated, read the inventory, and then died on the
+ * line that merely PRINTED it:
+ *
+ *   line 66: printf: write error: Resource temporarily unavailable
+ *
+ * EAGAIN. The runner's log pipe is non-blocking, a single 77 KB write does
+ * not complete, and bash's printf does not retry a partial write. `set -e`
+ * then ended the step -- after the read it was reporting had succeeded.
+ *
+ * Two properties are asserted, because either alone is insufficient:
+ *   - the excerpt is BOUNDED, so there is no 77 KB write to fail
+ *   - it still contains the lines a human needs: the header, the pending
+ *     rows, and the repair target
+ *
+ * A bounded print that omitted the pending rows would pass a size assertion
+ * and leave the log useless, which is the failure mode of "fix it by
+ * printing less".
+ */
+{
+  const r = runPoolerVerify('a full-size inventory still verifies while printing',
+    RUN6_INVENTORY_FULL_SIZE, 0, /conditions 1-6 all hold/)
+  const out = String(r.out)
+  const printed = out.split('\n').length
+  const sourceLines = RUN6_INVENTORY_FULL_SIZE.split('\n').length
+
+  // Bounded: the step's whole log must stay far below the source listing,
+  // which is where the 77 KB single write came from.
+  expect(`the printed log is bounded (${printed} lines vs ${sourceLines} source)`,
+    printed < sourceLines / 4 ? 0 : 1, 0)
+
+  // And still informative. These are the lines that carry the decision.
+  expect('the excerpt keeps the three-column header',
+    /Local\s*\|\s*Remote/.test(out) ? 0 : 1, 0)
+  expect('the excerpt keeps the repair target as a pending row',
+    /`20261120010000`\s*\|\s*` `/.test(out) ? 0 : 1, 0)
+  expect('the excerpt keeps the CLI target announcement',
+    /Target: custom Postgres/.test(out) ? 0 : 1, 0)
+
+  // And it drops the noise: ~1,100 "Skipping migration" lines are why the
+  // write was 77 KB in the first place.
+  expect('the excerpt drops the Skipping-migration noise',
+    /Skipping migration/.test(out) ? 1 : 0, 0)
+}
+
 // And the local-stack guard must still fire at full size, where the SIGPIPE
 // bug made it silently pass.
 runPoolerVerify('the local-stack guard fires at FULL SIZE',
