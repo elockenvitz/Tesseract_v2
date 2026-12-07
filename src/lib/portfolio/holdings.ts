@@ -248,6 +248,24 @@ export interface BookMarks {
   closes?: ReadonlyMap<string, CachedClose> | null
   /** One clock reading for the whole book, so no two lines age differently. */
   now?: number
+  /**
+   * Symbols with a VERIFIED corporate action whose effective date falls at or
+   * before the valuation date and which has NOT been applied to the share
+   * count.
+   *
+   * This is the seam the corporate action registry fills (Stage 4). It is the
+   * ONLY thing that makes this authority refuse to value a position, and that
+   * is deliberate: a refusal must rest on a verified event with an effective
+   * date and a ratio, never on an inference from price dispersion. An issuer
+   * having split at some point in its history proves nothing about whether a
+   * particular position needs adjusting.
+   *
+   * Absent or empty means no verified event stands in the way, which is the
+   * correct default -- not an optimistic one. The registry is the authority on
+   * exceptions, and silence from an authority that has been asked is an
+   * answer.
+   */
+  unappliedEvents?: ReadonlySet<string> | null
 }
 
 /**
@@ -498,22 +516,37 @@ export function markFor(
   const basis = assessBasisCompatibility({
     priceBasis,
     quantityBasis: HOLDINGS_BASIS,
+    // `symbol` is nullable, and a position with no symbol cannot be matched
+    // to a registry entry. It stays unverified rather than silently clean.
+    hasUnappliedEvent: symbol
+      ? (marks?.unappliedEvents?.has(symbol) ?? false)
+      : false,
   })
 
   /*
-   * Refuse only on a DECLARED incompatible basis.
+   * Refuse a VALUATION only when the pair is provably wrong.
    *
-   * `price_basis` is absent on every cached close today, and will stay NULL
-   * until `20261203020000` is applied and the backfill populates it. Refusing
-   * on an undeclared basis would mark every non-cash line in the product
-   * unpriced, which would be a far worse failure than the one being prevented.
+   * This reads `usableForValuation`, not `usableForActionable`, and the
+   * difference is the whole correction. The earlier version gated on
+   * `usableForActionable` and would have refused every position in every book
+   * the moment the backfill labelled a cache row, because a split-adjusted
+   * close against an as-recorded quantity -- the ordinary pair, nearly every
+   * line in the product -- did not count as proven compatible. That is a
+   * worse outcome than the defect, and it is also wrong: a position opened
+   * after the last split values perfectly well at an adjusted close.
    *
-   * So the gate is consulted on every line and its verdict travels with the
-   * number, but the refusal fires only where the cache has said what the price
-   * is. That makes this change inert on screen today, ON PURPOSE, and makes
-   * the backfill the step that turns it into enforcement.
+   * Now a market value is withheld only on proof of mismatch: a verified
+   * unapplied corporate action from the registry, or a dividend-adjusted
+   * series that never was a quote. An unverified basis still values, and
+   * `usableForActionable` on the verdict is what the sizing and order paths
+   * consult before committing anything.
+   *
+   * No `priceBasis != null` guard is needed any more. An undeclared basis is
+   * `price_basis_unknown`, which is valuation-usable by construction, so the
+   * null case falls through here on its own merits rather than by an
+   * exemption that had to be remembered.
    */
-  if (priceBasis != null && !basis.usableForActionable) {
+  if (!basis.usableForValuation) {
     return {
       price: 0,
       origin: r.price.origin,
@@ -521,7 +554,9 @@ export function markFor(
       freshness: r.price.freshness,
       ageDays: r.price.ageDays,
       concern:
-        'This price and this share count are on different bases, so a market value cannot be computed from them.',
+        basis.code === 'unapplied_corporate_action'
+          ? 'A corporate action has not been applied to this share count, so this price and this quantity describe different numbers of shares.'
+          : 'This price series is adjusted for dividends, so it is not a market quote and cannot value a position.',
       priced: false,
       basis,
     }

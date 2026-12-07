@@ -1,38 +1,44 @@
 /*
  * Is this price compatible with this quantity?
  *
- * ── The defect this exists to prevent ───────────────────────────────────────
+ * ── What this gate is NOT for ───────────────────────────────────────────────
  *
- * Measured on production, 2026-12-03. Ten held positions where the book mark
- * and the newest cached close disagree by more than 2.5x:
+ * It is not for price dispersion. A carrying price that differs from today's
+ * close is the normal condition of every held position: it is called a gain or
+ * a loss. A holding bought at 100 and trading at 140 is not an incompatibility
+ * and must value at 140.
  *
- *   BKNG   book 4,985.00   close   151.18   32.97x
- *   NFLX   book   780.20   close    60.29   12.94x
- *   DECK   book   895.20   close    82.97   10.79x
- *   NOW    book   942.30   close    89.64   10.51x
- *   TTD    book   108.30   close    14.94    7.25x
- *   ... and LULU, HUBS, NET, AMD, AVB
+ * This needs saying at the top because the module's first version got it
+ * wrong, and the error survived into a merged branch. It was built from a scan
+ * for positions whose book mark and cached close disagreed by a large factor,
+ * on the assumption that a large factor implied an unapplied split. It does
+ * not. That population turned out to be mostly:
  *
- * BKNG holds 546 shares. At the cached close that is $82,544 against a book
- * value of $2,721,810 -- an apparent 97% loss on a position whose economic
- * value has not changed.
+ *   - ordinary market movement over a long holding period, and
+ *   - rows where `portfolio_holdings.price` EQUALS `portfolio_holdings.cost`
+ *     to the cent, i.e. a cost basis sitting in the price column, which has no
+ *     price basis at all and is not this gate's subject.
  *
- * The cause is NOT a bad price and NOT a bad share count. Both are correct
- * about their own basis:
+ * The distinction this module owns is narrow: whether a corporate action
+ * stands between the quantity and the price. Nothing else.
  *
- *   - `price_history_cache` stores Yahoo `v8` chart data, which is
- *     BACK-ADJUSTED for splits. Established by measurement: a day-over-day
- *     scan for any move beyond +-50% across those symbols returns ZERO rows,
- *     and BKNG's entire 253-row series spans 144.91-219.68 with no $5,000
- *     value anywhere in it. A raw series through a large split would show one
- *     enormous single-day drop; a back-adjusted one shows none.
- *   - `portfolio_holdings.shares` is UNADJUSTED. Nothing multiplied 546 by the
- *     split factor.
+ * ── The defect it IS for ────────────────────────────────────────────────────
  *
- * Multiplying a split-adjusted price by an unadjusted quantity is a category
- * error. It is not an approximation that is slightly off; it is wrong by
- * exactly the split factor, and it corrupts the weight of every OTHER position
- * in the same book through the denominator.
+ * BKNG completed a verified 25-for-1 forward split effective 2026-04-02
+ * (SEC Form 8-K, CIK 1075531). A carrying price of 4,985.00 is a pre-split
+ * record; its split-adjusted equivalent is 199.40. The share count was never
+ * multiplied by 25.
+ *
+ * Multiplying a split-adjusted price by a pre-split quantity is a category
+ * error: wrong by exactly the split factor, and it corrupts the weight of
+ * every OTHER position in the book through the denominator. That is the single
+ * thing worth refusing over.
+ *
+ * Note what does NOT follow. A later close of 150.50 against an adjusted
+ * equivalent of 199.40 is a 25% market decline, not evidence that the cache is
+ * wrong. I asserted the opposite once, reasoning that the issuer "trades in
+ * the thousands" -- which was true before the split and irrelevant after it.
+ * Pre-split prices must never be restored to a current market cache.
  *
  * ── Why a separate module, and why it holds no arithmetic ──────────────────
  *
@@ -46,14 +52,21 @@
  * exercise the production rule instead of a copy of it. That lesson was paid
  * for twice.
  *
- * ── Why UNKNOWN is not treated as compatible ────────────────────────────────
+ * ── Two answers, not one ────────────────────────────────────────────────────
  *
- * `price_basis` will be NULL on every existing row until the backfill runs,
- * and the backfill deliberately refuses to guess where the source is
- * ambiguous. A NULL that read as "fine" would make this gate vacuous on
- * exactly the rows it was built for. So an unknown basis is reported as
- * unknown and the caller decides -- and for an ACTIONABLE read the caller must
- * decide against it.
+ * `usableForValuation` and `usableForActionable` are separate because the risks
+ * are separate. Showing a market value a user can check against their own
+ * records is not the same act as sending an order built on it.
+ *
+ *   provably wrong   -> neither. The number is wrong by a known factor.
+ *   unverified       -> value yes, trade no.
+ *   verified fine    -> both.
+ *
+ * `price_basis` is NULL on every row until the backfill runs, and stays NULL
+ * wherever the backfill cannot verify the source, because it does not guess.
+ * Those rows land in `unverified`: they still value, and they cannot be
+ * traded from. A single flag would have forced a choice between a vacuous gate
+ * and a book with no valuations in it.
  */
 
 import type { PriceBasis } from './price-adjustment'
@@ -87,10 +100,37 @@ export interface BasisVerdict {
   /** Stable machine-readable reason. Rendered nowhere; logged and asserted. */
   code: string
   /**
-   * Whether an ACTIONABLE figure -- a market value, a weight, an order
-   * quantity -- may be derived from this pair.
+   * Whether a MARKET VALUE may be computed and shown.
    *
-   * Only `compatible` is usable. `unknown` is not, by the rule above.
+   * ── Why this is separate from `usableForActionable` ──────────────────────
+   *
+   * The first version of this module had one flag, and that was a design
+   * error with a large blast radius. It refused on "cannot prove compatible",
+   * and the single most common pair in this product -- a split-adjusted close
+   * against an as-recorded quantity -- cannot be proven compatible. So the
+   * moment the backfill labelled the cache, EVERY position in EVERY book
+   * would have stopped reporting a market value. Not ten, not 106: all of
+   * them.
+   *
+   * That is also wrong on the merits. A position opened after the last split
+   * is perfectly valuable at a split-adjusted close, and most positions are.
+   * Absence of proof is not proof of mismatch, and the canonical resolver
+   * exists precisely so a current valuation does not depend on a historical
+   * carrying price.
+   *
+   * So the rule is: a valuation is blocked only when the pair is PROVABLY
+   * wrong -- a verified unapplied corporate action, or a series that never
+   * was a quote. "Unverified" shows the value and withholds the trade.
+   */
+  usableForValuation: boolean
+  /**
+   * Whether an ACTIONABLE figure -- an order quantity, a sizing, a committed
+   * trade -- may be derived from this pair.
+   *
+   * Strictly narrower than `usableForValuation`. Showing a number a user can
+   * sanity-check against their own records is a different risk from sending
+   * an order built on it, so an unverified basis permits the first and
+   * refuses the second.
    */
   usableForActionable: boolean
 }
@@ -99,26 +139,49 @@ const VERDICTS = {
   ok: {
     compatibility: 'compatible',
     code: 'ok',
+    usableForValuation: true,
     usableForActionable: true,
   },
+  /**
+   * A split-adjusted close against an as-recorded quantity, with NO verified
+   * unapplied event standing between them.
+   *
+   * Compatible. This is the ordinary case and it is the overwhelming majority
+   * of every book. The adjustment in the price series only matters if an event
+   * fell between the date the quantity was recorded and the valuation date,
+   * and establishing that is the corporate action registry's job -- not an
+   * inference from the fact that the series is adjusted at all.
+   */
+  okNoKnownEvent: {
+    compatibility: 'compatible',
+    code: 'ok_no_known_event',
+    usableForValuation: true,
+    usableForActionable: true,
+  },
+  /**
+   * The basis is not recorded. Show the value, refuse the trade.
+   *
+   * Every row is here until the backfill runs, and rows the backfill cannot
+   * verify stay here deliberately -- it does not guess.
+   */
   priceBasisUnknown: {
     compatibility: 'unknown',
     code: 'price_basis_unknown',
+    usableForValuation: true,
     usableForActionable: false,
   },
-  adjustedPriceAsRecordedQuantity: {
-    compatibility: 'unknown',
-    code: 'adjusted_price_vs_as_recorded_quantity',
-    usableForActionable: false,
-  },
+  /** Proof of mismatch, from the registry. Wrong by exactly the split factor. */
   unappliedEvent: {
     compatibility: 'incompatible',
     code: 'unapplied_corporate_action',
+    usableForValuation: false,
     usableForActionable: false,
   },
+  /** A total-return construction. No share ever traded at these numbers. */
   dividendAdjustedNotActionable: {
     compatibility: 'incompatible',
     code: 'dividend_adjusted_price_is_not_a_quote',
+    usableForValuation: false,
     usableForActionable: false,
   },
 } as const satisfies Record<string, BasisVerdict>
@@ -170,18 +233,31 @@ export function assessBasisCompatibility(inputs: BasisInputs): BasisVerdict {
   }
 
   /*
-   * The ten-position case.
+   * A split-adjusted price against an as-recorded quantity.
    *
-   * A split-adjusted price against a quantity whose adjustment state is merely
-   * "whatever the source wrote" cannot be verified compatible. It may happen to
-   * be fine -- a position opened after the last split is on the same basis by
-   * accident -- and that is exactly why this is `unknown` rather than
-   * `incompatible`. We cannot prove it is wrong; we can prove we do not know.
+   * COMPATIBLE, and the earlier version of this module had it wrong.
    *
-   * For an actionable figure, not knowing is sufficient to refuse.
+   * It used to return `unknown` here, reasoning that an as-recorded quantity
+   * carries no proof of its adjustment state. That reasoning is sound and the
+   * conclusion was still wrong, for two reasons:
+   *
+   *   1. SCOPE. This is the most common pair in the product -- nearly every
+   *      position is an as-recorded quantity priced from the cache. Refusing
+   *      it would have refused every book the instant the backfill labelled a
+   *      row, which is a worse outcome than the defect it guards against and
+   *      would have looked like a total outage.
+   *   2. CORRECTNESS. The adjustment only matters if an event fell between the
+   *      quantity's as-of date and the valuation date. A position opened after
+   *      the last split is simply fine. Treating "unproven" as "mismatched"
+   *      inverts the base rate: most of these ARE compatible.
+   *
+   * Proving the exception is the corporate action registry's job, and it
+   * arrives through `hasUnappliedEvent` above. Until a verified event says
+   * otherwise, the honest answer is that nothing stands between these two
+   * numbers.
    */
   if (priceBasis === 'split_adjusted' && quantityBasis === 'as_recorded') {
-    return VERDICTS.adjustedPriceAsRecordedQuantity
+    return VERDICTS.okNoKnownEvent
   }
 
   /*

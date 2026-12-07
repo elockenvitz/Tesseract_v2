@@ -74,13 +74,41 @@ describe('the BKNG arithmetic, on the real figures', () => {
     expect(Number.isInteger(factor)).toBe(false)
   })
 
-  it('refuses the pair that produced it', () => {
+  it('ACCEPTS a split-adjusted price against an as-recorded quantity', () => {
+    /*
+     * This assertion is inverted from its first form, deliberately.
+     *
+     * It used to require `unknown` here, reasoning that an as-recorded
+     * quantity carries no proof of its adjustment state. True, and the wrong
+     * conclusion: this is the most common pair in the product, so refusing it
+     * refuses every book, and most such positions are simply fine because no
+     * event fell between the quantity's as-of date and the valuation date.
+     *
+     * Proving the exception belongs to the corporate action registry, which
+     * arrives as `hasUnappliedEvent`. See the next case.
+     */
     const verdict = assessBasisCompatibility({
       priceBasis: 'split_adjusted',
       quantityBasis: 'as_recorded',
     })
-    expect(verdict.compatibility).toBe('unknown')
-    expect(verdict.code).toBe('adjusted_price_vs_as_recorded_quantity')
+    expect(verdict.compatibility).toBe('compatible')
+    expect(verdict.code).toBe('ok_no_known_event')
+    expect(verdict.usableForValuation).toBe(true)
+    expect(verdict.usableForActionable).toBe(true)
+  })
+
+  it('refuses the SAME pair once the registry reports an unapplied event', () => {
+    // The pair that actually produced the defect. The only difference from the
+    // case above is a verified event, which is the point: the refusal rests on
+    // evidence rather than on the absence of it.
+    const verdict = assessBasisCompatibility({
+      priceBasis: 'split_adjusted',
+      quantityBasis: 'as_recorded',
+      hasUnappliedEvent: true,
+    })
+    expect(verdict.compatibility).toBe('incompatible')
+    expect(verdict.code).toBe('unapplied_corporate_action')
+    expect(verdict.usableForValuation).toBe(false)
     expect(verdict.usableForActionable).toBe(false)
   })
 })
@@ -209,8 +237,25 @@ describe('the pairs that ARE compatible, so the gate is not simply "no"', () => 
     expect(usable.length).toBeGreaterThan(0)
     expect(usable).toContain('raw/as_recorded')
     expect(usable).toContain('split_adjusted/corporate_action_adjusted')
-    // And the defect pair is NOT among them.
-    expect(usable).not.toContain('split_adjusted/as_recorded')
+    // The ordinary pair must be usable. This line used to assert the
+    // opposite, and that single assertion was the whole defect: it made
+    // "every book reports no value" the specified behaviour.
+    expect(usable).toContain('split_adjusted/as_recorded')
+  })
+
+  it('refuses every pair once an unapplied event is verified', () => {
+    // The other half of the non-vacuity argument. The gate must be able to say
+    // no, and a verified event is the thing that makes it say no -- for every
+    // basis combination, because an event standing between the two numbers
+    // outranks whatever either side is labelled.
+    const stillUsable = ALL_PRICE_BASES.flatMap(priceBasis =>
+      ALL_QUANTITY_BASES
+        .filter(quantityBasis =>
+          isUsableForActionable({ priceBasis, quantityBasis, hasUnappliedEvent: true }),
+        )
+        .map(quantityBasis => `${priceBasis}/${quantityBasis}`),
+    )
+    expect(stillUsable).toEqual([])
   })
 })
 
