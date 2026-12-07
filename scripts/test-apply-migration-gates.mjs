@@ -332,8 +332,64 @@ for (const s of steps) {
 // Without this the loop below proves nothing if a rename hides every call.
 expect('at least four supabase migration calls were found',
   migrationCalls.length >= 4 ? 0 : 1, 0)
+/*
+ * A call may name its target through a local variable, but only if that
+ * variable is itself assigned from one of the resolved remote-flag variables
+ * IN THE SAME STEP. Resolving exactly one level of indirection keeps the
+ * property real: `supabase migration list "$flag"` passes only when `flag`
+ * demonstrably came from `$REMOTE_FLAG` or `$BARE_REMOTE_FLAG`, and a line
+ * that invents its own target still fails.
+ */
+const FLAG_VAR = /\$\{?(?:REMOTE_FLAG|BARE_REMOTE_FLAG)\}?/
+
+function indirectTargetNames(run) {
+  const body = String(run ?? '')
+  const names = new Set()
+
+  // Form 1: a local assigned straight from a resolved flag.
+  //   flag="$REMOTE_FLAG"
+  for (const m of body.matchAll(
+    /\b([A-Za-z_][A-Za-z0-9_]*)=["']?\$\{?(?:REMOTE_FLAG|BARE_REMOTE_FLAG)\}?["']?/g,
+  )) names.add(m[1])
+
+  /*
+   * Form 2: a local assigned from a POSITIONAL parameter inside a function,
+   *   fn() { local flag="$1"; ... }
+   * accepted only when EVERY call of that function in this step passes a
+   * resolved flag. That is the part which keeps the check honest: if any
+   * caller passed something else, the name is not accepted and the migration
+   * call inside the function is reported as untargeted.
+   */
+  for (const fn of body.matchAll(
+    /\b([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{([\s\S]*?)\n\s*\}/g,
+  )) {
+    const [, fnName, fnBody] = fn
+    const params = [...fnBody.matchAll(
+      /\b(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=["']?\$\{?([1-9])\}?["']?/g,
+    )]
+    if (params.length === 0) continue
+
+    const calls = [...body.matchAll(
+      new RegExp(`^\\s*${fnName}\\s+(.+)$`, 'gm'),
+    )].map(c => c[1])
+    // No callers at all means nothing is proven, so do not accept the name.
+    if (calls.length === 0) continue
+    if (!calls.every(args => FLAG_VAR.test(args))) continue
+
+    for (const [, varName] of params) names.add(varName)
+  }
+  return names
+}
+const stepTargetNames = new Map(
+  steps.map(s => [s.name ?? '(unnamed)', indirectTargetNames(s.run)]),
+)
+
 for (const c of migrationCalls) {
-  const targeted = /\$\{?REMOTE_FLAG\}?|--remote|--linked/.test(c.line)
+  const direct = /\$\{?(?:REMOTE_FLAG|BARE_REMOTE_FLAG)\}?|--remote|--linked/.test(c.line)
+  const viaLocal = [...(stepTargetNames.get(c.step) ?? [])].some(n =>
+    new RegExp(`\\$\\{?${n}\\}?\\b`).test(c.line),
+  )
+  const targeted = direct || viaLocal
   expect(`names its target: ${c.line.slice(0, 56)}`, targeted ? 0 : 1, 0)
 }
 console.log(`  (checked ${migrationCalls.length} supabase migration call(s))`)
@@ -468,6 +524,76 @@ runInventory('a report naming production is accepted', `echo '${REMOTE_REPORT}'`
 // Explicit ref: the command named its own target, so no inference is needed.
 runInventory('an explicit ref needs no name in the output',
   `echo 'Target: elsewhere-unnamed'`, 1, 0)
+
+/*
+ * ===========================================================================
+ * The IPv4 fallback
+ * ===========================================================================
+ *
+ * Run 47865545060 named production correctly and then failed on "IPv6 is not
+ * supported on your current network". A GitHub runner has no IPv6 route and
+ * Supabase's direct database host is IPv6-only without the paid add-on, so
+ * the step retries with the linked-project form, which carries the IPv4
+ * details `supabase link` configured.
+ *
+ * The stub tells the two forms apart by whether the flag contains `=`, so
+ * these cases prove the retry uses a DIFFERENT form rather than repeating the
+ * one that just failed.
+ */
+const IPV6_FAIL =
+  'Target: project Tesseract (wfcebeagznzgeuyysbnt) · production\\nIPv6 is not supported on your current network'
+const LINK_OK = `if [ "\${1:-}" = "link" ]; then echo "Finished supabase link."; exit 0; fi`
+
+const FALLBACK_STUB =
+  `${LINK_OK}\ncase "$*" in\n`
+  + `  *=*) printf '%b\\n' '${IPV6_FAIL}'; exit 1 ;;\n`
+  + `  *)   echo '${REMOTE_REPORT}'; exit 0 ;;\nesac`
+
+const BOTH_FAIL_STUB = `${LINK_OK}\nprintf '%b\\n' '${IPV6_FAIL}'; exit 1`
+
+function runFallback(label, behaviour, wantCode, wantPattern) {
+  writeFileSync(join(invBin, 'supabase'), `#!/usr/bin/env bash\n${behaviour}\n`, { mode: 0o755 })
+  const ghEnv = join(invDir, 'gh-env.txt')
+  writeFileSync(ghEnv, '')
+  const r = runShell('inventory.sh', {
+    PATH: `${invBin}:${process.env.PATH}`,
+    PROD_REF,
+    REMOTE_FLAG: `--remote=${PROD_REF}`,
+    BARE_REMOTE_FLAG: '--remote',
+    REMOTE_TARGET_IS_EXPLICIT: '1',
+    SUPABASE_ACCESS_TOKEN: 'placeholder-not-a-credential',
+    SUPABASE_DB_PASSWORD: 'placeholder-not-a-credential',
+    GITHUB_ENV: ghEnv,
+  }, invDir)
+  expect(`${label}: exit`, r.code === 0 ? 0 : 1, wantCode)
+  if (wantPattern) expect(`${label}: log says why`, wantPattern.test(r.out) ? 0 : 1, 0)
+  return { ...r, ghEnv: readFileSync(ghEnv, 'utf8') }
+}
+
+// THE REGRESSION: the explicit form fails on IPv6, the bare form carries it.
+const fb = runFallback('an IPv6 failure falls back to the linked form',
+  FALLBACK_STUB, 0, /attempt 2: --remote ---/)
+expect('the fallback names the form that connected',
+  /Connected via the linked-project form/.test(fb.out) ? 0 : 1, 0)
+// The later steps must be told which form worked, or repair/apply would
+// repeat the one that just failed.
+expect('the working form is exported for later steps',
+  /^REMOTE_FLAG=--remote$/m.test(fb.ghEnv) ? 0 : 1, 0)
+// And the target claim must be downgraded, since the command no longer names
+// production on its own command line.
+expect('the explicit-target claim is withdrawn',
+  /^REMOTE_TARGET_IS_EXPLICIT=0$/m.test(fb.ghEnv) ? 0 : 1, 0)
+
+// Both forms fail: refuse, and say it is a network problem rather than
+// implying the credentials are wrong.
+runFallback('both forms failing refuses', BOTH_FAIL_STUB, 1, /NETWORK reachability problem/)
+
+// The control. A working explicit form must not trigger the fallback at all,
+// otherwise "it fell back" would be true of every run and prove nothing.
+const noFb = runFallback('a working explicit form does not fall back',
+  `${LINK_OK}\necho 'Target: elsewhere-unnamed'`, 0, null)
+expect('no second attempt when the first works',
+  /attempt 2/.test(noFb.out) ? 1 : 0, 0)
 
 console.log('\nOrdering guard, run against a stubbed CLI')
 console.log('-----------------------------------------')
