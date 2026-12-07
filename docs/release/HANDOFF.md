@@ -65,6 +65,71 @@ Three new cases prove the clock parameter is consulted in both directions.
 
 ---
 
+## 0e. PR inventory reconciled — TEN open, not six. Two are duplicates
+
+Measured 2026-12-07 from `gh pr list`.
+
+| PR | Branch | Required checks | Note |
+|---|---|---|---|
+| **#411** | `fix/migration-workflow-remote-target` | running | the migration-lane fix (§0d) |
+| **#410** | `fix/sizing-clock-injectable` | **5/5 PASS** | unblocks `Unit tests` on `main` |
+| #409 | `docs/authoritative-handoff` | — | this document |
+| #408 | `docs/decision-review-attribution-rebased` | 2 non-required fail | **supersedes #356** |
+| #407 | `fix/capture-prefill-handoff-rebased` | 2 non-required fail | **supersedes #359** |
+| #406 | `feat/security-master-foundation` | `Unit tests` + 2 non-required | the clock bug, not its own (below) |
+| #405 | `fix/target-proximity-market-basis` | 2 non-required fail | |
+| #404 | `docs/release-closure-coverage` | 2 non-required fail | |
+| #359 | `fix/capture-prefill-handoff` | 2 non-required fail | **SUPERSEDED by #407** |
+| #356 | `docs/correct-decision-review-attribution` | 2 non-required fail | **SUPERSEDED by #408** |
+
+### Finding: two superseded PRs are still open
+
+#359 and #356 are the pre-rebase originals of #407 and #408. Same titles, same
+subjects. Both should be **closed, not merged** — merging either alongside its
+rebased twin applies the same change twice.
+
+I have not closed them. Closing a PR modifies public content, and the
+authorization in hand covers merging #411 and #410. **This needs one word from
+you**, and it is the single largest item in "do not accumulate another
+unnecessary backlog".
+
+### #406 is blocked on #410, not on a defect of its own
+
+Its `Unit tests` failure is exactly the clock bug, verified by reading the job
+log rather than inferred from the count:
+
+- 7 failures in `src/lib/pricing/__tests__/financial-lifecycle.test.ts`
+- 2 in `src/lib/services/__tests__/promotion-refuses-unresolved-sizing.test.ts`
+
+Those are the two files #410 fixes. So: merge #410, rebase #406, green. No
+work is needed on #406 itself for CI.
+
+### The two failures on every PR are not required checks
+
+`db (live role-context verification)` and `Tenant policy guard` fail on `main`
+too and are deliberately not required (see §0a). Their red does not block a
+merge and does not mean the PR is broken.
+
+---
+
+## 0f. Production posture re-verified 2026-12-07
+
+| | |
+|---|---|
+| `transaction_read_only` | **`on`** — MCP is read-only, verified by one read, never by attempting a write |
+| Newest `accepted_trades` row | **2026-11-30 18:16 UTC** |
+| New trades since Dec 3 | **0** |
+| New `asset_notes` since Dec 3 | **0** |
+| New `assets` since Dec 3 | **0** |
+| Production writes by me this session | **none** |
+
+**Backup position unchanged.** Nothing irreplaceable has been created since the
+Dec 3 assessment, so the earlier conclusion stands: daily backups cover the
+corpus, PITR remains off, and no new backup action is required before the
+release. This is a re-measurement, not a restatement of the Dec 2 figures.
+
+---
+
 ## 0d. The dry run failed on a workflow defect — PR #411
 
 **Run 47839086994 was approved and failed. The credentials were fine.** This
@@ -133,11 +198,46 @@ behavioural cases report `reached apply = 1` where they require `0`.
 - The ordering guard fails closed three ways: a non-zero read is fatal, stderr
   is kept, and an **empty** pending set is fatal, because on an apply the
   requested version is pending by definition.
-- **19 new assertions** in `test:migration-gates`. The behavioural group
-  extracts the apply step's own script and runs it against a **stubbed
-  `supabase`** with `migration up` replaced by a marker, covering all three
-  ways the inventory read can go wrong plus a control that must proceed.
-  Three injections, each caught.
+- **82 assertions** in `test:migration-gates`, up from 10. The behavioural
+  groups extract each step's own script and run it against a **stubbed
+  `supabase`**, so a guard is asserted to *refuse*, not merely to exist.
+  **Five injections, each caught.**
+
+### Six pre-merge checks were run on #411. Three did not hold.
+
+Two of the three failures were **vacuous checks of my own**, found by
+disabling them and watching nothing fail.
+
+| # | Check | Verdict |
+|---|---|---|
+| 1 | CLI version explicitly pinned | **Held** — `setup-cli@v1`, `version: 3.4.0` |
+| 2 | Target independently verified before any mutation | **Did not hold.** Fixed on the third attempt |
+| 3 | Malformed inventory fails closed | **Held only by accident.** Now load-bearing |
+| 4 | Dry run cannot reach a mutating command | **Held** — only 2 of 14 steps mutate, both gated on `dry_run == false` |
+| 5 | `--help` exemption cannot exempt a mutation on the same line | **Did not hold. A real hole** |
+| 6 | Required CI checks | running |
+
+**Check 5 was the serious one.** The exemption tested the whole *line*, so
+`supabase migration up "$REMOTE_FLAG"; supabase migration list --help` would
+have passed through an unguarded step in full. Both detectors now split on
+`;`, `&&`, `||`, `|` and `&` and judge each segment separately. Twelve cases
+pin it, including a control proving the detector does not call everything a
+mutation.
+
+**Check 2 took three attempts because the first two were vacuous.** Asserting
+the project ref is on disk after linking is worthless — the ref appears in
+**16 committed files**. Asserting it in the CLI's own link state file is also
+worthless — `supabase/.temp/linked-project.json` is **tracked in this repo**
+and already holds the production ref. What shipped instead: build the flag as
+`--remote=<ref>` where the CLI documents that form, and otherwise verify from
+the command's captured output, where a report matching
+`local stack|127.0.0.1|54322` is fatal.
+
+**Check 3 was decoration until I found the one case it alone catches** — an
+error message quoting the requested version in the inventory's own notation,
+`Error: ... "local":"20261202090000" ...`. Extraction succeeds, the ordering
+comparison passes, and the apply proceeds **on an inventory never read**.
+Every other malformed shape was already caught downstream.
 
 **Do not re-dispatch until #411 merges.** A fourth run on the current workflow
 would fail the same way and spend another approval.
@@ -820,6 +920,15 @@ exist on a runner. Full diagnosis in **§0d**, including why the apply step's
 ordering guard was vacuous. **No production mutation occurred.**
 
 **Nothing for you to do on that run.** The next action is A2d.
+
+### A0 — Close #359 and #356 as superseded — AWAITING YOU NOW
+
+Both are pre-rebase originals of #407 and #408 (see §0e). **Close, do not
+merge** — merging either alongside its twin applies the same change twice.
+
+One word from you and I will close them. I have not, because closing a PR
+modifies public content and the authorization in hand covers merging #411 and
+#410.
 
 ### A2d — Merge #411, then I re-dispatch — AWAITING YOU NOW
 
