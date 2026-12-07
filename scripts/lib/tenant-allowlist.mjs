@@ -580,6 +580,47 @@ export const REVIEWED_RPCS = new Set([
   'update_list_brief',
   'update_workflow_universe',
   'upsert_identity_provider',
+
+  /*
+   * `verified_unapplied_actions_for_asset` IS NOT IN PRODUCTION YET.
+   *
+   * It ships in migration 20261207120000, which is committed and NOT applied
+   * — the same situation as `set_theme_contribution_audience` above, and
+   * listed here for the same reason: the gate cannot read a name the live
+   * database does not have. RE-READ this against the live database once that
+   * migration is applied.
+   *
+   * So this entry is NOT a reading of production. It is a reading of the
+   * migration plus a RUN of the suite, which is weaker evidence and should be
+   * treated as such. What was actually executed: the migration was applied to
+   * a scratch PostgreSQL 17.11 cluster with stubbed auth helpers and
+   * supabase/tests/corporate-action-registry-tenant-isolation.sql ran 20/20,
+   * then four injected defects produced 6 failures. The authorization claims
+   * below are the ones those assertions cover.
+   *
+   *   SECURITY DEFINER, search_path=public, pg_temp
+   *   EXECUTE revoked from public and anon, granted to authenticated and
+   *   service_role
+   *
+   * It takes NO organization id. Its signature is
+   * (p_asset_id uuid, p_as_of date), and the org is derived server-side from
+   * current_org_id() in the `not exists` subquery that excludes already
+   * applied events. A caller therefore cannot ask "what is unapplied for
+   * another firm" — the shape that a p_organization_id parameter would have
+   * invited. The frontend loader asserts the call passes only p_asset_id
+   * (src/lib/market-data/__tests__/unapplied-events.test.ts).
+   *
+   * What it returns is global reference data: `corporate_actions` is
+   * org-less by design (CLAUDE.md's documented exception for global
+   * reference data) and readable by any authenticated user. The org-scoped
+   * half is `corporate_action_applications`, which the function reads only
+   * through current_org_id(), and which carries its own four-verb policies
+   * on is_member_of_org(organization_id).
+   *
+   * It is a READ. It cannot write, so a privilege error is the worst
+   * misbehaviour available to it rather than a cross-org mutation.
+   */
+  'verified_unapplied_actions_for_asset',
   'verify_domain',
 ])
 
