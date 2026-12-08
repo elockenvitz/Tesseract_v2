@@ -31,20 +31,47 @@ describe('summarizeSnapshotRows', () => {
     expect(s.warnings).toEqual([])
   })
 
-  it('refuses to call a file with a MISSING price successful', () => {
+  it('refuses to call a file with an unvaluable row successful', () => {
     const s = summarizeSnapshotRows([
       row(),
-      row({ symbol: 'NVDA', assetId: 'asset-nvda', rawPrice: '' }),
+      row({ symbol: 'NVDA', assetId: 'asset-nvda', rawPrice: '', marketValue: null }),
     ])
     expect(s.status).toBe('partial')
     expect(s.warnings.join(' ')).toContain('NVDA')
-    expect(s.warnings.join(' ')).toContain('no price supplied')
+    expect(s.warnings.join(' ')).toContain('cannot be valued')
+  })
+
+  // `price` is optional in the import contract: STANDARD_FIELDS requires only
+  // symbol and shares. A file of symbol + shares + market_value is valid and
+  // must not be downgraded.
+  it('accepts a file with market values and NO price column at all', () => {
+    const s = summarizeSnapshotRows([
+      row({ rawPrice: null, marketValue: 18950 }),
+      row({ symbol: 'MSFT', assetId: 'asset-msft', rawPrice: null, marketValue: 42000 }),
+    ])
+    expect(s.status).toBe('success')
+    expect(s.warnings).toEqual([])
+    expect(s.usableCount).toBe(2)
+  })
+
+  it('flags a row with neither a price nor a market value', () => {
+    const s = summarizeSnapshotRows([row({ rawPrice: null, marketValue: null })])
+    expect(s.warnings.join(' ')).toContain('no price and no market value')
+    expect(s.usableCount).toBe(0)
+  })
+
+  it('still reports a PRESENT but unusable price even when a market value exists', () => {
+    const s = summarizeSnapshotRows([row({ rawPrice: 'N/A', marketValue: 18950 })])
+    expect(s.warnings.join(' ')).toContain('not a number')
+    // The row is still valued, so the file is partial rather than failed.
+    expect(s.status).toBe('partial')
+    expect(s.usableCount).toBe(1)
   })
 
   it('distinguishes an INVALID price from a missing one', () => {
-    const missing = summarizeSnapshotRows([row({ rawPrice: '   ' })])
+    const missing = summarizeSnapshotRows([row({ rawPrice: '   ', marketValue: null })])
     const invalid = summarizeSnapshotRows([row({ rawPrice: 'N/A' })])
-    expect(missing.warnings.join(' ')).toContain('no price supplied')
+    expect(missing.warnings.join(' ')).toContain('no price and no market value')
     expect(invalid.warnings.join(' ')).toContain('not a number')
     expect(invalid.warnings.join(' ')).toContain('N/A')
   })
@@ -61,8 +88,8 @@ describe('summarizeSnapshotRows', () => {
   })
 
   it('does not read a currency symbol alone as a zero price', () => {
-    const s = summarizeSnapshotRows([row({ rawPrice: '$' })])
-    expect(s.warnings.join(' ')).toContain('no price supplied')
+    const s = summarizeSnapshotRows([row({ rawPrice: '$', marketValue: null })])
+    expect(s.warnings.join(' ')).toContain('no price and no market value')
     expect(s.warnings.join(' ')).not.toContain('explicitly zero')
   })
 
@@ -81,10 +108,13 @@ describe('summarizeSnapshotRows', () => {
 
   it('is failed when no row can be both identified and valued', () => {
     const s = summarizeSnapshotRows([
+      // Unidentified, so unusable however well valued.
       row({ symbol: 'ZZZZ', assetId: null }),
-      row({ symbol: 'QQQQ', assetId: 'asset-q', rawPrice: '' }),
+      // Identified, but neither a price nor a market value.
+      row({ symbol: 'QQQQ', assetId: 'asset-q', rawPrice: '', marketValue: null }),
     ])
     expect(s.status).toBe('failed')
+    expect(s.usableCount).toBe(0)
   })
 
   it('is partial, not failed, when at least one row is usable', () => {

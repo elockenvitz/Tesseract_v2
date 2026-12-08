@@ -285,23 +285,45 @@ export function summarizeSnapshotRows(rows: SnapshotRow[]): SnapshotSummary {
     if (!row.assetId) {
       warnings.push(`Symbol "${row.symbol}" not found in asset database`)
     }
+
+    // `price` is OPTIONAL in the import contract: `STANDARD_FIELDS` requires
+    // only `symbol` and `shares`. A custodian export carrying
+    // symbol + shares + market_value is a perfectly valid file, and a
+    // position with a market value IS valued whether or not a unit price came
+    // with it. So an absent price is only a finding when there is also no
+    // market value to stand in for it -- otherwise a legitimate file would be
+    // downgraded to `partial` and every row labelled unvaluable.
+    //
+    // A price that is PRESENT but unusable is different: the file asserted
+    // something about that position and the assertion is wrong. That is always
+    // reported, even when a market value makes the row valuable anyway.
+    const hasMarketValue = row.marketValue != null
     const d = classifyPriceCell(row.rawPrice)
+    let priced = false
+
     switch (d.kind) {
       case 'missing':
-        warnings.push(`${row.symbol}: no price supplied, so this position cannot be valued.`)
+        if (!hasMarketValue) {
+          warnings.push(
+            `${row.symbol}: no price and no market value supplied, so this position cannot be valued.`,
+          )
+        }
         break
       case 'invalid':
-        warnings.push(`${row.symbol}: price "${d.raw}" is not a number, so this position cannot be valued.`)
+        warnings.push(`${row.symbol}: price "${d.raw}" is not a number.`)
         break
       case 'explicit_zero':
         warnings.push(`${row.symbol}: price is explicitly zero. A zero is a value but not a price.`)
         break
       case 'negative':
-        warnings.push(`${row.symbol}: price ${d.value} is negative, so this position cannot be valued.`)
+        warnings.push(`${row.symbol}: price ${d.value} is negative.`)
         break
       default:
-        if (row.assetId) usableCount += 1
+        priced = true
     }
+
+    // Identified, and valued by either route.
+    if (row.assetId && (priced || hasMarketValue)) usableCount += 1
   }
 
   const valued = rows.filter(r => r.marketValue != null)
