@@ -295,12 +295,30 @@ export function nextBaseline(current) {
   const refused = []
   for (const [fp, count] of Object.entries(counts)) {
     if (isRuntimeCritical(codeOf(fp))) {
-      refused.push(fp)
+      /*
+       * Fingerprint AND count, because they differ, and the difference is the
+       * whole reason this module counts at all.
+       *
+       * The two #398 diagnostics share ONE fingerprint -- same file, same
+       * code, same message, different line -- so a refusal list of bare
+       * fingerprints reports "1" where two occurrences exist. CI caught the
+       * first version of this understating exactly that, which is the same
+       * class of mistake the module exists to prevent: a count that is not
+       * the count of the thing it claims to be counting.
+       */
+      refused.push({ fingerprint: fp, count })
       continue
     }
     out[fp] = count
   }
-  return { baseline: sortKeys(out), refused }
+  return {
+    baseline: sortKeys(out),
+    refused,
+    /** Distinct fingerprints refused. */
+    refusedFingerprints: refused.length,
+    /** Actual diagnostics refused -- the number a human cares about. */
+    refusedOccurrences: refused.reduce((s, r) => s + r.count, 0),
+  }
 }
 
 /** Stable key order, so a regenerated baseline produces a readable diff. */

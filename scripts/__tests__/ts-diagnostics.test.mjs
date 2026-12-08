@@ -266,11 +266,31 @@ describe('a ReferenceError can never be laundered into the backlog', () => {
       diag('src/a.ts', 1, 'TS2345', 'Argument A.'),
       ...parseDiagnostics(TOTALVALUE_OUTPUT),
     ]
-    const { baseline, refused } = nextBaseline(current)
+    const got = nextBaseline(current)
 
-    expect(Object.keys(baseline)).toHaveLength(1)
-    expect(refused).toHaveLength(2)
-    expect(Object.keys(baseline).join()).not.toContain('TS2304')
+    expect(Object.keys(got.baseline)).toHaveLength(1)
+    expect(Object.keys(got.baseline).join()).not.toContain('TS2304')
+
+    /*
+     * ONE fingerprint, TWO occurrences. The two #398 diagnostics differ only
+     * in line, so they share a fingerprint -- and a refusal message that
+     * says "1 diagnostic" when two are present is the understatement this
+     * module is supposed to make impossible. Both numbers are reported.
+     */
+    expect(got.refusedFingerprints).toBe(1)
+    expect(got.refusedOccurrences).toBe(2)
+    expect(got.refused[0]).toMatchObject({ count: 2 })
+  })
+
+  it('reports both numbers when distinct runtime-critical diagnostics differ', () => {
+    const got = nextBaseline([
+      diag('src/a.ts', 1, 'TS2304', "Cannot find name 'alpha'."),
+      diag('src/a.ts', 2, 'TS2304', "Cannot find name 'alpha'."),
+      diag('src/b.ts', 3, 'TS2454', "Variable 'beta' is used before being assigned."),
+    ])
+    expect(got.refusedFingerprints).toBe(2)
+    expect(got.refusedOccurrences).toBe(3)
+    expect(Object.keys(got.baseline)).toHaveLength(0)
   })
 
   it('names the codes it treats as runtime critical', () => {

@@ -108,11 +108,19 @@ function main() {
   console.log(`  diagnostics parsed: ${current.length}`)
 
   if (accept) {
-    const { baseline, refused } = nextBaseline(current)
+    const { baseline, refused, refusedFingerprints, refusedOccurrences } = nextBaseline(current)
     if (refused.length > 0) {
-      console.error(`FAIL: refusing to baseline ${refused.length} runtime-critical diagnostic(s).`)
+      // Both numbers: several occurrences of one unbound identifier share a
+      // single fingerprint, and reporting only the fingerprint count
+      // understates what is actually wrong with the program.
+      console.error(
+        `FAIL: refusing to baseline ${refusedOccurrences} runtime-critical diagnostic(s)`
+        + ` across ${refusedFingerprints} distinct fingerprint(s).`,
+      )
       console.error('These mean the program is already broken. Fix them; do not accept them.')
-      for (const fp of refused) console.error(`  ${describeFingerprint(fp)}`)
+      for (const r of refused) {
+        console.error(`  x${r.count}  ${describeFingerprint(r.fingerprint)}`)
+      }
       process.exit(1)
     }
     writeFileSync(
