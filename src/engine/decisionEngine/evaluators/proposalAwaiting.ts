@@ -69,8 +69,36 @@ export function evaluateProposalAwaiting(data: {
      * one short.
      */
     const legacyTerminal = ['approved', 'executed', 'rejected', 'cancelled', 'archived', 'deleted']
+    /*
+     * WHAT MAKES AN IDEA AWAIT A DECISION.
+     *
+     * A pending decision request, OR the legacy `deciding` stage. It used to
+     * be the stage alone, and that was wrong, because submitting a
+     * recommendation no longer advances the stage -- `submitRecommendation`
+     * Step 3 removed that on purpose and records the awaited decision on the
+     * `decision_requests` row instead.
+     *
+     * Measured in production 2026-12-08: 33 active decision requests, of which
+     * 21 sat at `ready_for_decision`, 3 at `ready_to_recommend` and 2 at
+     * `deep_research` -- 26 unresolved recommendations that never reached
+     * Today. Of the 7 at `deciding`, 6 carry a terminal marker and are
+     * excluded below, so Today was showing at most ONE of the 33.
+     *
+     * `_pendingRequestId` is set by `useDecisionEngine`'s expansion step from
+     * a query restricted to `status in ('pending','under_review',
+     * 'needs_discussion')`. So a resolved request -- accepted, rejected,
+     * deferred, withdrawn -- never sets it, and resolved work cannot reappear
+     * here. That is also why this does not need its own status check: the flag
+     * only exists for a request that is genuinely open.
+     *
+     * The stage path is kept rather than replaced so that no card rendering
+     * today stops rendering. The terminal exclusions below are unchanged and
+     * still have the last word over BOTH paths -- a finished idea is finished
+     * however it got here.
+     */
+    const awaitingDecision = idea._pendingRequestId != null || idea.stage === 'deciding'
     if (
-      idea.stage !== 'deciding'
+      !awaitingDecision
       || idea.decision_outcome != null
       || idea.outcome != null
       || legacyTerminal.includes(idea.status)
