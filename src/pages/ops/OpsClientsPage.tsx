@@ -10,7 +10,7 @@ import { supabase } from '../../lib/supabase'
 import { inviteUrl } from '../../lib/invites'
 import { useToast } from '../../components/common/Toast'
 import { TEMPLATE_PORTFOLIOS } from '../../lib/pilot/template-portfolios'
-import { deriveTemplatePositions } from '../../lib/pilot/derive-template-positions'
+import { deriveTemplatePositions, describeSkippedWeight } from '../../lib/pilot/derive-template-positions'
 import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 
 interface ClientOrg {
@@ -77,6 +77,10 @@ export function OpsClientsPage() {
 
   const provisionMutation = useMutation({
     mutationFn: async () => {
+      // Set by the template seeding block below, read by onSuccess so the
+      // operator is told on screen how much of the intended allocation could
+      // not be priced. Declared here because the seeding block is nested.
+      let seedGap: ReturnType<typeof describeSkippedWeight> | null = null
       const email = form.email.trim().toLowerCase()
       // Catch typos like "name@domain,com" (comma-for-dot) before they reach
       // the RPC. Prior incident: an org was provisioned with a comma-typo
@@ -149,6 +153,14 @@ export function OpsClientsPage() {
               derived.skipped.map(s => `${s.symbol} (${s.intendedWeightPct}%): ${s.reason}`),
             )
           }
+          // Carried out to the toast. A console warning is invisible to the
+          // operator provisioning the org, and the figure is not small:
+          // measured 2026-12-08, Concentrated Value loses 23.22% of its
+          // intended weight to cash and US Large Cap Growth 13.58%, because
+          // 16 template symbols have no cached close and two are stale. The
+          // first thing a prospective customer would have seen is a book a
+          // quarter in cash with nothing explaining it.
+          seedGap = describeSkippedWeight(derived)
           if (derived.mixedBases) {
             // Mixing bases silently is the original defect. Never do it quietly.
             console.warn(
@@ -244,10 +256,41 @@ export function OpsClientsPage() {
         }
       }
 
-      return data
+      // Cast before spreading: the generated Supabase types resolve this RPC's
+      // return to `never`, and a spread of `never` is a type error even behind
+      // `?? {}`. `onSuccess` already takes `data: any` for the same reason.
+      const provisioned = (data ?? {}) as Record<string, unknown>
+      return { ...provisioned, seedGap }
     },
     onSuccess: async (data: any) => {
       const pilotSuffix = form.isPilot ? ' (pilot mode on, Tech & Consumer Growth seeded)' : ''
+
+      /*
+       * Tell the operator what the seeded book is actually missing.
+       *
+       * A template position with no resolvable close is left as cash, which is
+       * right: seeding the stale literal is the defect
+       * `deriveTemplatePositions` exists to prevent, and seeding zero shares
+       * would claim a holding that is not there. But until now the only record
+       * was a `console.warn`, so the operator handed a client a book that did
+       * not match the template's stated allocation and had no way to know.
+       *
+       * Raised as an ERROR toast rather than folded into the success message
+       * because it needs a decision: re-seed once the cache fills, or pick a
+       * template the cache can price. Provisioning itself succeeded, and the
+       * success toast still fires, so this adds information without implying
+       * the org was not created.
+       */
+      const gap = data?.seedGap
+      if (gap && gap.count > 0) {
+        const named = gap.symbols.slice(0, 8).join(', ')
+        const more = gap.symbols.length > 8 ? ` and ${gap.symbols.length - 8} more` : ''
+        showError(
+          `${gap.weightPct}% of the template allocation could not be priced`,
+          `${gap.count} position(s) were left as cash because no recent close was available: ${named}${more}. ` +
+            `The book is internally consistent but does not match the template's intended weights. Re-seed once prices are cached.`,
+        )
+      }
 
       // Provisioning an org for someone without an account creates their
       // invitation, and that link is now the only way in — nothing joins them

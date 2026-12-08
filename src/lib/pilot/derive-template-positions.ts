@@ -196,3 +196,48 @@ export function deriveTemplatePositions(
     mixedBases: basesUsed.length > 1,
   }
 }
+
+/**
+ * How much of a template's intended allocation could not be priced.
+ *
+ * `skipped` was only ever read by a `console.warn` at the two call sites, so
+ * an operator seeding a new pilot book saw nothing. Measured against the live
+ * `price_history_cache` on 2026-12-08:
+ *
+ *   Concentrated Value      23.22% of intended weight unpriceable (10 of 25)
+ *   US Large Cap Growth     13.58% (8 of 40)
+ *   Tech & Consumer Growth   0.85% (1 of 35)
+ *   US Core Equity           0.00% (0 of 69)
+ *
+ * 16 template symbols have no cached close at all (BILL, C, CI, F, GM, INTU,
+ * IP, MET, MMM, NUE, PANW, SNPS, TWLO, USB, VEEV, VLO) and two are stale
+ * beyond the product's 10-day window (LRCX 2026-11-13, ROKU 2026-11-09).
+ *
+ * Leaving that weight as cash is the correct behaviour -- seeding a stale
+ * literal is the defect this module exists to prevent, and seeding zero shares
+ * would claim a holding that is not there. What was wrong is that it happened
+ * silently: a prospective customer's first view of "Concentrated Value" is a
+ * book nearly a quarter in cash, with nothing on screen saying why.
+ *
+ * No threshold is applied here. The caller gets the figure and the names and
+ * decides; inventing a "material" cutoff would be a judgement this function
+ * has no standing to make.
+ */
+export function describeSkippedWeight(result: Pick<DerivedPortfolio, 'skipped'>): {
+  count: number
+  weightPct: number
+  symbols: string[]
+} {
+  const skipped = result.skipped ?? []
+  const weightPct = skipped.reduce(
+    (s, p) => s + (Number.isFinite(p.intendedWeightPct) ? p.intendedWeightPct : 0),
+    0,
+  )
+  return {
+    count: skipped.length,
+    // Two decimals: these are weights, and a tenth of a percent on a $75m
+    // book is $75,000.
+    weightPct: Math.round(weightPct * 100) / 100,
+    symbols: skipped.map((p) => p.symbol),
+  }
+}
