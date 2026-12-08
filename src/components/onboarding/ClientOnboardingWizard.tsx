@@ -26,6 +26,12 @@ import { useToast } from '../common/Toast'
 import { parseHoldingsCSV, autoDetectMappings, STANDARD_FIELDS, type ParsedPosition } from '../../hooks/useHoldingsUpload'
 import { TEMPLATE_PORTFOLIOS, type TemplatePortfolio } from '../../lib/pilot/template-portfolios'
 import { seedPilotDemoData } from '../../lib/pilot/seed-demo-data'
+import {
+  buildTemplateHoldings,
+  fetchRecentCloses,
+  describeUnresolved,
+} from '../../lib/pilot/template-initialization'
+import { classifyIngest, describeIngest } from '../../lib/pilot/holdings-ingest-contract'
 
 // ─── Types ────────────────────────────────────────────────────
 
@@ -206,16 +212,43 @@ export function ClientOnboardingWizard() {
       }))
     )
 
-    const holdingsRows = tpl.positions
-      .filter(p => assetMap.has(p.symbol))
-      .map(p => ({
-        portfolio_id: newPortfolio.id,
-        asset_id: assetMap.get(p.symbol)!,
-        shares: p.shares,
-        price: p.price,
-        cost: p.price,
-        date: snapshotDate,
-      }))
+    // The template supplies WEIGHTS. Prices come from resolved market
+    // observations, never from the literals in template-portfolios.ts — those
+    // predate real forward splits and sit above their symbols' entire observed
+    // history, so seeding from them produced a book that was wrong in market
+    // value, cost basis, P&L and exposure from the first page load.
+    const built = buildTemplateHoldings({
+      allocations: tpl.positions
+        .filter(p => assetMap.has(p.symbol))
+        .map(p => ({ symbol: p.symbol, weight_pct: p.weight_pct })),
+      intendedTotalValue: tpl.total_value,
+      closes: await fetchRecentCloses(supabase, tpl.positions.map(p => p.symbol)),
+      snapshotDate,
+    })
+    if (!built.ok) {
+      // Fail loudly rather than seed a partial or stale book.
+      throw new Error(describeUnresolved(built.unresolved))
+    }
+
+    const holdingsRows = built.rows.map(r => ({
+      portfolio_id: newPortfolio.id,
+      asset_id: assetMap.get(r.symbol)!,
+      shares: r.shares,
+      price: r.price,
+      cost: r.cost,
+      // The mark's own observation date, not today. A holding dated today at a
+      // price from another day asserts an acquisition that did not happen.
+      date: r.date,
+    }))
+
+    // Provenance the row columns cannot carry: the synthetic basis, the
+    // snapshot date as distinct from the observation dates, and the fact that
+    // currency and adjustment basis are UNKNOWN rather than assumed.
+    await supabase
+      .from('portfolio_holdings_snapshots')
+      .update({ notes: `Seeded from template: ${tpl.name}. ${built.provenance.note}` })
+      .eq('id', snapshot.id)
+
     if (holdingsRows.length > 0) {
       // Checked, not discarded. RLS can refuse this write, and a template
       // portfolio that silently arrives with no positions looks to the operator
@@ -469,14 +502,29 @@ export function ClientOnboardingWizard() {
       let positions: { symbol: string; shares: number; price: number | null; market_value: number | null; cost_basis: number | null; weight_pct: number | null; sector: string | null }[]
 
       if (holdingsMode === 'template' && selectedTemplate) {
-        positions = selectedTemplate.positions.map(p => ({
-          symbol: p.symbol,
-          shares: p.shares,
-          price: p.price,
-          market_value: p.shares * p.price,
-          cost_basis: null,
-          weight_pct: p.weight_pct,
-          sector: p.sector,
+        // Same rule as applyTemplatePortfolio: weights from the template,
+        // prices from resolved market observations, never the file's literals.
+        const tplBuilt = buildTemplateHoldings({
+          allocations: selectedTemplate.positions.map(p => ({ symbol: p.symbol, weight_pct: p.weight_pct })),
+          intendedTotalValue: selectedTemplate.total_value,
+          closes: await fetchRecentCloses(supabase, selectedTemplate.positions.map(p => p.symbol)),
+          snapshotDate: new Date().toISOString().split('T')[0],
+        })
+        if (!tplBuilt.ok) throw new Error(describeUnresolved(tplBuilt.unresolved))
+
+        const sectorOf = new Map(selectedTemplate.positions.map(p => [p.symbol, p.sector]))
+        const weightOf = new Map(selectedTemplate.positions.map(p => [p.symbol, p.weight_pct]))
+        positions = tplBuilt.rows.map(r => ({
+          symbol: r.symbol,
+          shares: r.shares,
+          price: r.price,
+          raw_price: String(r.price),
+          market_value: r.shares * r.price,
+          // Synthetic initialization basis, equal to the observed close. Stated
+          // in the snapshot note, not implied by a bare number.
+          cost_basis: r.cost,
+          weight_pct: weightOf.get(r.symbol) ?? null,
+          sector: sectorOf.get(r.symbol) ?? null,
         }))
       } else if (holdingsMode === 'csv' && parsedPositions.length > 0) {
         positions = parsedPositions
@@ -536,16 +584,30 @@ export function ClientOnboardingWizard() {
       if (posErr) throw posErr
 
       // 3. Upsert into portfolio_holdings (the "current" table used by simulations)
-      const holdingsRows = positions
-        .filter(p => assetMap.has(p.symbol))
-        .map(p => ({
-          portfolio_id: selectedPortfolioForHoldings,
-          asset_id: assetMap.get(p.symbol)!,
+      // `price` and `cost` are NOT NULL on portfolio_holdings, so a row with no
+      // price cannot be stated there truthfully. It is rejected and named,
+      // never written as zero. The full file is already in the snapshot above,
+      // so nothing the customer uploaded is lost.
+      const ingest = classifyIngest(
+        positions.map(p => ({
+          symbol: p.symbol,
           shares: p.shares,
-          price: p.price || 0,
-          cost: p.price || 0,
-          date: snapshotDate,
-        }))
+          rawPrice: 'raw_price' in p ? (p as { raw_price: string | null }).raw_price : (p.price != null ? String(p.price) : null),
+          costBasis: p.cost_basis,
+          assetId: assetMap.get(p.symbol) ?? null,
+        })),
+      )
+
+      const holdingsRows = ingest.accepted.map(r => ({
+        portfolio_id: selectedPortfolioForHoldings,
+        asset_id: r.assetId,
+        shares: r.shares,
+        price: r.price,
+        // The customer's own basis where they supplied one. Never a market
+        // price standing in for an acquisition cost.
+        cost: r.cost,
+        date: snapshotDate,
+      }))
       if (holdingsRows.length > 0) {
         // Same rule as the template path, and it matters more here: the upload
         // log written just below records the file as ingested, so a swallowed
@@ -564,19 +626,36 @@ export function ClientOnboardingWizard() {
         snapshot_id: snapshot.id,
         filename: holdingsMode === 'template' ? `template:${selectedTemplate?.id}` : csvFileName,
         snapshot_date: snapshotDate,
-        positions_count: positions.length,
-        warnings: [],
-        status: 'success',
+        // The count that LANDED as current holdings, not the count parsed. The
+        // old value was the pre-filter total, so the log asserted positions
+        // that were silently dropped.
+        positions_count: ingest.accepted.length,
+        warnings: [
+          ...ingest.accepted.flatMap(a => a.notes.map(n => `${a.symbol}: ${n}`)),
+        ],
+        errors: ingest.rejected.map(r => `${r.symbol}: ${r.detail}`),
+        // Derived from the outcome, never asserted. 'success' only when nothing
+        // was rejected.
+        status: ingest.status,
         uploaded_by: user.id,
       })
 
       setHoldingsUploaded(prev => ({
         ...prev,
-        [selectedPortfolioForHoldings]: positions.length,
+        // What landed, not what parsed.
+        [selectedPortfolioForHoldings]: ingest.accepted.length,
       }))
 
       const portfolioName = existingPortfolios.find(p => p.id === selectedPortfolioForHoldings)?.name || 'Portfolio'
-      success(`Loaded ${positions.length} positions into ${portfolioName}`)
+      // The operator is told what was rejected and why, in the same breath as
+      // what landed. A count alone cannot distinguish a clean import from one
+      // that quietly lost six names.
+      const summary = `${describeIngest(ingest)} Portfolio: ${portfolioName}.`
+      if (ingest.status === 'success') {
+        success(summary)
+      } else {
+        showError(summary)
+      }
 
       // Reset for next portfolio
       setHoldingsMode('choose')
