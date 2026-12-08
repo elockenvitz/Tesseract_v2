@@ -115,3 +115,33 @@ Legend: **PASS** observed in the running product · **UNTESTED** not yet observe
 - Duplicate portfolio membership tables block recommendation submission for two
   pairs.
 - `ProviderManager` in `src/lib/market-data` has zero callers.
+- **`security-posture-guard` A4 compares against a committed capture, not live
+  deployment state.** `docs/audit/baselines/security-posture-capture.json` is
+  read at `scripts/security-posture-guard.mjs:122`, and its freshness
+  tolerance is `maxCaptureAgeDays ?? 10` (line 370). Inside that window a
+  deploy can land and make every A4 finding wrong. Measured 2026-12-08 with a
+  capture 8.4 days old, so NOT flagged stale:
+
+  | function | capture | live (Management API) |
+  |---|---|---|
+  | ai-chat | v35 | v44 |
+  | market-news | v18 | v23 |
+  | seed-pilot-data | v13 | v20 |
+
+  All three A4 "committed source is NEWER than the deployed build" findings
+  were artifacts of the capture's age; each function had since been deployed
+  past its committed source. The guard's own header states the principle
+  correctly ("a stale capture does not speak for production") but a 10-day
+  window is far longer than the deploy cadence: ai-chat moved nine versions
+  inside it.
+
+  The reported direction is noise. The unreported direction is the risk: A4
+  cannot see any deployment newer than the capture, so it is blind to real
+  drift occurring after a capture, which is the failure mode it exists to
+  catch. Deployment status must therefore be read live, not from a snapshot.
+
+  Deferred as infrastructure work, not fixed here. Do NOT resolve this by
+  refreshing the capture: that clears the symptom for ten days and leaves the
+  gate just as blind. `Tenant policy guard` is not a required check, so this
+  does not block main. Verified live deployment status and committed capture
+  status are distinct and must stay labelled as such in any report.

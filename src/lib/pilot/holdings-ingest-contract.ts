@@ -245,6 +245,104 @@ export function classifyIngest(rows: IngestInputRow[]): IngestClassification {
   return { accepted, rejected, status }
 }
 
+/**
+ * The SNAPSHOT path's summary, which is a different contract from the one
+ * above.
+ *
+ * `classifyIngest` governs writes to `portfolio_holdings`, where `price` is
+ * NOT NULL and an unpriceable row therefore cannot be stored honestly, so it
+ * is rejected. The snapshot path writes `portfolio_holdings_positions`, whose
+ * `price` IS nullable: every row is stored exactly as supplied, including one
+ * with no price. Nothing is rejected and nothing is coerced.
+ *
+ * What was wrong there was the REPORT, not the write. `warnings` held only
+ * unresolved symbols, so a file of rows the product cannot value was logged
+ * `status: 'success'`, and the snapshot total silently treated a missing
+ * market value as zero.
+ */
+export interface SnapshotRow {
+  symbol: string
+  assetId: string | null
+  rawPrice: string | null | undefined
+  marketValue: number | null
+}
+
+export interface SnapshotSummary {
+  warnings: string[]
+  status: 'success' | 'partial' | 'failed'
+  /** Sum over rows that HAVE a market value, never treating absent as zero. */
+  totalMarketValue: number
+  valuedCount: number
+  /** Rows the product can both identify and value. */
+  usableCount: number
+}
+
+export function summarizeSnapshotRows(rows: SnapshotRow[]): SnapshotSummary {
+  const warnings: string[] = []
+  let usableCount = 0
+
+  for (const row of rows) {
+    if (!row.assetId) {
+      warnings.push(`Symbol "${row.symbol}" not found in asset database`)
+    }
+
+    // `price` is OPTIONAL in the import contract: `STANDARD_FIELDS` requires
+    // only `symbol` and `shares`. A custodian export carrying
+    // symbol + shares + market_value is a perfectly valid file, and a
+    // position with a market value IS valued whether or not a unit price came
+    // with it. So an absent price is only a finding when there is also no
+    // market value to stand in for it -- otherwise a legitimate file would be
+    // downgraded to `partial` and every row labelled unvaluable.
+    //
+    // A price that is PRESENT but unusable is different: the file asserted
+    // something about that position and the assertion is wrong. That is always
+    // reported, even when a market value makes the row valuable anyway.
+    const hasMarketValue = row.marketValue != null
+    const d = classifyPriceCell(row.rawPrice)
+    let priced = false
+
+    switch (d.kind) {
+      case 'missing':
+        if (!hasMarketValue) {
+          warnings.push(
+            `${row.symbol}: no price and no market value supplied, so this position cannot be valued.`,
+          )
+        }
+        break
+      case 'invalid':
+        warnings.push(`${row.symbol}: price "${d.raw}" is not a number.`)
+        break
+      case 'explicit_zero':
+        warnings.push(`${row.symbol}: price is explicitly zero. A zero is a value but not a price.`)
+        break
+      case 'negative':
+        warnings.push(`${row.symbol}: price ${d.value} is negative.`)
+        break
+      default:
+        priced = true
+    }
+
+    // Identified, and valued by either route.
+    if (row.assetId && (priced || hasMarketValue)) usableCount += 1
+  }
+
+  const valued = rows.filter(r => r.marketValue != null)
+  const totalMarketValue = valued.reduce((s, r) => s + (r.marketValue ?? 0), 0)
+  if (rows.length > 0 && valued.length < rows.length) {
+    warnings.push(
+      `${rows.length - valued.length} of ${rows.length} row(s) carried no market value, ` +
+      `so the snapshot total of ${totalMarketValue} covers only ${valued.length} position(s).`,
+    )
+  }
+
+  // Every row IS stored, so 'failed' means "nothing here can be valued or
+  // identified", not "nothing was written".
+  const status: SnapshotSummary['status'] =
+    rows.length > 0 && usableCount === 0 ? 'failed' : warnings.length > 0 ? 'partial' : 'success'
+
+  return { warnings, status, totalMarketValue, valuedCount: valued.length, usableCount }
+}
+
 /** Operator-facing summary. States both counts, never just the good one. */
 export function describeIngest(result: IngestClassification): string {
   const { accepted, rejected, status } = result

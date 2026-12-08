@@ -6,6 +6,7 @@ import {
   reconcilePortfolioSnapshot,
   recordReconciliationRun,
 } from '../lib/services/trade-reconciliation-service'
+import { summarizeSnapshotRows } from '../lib/pilot/holdings-ingest-contract'
 
 // ─── Types ────────────────────────────────────────────────────
 
@@ -270,8 +271,24 @@ export function useHoldingsUpload(portfolioId: string | undefined) {
         warning: symbolMap.has(p.symbol) ? null : `Symbol "${p.symbol}" not found in asset database`,
       }))
 
-      const warnings = resolved.filter(p => p.warning).map(p => p.warning!)
-      const totalMarketValue = resolved.reduce((s, p) => s + (p.market_value || 0), 0)
+      // A row whose PRICE is missing or unreadable used to produce no warning
+      // at all, so an import of rows the product cannot value was logged
+      // `status: 'success'`; `warnings` only ever held unresolved symbols. The
+      // snapshot total also treated an absent market value as zero.
+      //
+      // Nothing is rejected on this path and nothing is coerced: every row
+      // still lands in `portfolio_holdings_positions`, whose `price` is
+      // nullable, exactly as supplied. What changes is that the log says so.
+      const summary = summarizeSnapshotRows(
+        resolved.map(p => ({
+          symbol: p.symbol,
+          assetId: p.asset_id,
+          rawPrice: p.raw_price ?? (p.price != null ? String(p.price) : null),
+          marketValue: p.market_value,
+        })),
+      )
+      const warnings = summary.warnings
+      const totalMarketValue = summary.totalMarketValue
 
       // Create snapshot
       const { data: snapshot, error: snapErr } = await supabase
@@ -326,7 +343,8 @@ export function useHoldingsUpload(portfolioId: string | undefined) {
         snapshot_date: snapshotDate,
         positions_count: resolved.length,
         warnings,
-        status: warnings.length > 0 ? 'partial' : 'success',
+        // Derived, not asserted. See summarizeSnapshotRows.
+        status: summary.status,
         uploaded_by: user.id,
       })
 
