@@ -27,6 +27,14 @@ export interface ParsedPosition {
   symbol: string
   shares: number
   price: number | null
+  /**
+   * The price cell exactly as the file held it. See the parse loop.
+   *
+   * Optional so existing constructors of this type keep compiling; a consumer
+   * that needs it falls back to the parsed `price`, which loses only the
+   * missing-vs-invalid distinction this field exists to preserve.
+   */
+  raw_price?: string | null
   market_value: number | null
   cost_basis: number | null
   weight_pct: number | null
@@ -137,6 +145,11 @@ export function parseHoldingsCSV(
       symbol: symbol.toUpperCase(),
       shares: sharesVal,
       price: colIndex['price'] !== undefined ? parseNumber(row[colIndex['price']]) : null,
+      // Kept alongside the parsed number because `parseNumber` maps an EMPTY
+      // cell and an unparseable one ("N/A") to the same null. The ingest
+      // contract has to tell a missing price from an invalid one, and from an
+      // explicit zero, so the raw cell is carried through unmodified.
+      raw_price: colIndex['price'] !== undefined ? (row[colIndex['price']] ?? null) : null,
       market_value: colIndex['market_value'] !== undefined ? parseNumber(row[colIndex['market_value']]) : null,
       cost_basis: colIndex['cost_basis'] !== undefined ? parseNumber(row[colIndex['cost_basis']]) : null,
       weight_pct: colIndex['weight_pct'] !== undefined ? parseNumber(row[colIndex['weight_pct']]) : null,
