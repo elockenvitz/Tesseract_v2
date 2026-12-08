@@ -245,6 +245,82 @@ export function classifyIngest(rows: IngestInputRow[]): IngestClassification {
   return { accepted, rejected, status }
 }
 
+/**
+ * The SNAPSHOT path's summary, which is a different contract from the one
+ * above.
+ *
+ * `classifyIngest` governs writes to `portfolio_holdings`, where `price` is
+ * NOT NULL and an unpriceable row therefore cannot be stored honestly, so it
+ * is rejected. The snapshot path writes `portfolio_holdings_positions`, whose
+ * `price` IS nullable: every row is stored exactly as supplied, including one
+ * with no price. Nothing is rejected and nothing is coerced.
+ *
+ * What was wrong there was the REPORT, not the write. `warnings` held only
+ * unresolved symbols, so a file of rows the product cannot value was logged
+ * `status: 'success'`, and the snapshot total silently treated a missing
+ * market value as zero.
+ */
+export interface SnapshotRow {
+  symbol: string
+  assetId: string | null
+  rawPrice: string | null | undefined
+  marketValue: number | null
+}
+
+export interface SnapshotSummary {
+  warnings: string[]
+  status: 'success' | 'partial' | 'failed'
+  /** Sum over rows that HAVE a market value, never treating absent as zero. */
+  totalMarketValue: number
+  valuedCount: number
+  /** Rows the product can both identify and value. */
+  usableCount: number
+}
+
+export function summarizeSnapshotRows(rows: SnapshotRow[]): SnapshotSummary {
+  const warnings: string[] = []
+  let usableCount = 0
+
+  for (const row of rows) {
+    if (!row.assetId) {
+      warnings.push(`Symbol "${row.symbol}" not found in asset database`)
+    }
+    const d = classifyPriceCell(row.rawPrice)
+    switch (d.kind) {
+      case 'missing':
+        warnings.push(`${row.symbol}: no price supplied, so this position cannot be valued.`)
+        break
+      case 'invalid':
+        warnings.push(`${row.symbol}: price "${d.raw}" is not a number, so this position cannot be valued.`)
+        break
+      case 'explicit_zero':
+        warnings.push(`${row.symbol}: price is explicitly zero. A zero is a value but not a price.`)
+        break
+      case 'negative':
+        warnings.push(`${row.symbol}: price ${d.value} is negative, so this position cannot be valued.`)
+        break
+      default:
+        if (row.assetId) usableCount += 1
+    }
+  }
+
+  const valued = rows.filter(r => r.marketValue != null)
+  const totalMarketValue = valued.reduce((s, r) => s + (r.marketValue ?? 0), 0)
+  if (rows.length > 0 && valued.length < rows.length) {
+    warnings.push(
+      `${rows.length - valued.length} of ${rows.length} row(s) carried no market value, ` +
+      `so the snapshot total of ${totalMarketValue} covers only ${valued.length} position(s).`,
+    )
+  }
+
+  // Every row IS stored, so 'failed' means "nothing here can be valued or
+  // identified", not "nothing was written".
+  const status: SnapshotSummary['status'] =
+    rows.length > 0 && usableCount === 0 ? 'failed' : warnings.length > 0 ? 'partial' : 'success'
+
+  return { warnings, status, totalMarketValue, valuedCount: valued.length, usableCount }
+}
+
 /** Operator-facing summary. States both counts, never just the good one. */
 export function describeIngest(result: IngestClassification): string {
   const { accepted, rejected, status } = result
