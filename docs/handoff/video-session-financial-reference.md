@@ -10,41 +10,78 @@ trusting a screenshot.
 
 ---
 
-## 1. There is no pending Microsoft recommendation. Read this before R7.
+## 1. RETRACTED. The pending Microsoft recommendation is real.
 
-The consolidated recapture plan and the day's mandate both describe "the
-genuine pending MSFT recommendation". **It does not exist.** Measured in
-`Tesseract Demo` (`af5ca65e-e645-4ec9-8d78-f7ead9ec6832`):
+> **This section was wrong when first written on 2026-12-08 and is corrected
+> in place the same day.** The claim below the rule was: *"there is no pending
+> Microsoft recommendation; it does not exist."* The video session challenged
+> it with a specific figure, and the video session was right.
+>
+> **The error:** I measured `trade_queue_items.stage` and
+> `trade_idea_portfolios`, concluded from their emptiness that no
+> recommendation existed, and **never queried `decision_requests`** — the
+> table that actually holds decision requests. An absence in two tables I
+> happened to look at is not an absence in the schema. This is the second time
+> today a confident "it does not exist" came from not having looked in the
+> right place.
 
-| symbol | `trade_queue_items.stage` | `trade_idea_portfolios` row |
-|---|---|---|
-| AMZN | `idea` | none |
-| META | `discussing` | none |
-| MSFT | **`deep_research`** | none |
-| AAPL | `ready_to_recommend` | none |
-| NVDA | `ready_to_recommend` | none |
+### The record
 
-All five were created 2026-11-29. `trade_idea_portfolios` holds **zero rows**
-for this organization, so no recommendation has reached any portfolio for any
-name. MSFT is two stages short of being recommendable.
+`decision_requests` `88758ddc-423f-412c-9f8e-16090ae0384b`:
 
-This confirms the measurement already written into the working copy of
-`scripts/capture-final.mjs` in the video repository. That comment is correct.
+| field | value |
+|---|---|
+| `status` | **`pending`** |
+| `requested_action` | `add` |
+| `sizing_weight` | `4.599916245353168` |
+| `sizing_mode` | `delta_weight` |
+| portfolio | **Global Equity Core** `b7764e0d-add9-4a28-902b-5c91574213cc` |
+| organization | `Tesseract Demo` `af5ca65e-e645-4ec9-8d78-f7ead9ec6832` |
+| `reviewed_by` / `reviewed_at` / `accepted_trade_id` | all NULL |
+| `trade_queue_item_id` | `8979ad55-2124-42e4-8c9e-cfecc61f4dda` |
 
-### What follows for R7
+The demo organization holds all four decision outcomes in that one portfolio,
+which is a better filmed set than any single card:
 
-- A Microsoft recommendation cannot be filmed, because there is not one.
-- Filming it would require seeding one, which is fabrication of a decision
-  artifact and is not authorized.
-- `AAPL` and `NVDA` are both genuinely `ready_to_recommend`. Either is an
-  honest subject. NVDA is the one the rail shows first.
-- The plan's step 4 fallback (keep the separate-simulation labels, film a
-  clearly identified separate example) is the correct route, and the reason to
-  take it is *"no Microsoft recommendation exists"*, not *"the Microsoft
-  simulation showed no movement"*. Those are different findings and the ledger
-  should say which one applies.
-- `--subject` being mandatory, with no `.first()` fallback, is the right
-  design. Keep it.
+| symbol | status | action | `sizing_weight` |
+|---|---|---|---|
+| AAPL | accepted | trim | 0.9000% |
+| NVDA | rejected | add | 6.0799% |
+| **MSFT** | **pending** | add | **4.5999%** |
+| AMZN | deferred | buy | 2.9999% |
+
+### 4.5999% is the TARGET weight, not the delta
+
+The snapshot carries
+`sizing_context = { inputValue: 1.5, proposalType: 'delta_weight', currentWeight: 3.0999162453531683 }`.
+The analyst entered **+1.5pp**; `3.0999 + 1.5 = 4.5999`, and `sizing_weight`
+stores the **resulting target**.
+
+The column name misleads. `sizing_mode: 'delta_weight'` describes how the
+figure was *entered*, not what it *is*. The UI is correct —
+`DecisionInbox.tsx:1859` computes `delta = targetWeight - currentWeight`
+itself — so the screen reads current 3.10%, target 4.60%, change **+1.50pp**.
+
+**Do not say "a 4.6% increase" or "adding 4.6%".** It is a move from 3.10% to
+4.60%. Where screen and script disagree, the screen is right.
+
+### Where it can be filmed, and where it cannot
+
+**Filmable — Trade Queue page, Decision Inbox panel.**
+`getNeedsDecisionRequests` filters on `status in ('pending','under_review','needs_discussion')`
+and `portfolio_id`. No stage filter. The pilot seed-visibility gate does not
+hide it either: the snapshot carries no `pilot_seed` flag, so `isPilotSeedRow`
+is false and `isOperationalAfterPilot` returns true whatever the graduation
+state. Coverage is confirmed for the demo PM seat (`1823032c` is in
+`portfolio_team` for Global Equity Core, and `user_is_portfolio_member`
+agrees).
+
+**NOT visible — Today / the decision engine.** See section 8. Film the
+recommendation from the Trade Queue Decision Inbox. If the storyboard has it
+surfacing on Today, that shot cannot be honestly captured right now.
+
+**Do not change the record's stage to make it appear on Today.** That is
+altering a decision artifact to produce footage.
 
 ---
 
@@ -199,3 +236,55 @@ unrelated readiness:
 Runtime acceptance evidence collected during recording is genuine evidence for
 the specific rows it covers in `docs/audit/pilot-acceptance-gate.md`, and for
 nothing wider.
+
+---
+
+## 8. Defect: Today never asks whether a decision is pending
+
+Found while resolving section 1. Documented here rather than fixed, and
+deliberately not fixed on a recording day.
+
+**A pending `decision_requests` row is invisible on Today unless its
+`trade_queue_items.stage` happens to be `'deciding'`.**
+
+The gate is `src/engine/decisionEngine/evaluators/proposalAwaiting.ts:73`:
+
+```
+if (
+  idea.stage !== 'deciding'
+  || idea.decision_outcome != null
+  ...
+) continue
+```
+
+The decision request's own `status` is never consulted. `useDecisionEngine.ts:307`
+does query `decision_requests` with
+`status in ('pending','under_review','needs_discussion')`, but that result is
+used **only to expand an already-`deciding` idea into one row per portfolio**
+(`useDecisionEngine.ts:552`). It never creates a decision item of its own.
+
+So the engine infers "a decision is awaiting the PM" from the *idea's* stage
+rather than from the existence of a pending *request*. Two fields that can
+disagree, and when they do, Today believes the wrong one.
+
+**Reproduced with a real record.** MSFT request `88758ddc` is `pending` with
+every other condition satisfied — `visibility_tier: 'active'`, created by the
+PM, `origin_metadata: {}`, in a covered portfolio, not a pilot seed — and is
+skipped solely because item `8979ad55` is at `deep_research`.
+
+**Why it matters beyond the film.** A PM whose analyst submits a
+recommendation against an idea that is not at `deciding` is never told on the
+surface built to tell them. The request sits in the Decision Inbox, which they
+reach only by navigating to the Trade Queue page for that portfolio. Nothing
+is lost or corrupted; the prompt simply never appears.
+
+**Not yet established:** how an idea comes to carry a pending request while
+below `deciding`. Submission may be expected to advance the stage and may
+have failed to here, in which case the defect is in the submission path and
+`proposalAwaiting` is innocent. That determines whether the correct fix is to
+drive the card off request status or to fix stage advancement, so it needs
+answering before anyone writes the fix.
+
+**Not in scope today:** no fix, and no change to the record's stage. Changing
+`8979ad55` to `deciding` would make the card appear and would also be editing
+a decision artifact to suit a camera.
