@@ -533,13 +533,46 @@ export function useDecisionEngine(): UseDecisionEngineResult {
   }, [tradeIdeas, proposals])
 
   // ---- 7b. Expand deciding trade ideas by their trade_proposals ----
-  // A single trade_queue_item in 'deciding' can have active proposals
-  // across multiple portfolios. Expand into one row per proposal so the
-  // evaluator creates a DecisionItem for each portfolio.
+  /*
+   * Attach the active decision requests to the ideas they ask about.
+   *
+   * WHY THIS READ `stage`, AND WHY IT CANNOT ANY MORE.
+   *
+   * This step used to run only for `stage === 'deciding'`, because submitting
+   * a recommendation used to auto-advance the idea to that stage. It does not
+   * any more, and the removal was DELIBERATE -- Step 3 of
+   * `submitRecommendation` in `lib/services/recommendation-service.ts` says in
+   * terms that conflating idea maturity with decision workflow was the defect,
+   * and that the fact a decision is awaited "is recorded on the
+   * `decision_requests` row created above, which is what the Decision Inbox
+   * reads."
+   *
+   * Today was never moved across, so its eligibility signal is one that
+   * nothing sets any more. Measured in production 2026-12-08, of 33 active
+   * decision requests:
+   *
+   *   stage `ready_for_decision`   21   none with a terminal marker
+   *   stage `deciding`              7   SIX carry a terminal marker
+   *   stage `ready_to_recommend`    3   none
+   *   stage `deep_research`         2   none
+   *
+   * 26 genuinely unresolved recommendations were invisible on Today, and of
+   * the 7 that could match the old rule, 6 are excluded as finished. Today was
+   * surfacing at most ONE of 33.
+   *
+   * Note which stage dominates: `ready_for_decision`, whose NAME is what the
+   * rule was reaching for. `deciding` belongs to an older stage vocabulary.
+   * Keying on either string is the underlying mistake -- the authoritative
+   * record of "a decision is awaited" is the request row, not a stage label.
+   *
+   * The legacy stage path is KEPT as an additional accepted case, not
+   * replaced. Zero `deciding` ideas currently lack an active request, so it
+   * costs nothing, and no card that renders today stops rendering.
+   */
   const expandedTradeIdeas = useMemo(() => {
     if (!tradeProposals?.length) return enrichedTradeIdeas
 
-    // Group proposals by trade_queue_item_id
+    // Group requests by the idea they ask about.
     const proposalsByItemId = new Map<string, any[]>()
     for (const tp of tradeProposals) {
       const list = proposalsByItemId.get(tp.trade_queue_item_id) || []
@@ -549,7 +582,14 @@ export function useDecisionEngine(): UseDecisionEngineResult {
 
     const result: any[] = []
     for (const idea of enrichedTradeIdeas) {
-      if (idea.stage !== 'deciding' || idea.decision_outcome != null) {
+      /*
+       * Terminal ideas stay terminal. An idea that has been decided or has an
+       * outcome is not awaiting anything, whatever rows point at it -- six of
+       * the seven `deciding` rows above are exactly this case.
+       * `proposalAwaiting` repeats these checks; this one stops a finished
+       * idea being expanded into several finished rows.
+       */
+      if (idea.decision_outcome != null || idea.outcome != null) {
         result.push(idea)
         continue
       }
@@ -560,26 +600,54 @@ export function useDecisionEngine(): UseDecisionEngineResult {
         : idea.id
       const proposals = proposalsByItemId.get(lookupId)
 
-      if (!proposals || proposals.length <= 1) {
-        // No multi-portfolio expansion needed
+      if (!proposals || proposals.length === 0) {
+        // No active request. A legacy `deciding` idea still reaches the
+        // evaluator on the strength of its stage alone.
         result.push(idea)
         continue
       }
 
-      // Expand: one row per proposal portfolio
+      /*
+       * One request, already on the idea's own portfolio: mark it and change
+       * nothing else, INCLUDING THE ID.
+       *
+       * Expanding here would rewrite `id` to `<id>__portfolio_<pid>`, and
+       * dismissals are keyed by id, so every card a PM had already dismissed
+       * would come back once. Not worth it when expansion changes nothing
+       * else about the row.
+       */
+      if (proposals.length === 1 && proposals[0].portfolio_id === idea.portfolio_id) {
+        const tp = proposals[0]
+        result.push({
+          ...idea,
+          _pendingRequestId: tp.id,
+          proposed_weight: tp.weight != null ? Number(tp.weight) : idea.proposed_weight,
+        })
+        continue
+      }
+
+      /*
+       * Otherwise one row per request, carrying the REQUEST's portfolio.
+       *
+       * `decision_requests.portfolio_id` can differ from the idea's -- three
+       * of the seven `deciding` rows measured above do differ -- and the
+       * request's portfolio is the one whose PM owes the decision. A card
+       * naming the idea's portfolio puts it in front of the wrong person.
+       */
       for (const tp of proposals) {
         const portfolioName = (tp.portfolios as any)?.name || 'Unknown'
         result.push({
           ...idea,
-          // Override portfolio to match this proposal
+          // Override portfolio to match this request
           portfolio_id: tp.portfolio_id,
           portfolios: tp.portfolios,
           portfolio_name: portfolioName,
-          // Use proposal weight if available
+          // Use request weight if available
           proposed_weight: tp.weight != null ? Number(tp.weight) : idea.proposed_weight,
           // Unique ID per expansion so dedup doesn't collapse them
           id: `${idea.id}__portfolio_${tp.portfolio_id}`,
           _originalTradeIdeaId: idea.id,
+          _pendingRequestId: tp.id,
         })
       }
     }
