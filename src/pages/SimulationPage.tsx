@@ -1047,7 +1047,14 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
               description: 'Auto-created workbench for drafting trades',
               status: 'draft',
               baseline_holdings: baselineHoldings,
-              baseline_total_value: totalValue,
+              // `baseline.totalValue`, not a bare `totalValue`: there is no
+              // such binding in this closure, so this line threw a
+              // ReferenceError before the insert was ever issued and the
+              // auto-created workbench was never written at all. The field is
+              // documented on `BaselineResult` as the weight denominator,
+              // counting only positions that could be priced, which is the
+              // correct basis for the column.
+              baseline_total_value: baseline.totalValue,
               result_metrics: {},
               is_collaborative: false,
               visibility: 'private',
@@ -3132,7 +3139,12 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
           description: '',
           status: 'draft',
           baseline_holdings: baselineHoldings,
-          baseline_total_value: totalValue,
+          // Same unbound-identifier fault as the auto-create path above, in
+          // the EXPLICIT "new simulation" mutation. Both were left dangling by
+          // #398, which replaced each site's local `totalValue` with a
+          // `BaselineResult` and did not carry this reference across. Two
+          // sites, one cause: creating a simulation by either route threw.
+          baseline_total_value: newSimBaseline.totalValue,
           result_metrics: {},
           is_collaborative: newSimIsCollab,
           visibility: newSimIsCollab ? 'team' : 'private',

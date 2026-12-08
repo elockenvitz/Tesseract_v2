@@ -374,7 +374,16 @@ const MAX_ERRORS = 0
 // outright, because the inline `parseFloat(h.price)` arithmetic was operating
 // on `any` row shapes and the canonical `Position` is typed. A ratchet that
 // keeps the old number would bank the win and then allow it to be spent.
-const MAX_REPO_ERRORS = 8496
+//
+// 8494 after binding Trade Lab's `baseline_total_value`. Those two errors were
+// not stylistic: `TS2304: Cannot find name 'totalValue'` at SimulationPage
+// 1050 and 3135 meant BOTH `simulations` insert paths threw a ReferenceError
+// before the insert was issued, in a build that is live in production. A
+// ceiling of 8496 is exactly how a feature-killing defect hid for six days --
+// the error was reported on every run and counted as backlog. Lowering the
+// ceiling is what stops either reference coming back, so this is the gate for
+// that fix; it is not bookkeeping.
+const MAX_REPO_ERRORS = 8494
 
 /**
  * A floor on real source files, now that they are counted as source files.
