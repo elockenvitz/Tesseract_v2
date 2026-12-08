@@ -76,27 +76,59 @@ Legend: **PASS** observed in the running product · **UNTESTED** not yet observe
 | # | Item | Status | Evidence |
 |---|---|---|---|
 | F1 | Landing page renders | UNTESTED | |
-| F2 | CTA reaches a real address | **BLOCKED** | `VITE_ACCESS_REQUEST_EMAIL` unset; 4 empty `mailto:"` in the live bundle |
+| F2 | Access request reaches us | **VERIFIED DATA** | Netlify form `access-request` (`6b098cf7f6e8e9a9362fab75`) registered 2026-11-27, all 7 declared fields, honeypot on, **`submission_count: 1`**, last submission 2026-11-28T17:37:54Z. Not a runtime PASS: no browser click verified since. |
 | F3 | Legal routes reachable | UNTESTED | a new public route renders invisibly; jsdom cannot see it |
-| F4 | Netlify form registered | UNTESTED | detection was off; served markup losing `data-netlify` is the tell |
+| F4 | Netlify form registered | **PASS (data)** | `/forms/access-request.html` serves 200 live and its tag reads `<form hidden method='post' name='access-request'>`. Netlify consumes `data-netlify`/`netlify-honeypot` and adds `method='post'` only for a form it registered, so the rewrite IS the proof. Source still carries `data-netlify="true"`. Parity test green (5 tests). POST probes: no `form-name` 404, unknown `form-name` 404, so no submission was created by this check. |
 
 ---
 
 ## Verified pilot blockers
 
-1. **Template portfolios carry impossible prices.**
-   `src/lib/pilot/template-portfolios.ts` hardcodes NVDA 875.30, DECK 895.20,
-   NFLX 780.20, NOW 815.70, HUBS 655.80, ADBE 485.60, LULU 385.70, TTD 108.30 --
-   each above that symbol's entire observed series high. `ClientOnboardingWizard`
-   writes `price: p.price, cost: p.price, date: snapshotDate`, so a newly
-   onboarded org gets holdings dated **today** at prices from whenever the file
-   was authored. Market value, cost basis, unrealized P&L and exposure are all
-   wrong from the first page load.
-2. **CSV ingestion turns a missing price into zero.**
-   `price: p.price || 0, cost: p.price || 0` at `ClientOnboardingWizard.tsx:545`.
-   A position with a blank price becomes a zero-value, zero-cost holding, and the
-   upload log still records `status: 'success'`.
-3. **`VITE_ACCESS_REQUEST_EMAIL` unset**, so every commercial CTA is inert.
+**None of the three previously listed here survived verification.** All three
+were retracted on 2026-12-08 for the reasons below. They are kept, struck
+through, because each was reported to the founder as a blocker and the
+correction matters more than a tidy list.
+
+1. ~~**Template portfolios carry impossible prices.**~~ **RETRACTED.** The
+   literals in `src/lib/pilot/template-portfolios.ts` are real (NVDA 875.30,
+   DECK 895.20, NFLX 780.20, NOW 815.70, and the rest, each above that
+   symbol's observed series high), but no reachable path seeds them. The only
+   routed template seeder is `OpsClientsPage`, which calls
+   `deriveTemplatePositions` and resolves every price from
+   `price_history_cache`. That correction was already live at the published
+   commit `1dc7d8e5`. The literals are dead input retained only as a
+   last-resort synthetic basis, and `every-seeding-path-derives-shares.test.ts`
+   gates against a new consumer reading them as share counts.
+2. ~~**CSV ingestion turns a missing price into zero.**~~ **RETRACTED.** That
+   code is in `ClientOnboardingWizard`, which has **no importer**:
+   `src/components/ProtectedRoute.tsx:10` records its removal, and none of its
+   strings appear in any chunk of the built bundle. The reachable upload path
+   is `HoldingsUploadPanel` -> `useHoldingsUpload`, which writes
+   `portfolio_holdings_snapshots` and `portfolio_holdings_positions` (nullable
+   `price`) and never `portfolio_holdings`. A sweep of `src/` confirms the only
+   mutating `portfolio_holdings` sites are that dead wizard and
+   `accepted-trade-service`. **No pilot could have acquired a zero-cost holding
+   through a CSV import.** The genuine live defects on that path were narrower
+   (an unvaluable file logged `success`, and a snapshot total that counted an
+   absent market value as zero) and are fixed in PR #426.
+3. ~~**`VITE_ACCESS_REQUEST_EMAIL` unset, so every commercial CTA is inert.**~~
+   **RETRACTED, twice over.** The variable is not what makes the CTA work:
+   `access-request-contract.ts` defaults to `mode: 'inline'`, which posts to
+   Netlify Forms and "needs nothing configured". The variable only fills a
+   mailto fallback shown inside the failure box. The "4 empty `mailto:`" figure
+   came from grepping the minified bundle for `mailto:"`, which matches the
+   string-literal prefix of a template concatenation; it was never evidence of
+   an empty destination. See F2 and F4: the form is registered and has a real
+   submission. `project_netlify_forms_registration` had already recorded this
+   correction before it was repeated.
+
+### The one real gap in that chain
+
+A stored submission **emails nobody** until a notification is added under
+Netlify -> Forms -> Notifications. There is already **one unread submission
+from 2026-11-28** sitting in the dashboard. Its contents are a third party's
+personal data and were deliberately not read. Configuring the notification
+needs an address, which only the founder can supply.
 
 ## Suspected, not established
 
