@@ -19,6 +19,9 @@ import {
   Check,
   FileText,
   BookOpen,
+  // The not-found header's close button. Its absence was a ReferenceError on
+  // the one path whose whole job is to fail gracefully.
+  X,
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
