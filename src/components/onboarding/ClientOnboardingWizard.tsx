@@ -26,6 +26,7 @@ import { useToast } from '../common/Toast'
 import { parseHoldingsCSV, autoDetectMappings, STANDARD_FIELDS, type ParsedPosition } from '../../hooks/useHoldingsUpload'
 import { TEMPLATE_PORTFOLIOS, type TemplatePortfolio } from '../../lib/pilot/template-portfolios'
 import { deriveTemplatePositions } from '../../lib/pilot/derive-template-positions'
+import { classifyIngest, describeIngest } from '../../lib/pilot/holdings-ingest-contract'
 import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 import { seedPilotDemoData } from '../../lib/pilot/seed-demo-data'
 
@@ -246,7 +247,19 @@ export function ClientOnboardingWizard() {
       total_market_value: totalMV,
       total_positions: derived.positions.length,
       uploaded_by: user!.id,
-      notes: `Seeded from template: ${tpl.name}`,
+      // The four facts portfolio_holdings has no columns for, stated here
+      // rather than left to be inferred from a bare number: the basis is
+      // synthetic, the snapshot date is distinct from the observation dates,
+      // and currency and adjustment basis are UNKNOWN rather than assumed USD
+      // (price_history_cache.currency and .price_basis are NULL on every row).
+      notes:
+        `Seeded from template: ${tpl.name}. ` +
+        `Portfolio snapshot date ${snapshotDate}. ` +
+        `Share counts derived from intended weights and ${derived.basesUsed.join(', ')} prices. ` +
+        `Cost basis is SYNTHETIC, set equal to the price at initialization: these ` +
+        `positions were not purchased and this is not an acquisition cost. ` +
+        `Currency and split/dividend adjustment basis are not stated by the price ` +
+        `source: UNKNOWN, not assumed.`,
     }).select('id').single()
     if (snapErr) throw snapErr
 
@@ -275,8 +288,16 @@ export function ClientOnboardingWizard() {
         asset_id: assetMap.get(p.symbol)!,
         shares: p.shares,
         price: p.price,
+        // Synthetic initialization basis: equal to the resolved close, so
+        // unrealized P&L opens at zero. These positions were not purchased and
+        // this is not an acquisition cost — stated in the snapshot note below,
+        // because portfolio_holdings has no column to carry it.
         cost: p.price,
-        date: snapshotDate,
+        // The date the PRICE is effective on, not today. A holding dated today
+        // at a price from another day asserts an acquisition that never
+        // happened. `asOf` is null only for a synthetic basis, where the
+        // snapshot date is the honest fallback.
+        date: p.asOf ?? snapshotDate,
       }))
     if (holdingsRows.length > 0) {
       // Checked, not discarded. RLS can refuse this write, and a template
@@ -566,8 +587,12 @@ export function ClientOnboardingWizard() {
           symbol: p.symbol,
           shares: p.shares,
           price: p.price,
+          raw_price: String(p.price),
           market_value: p.shares * p.price,
-          cost_basis: null,
+          // Synthetic initialization basis, equal to the resolved close, so
+          // unrealized P&L opens at zero rather than at an invented gain. Not
+          // an acquisition cost; the snapshot note says so.
+          cost_basis: p.price,
           weight_pct: p.intendedWeightPct,
           sector: p.sector,
         }))
@@ -629,16 +654,32 @@ export function ClientOnboardingWizard() {
       if (posErr) throw posErr
 
       // 3. Upsert into portfolio_holdings (the "current" table used by simulations)
-      const holdingsRows = positions
-        .filter(p => assetMap.has(p.symbol))
-        .map(p => ({
-          portfolio_id: selectedPortfolioForHoldings,
-          asset_id: assetMap.get(p.symbol)!,
+      // `price` and `cost` are NOT NULL on portfolio_holdings, so a row with no
+      // price cannot be stated there truthfully. `|| 0` wrote one anyway: a
+      // zero-valued, zero-cost holding that contributes nothing to market
+      // value or weight and reads as a total loss. Such rows are now rejected
+      // and named. The full file is already in the snapshot above, whose
+      // `price` is nullable, so nothing the customer uploaded is lost.
+      const ingest = classifyIngest(
+        positions.map(p => ({
+          symbol: p.symbol,
           shares: p.shares,
-          price: p.price || 0,
-          cost: p.price || 0,
-          date: snapshotDate,
-        }))
+          rawPrice: p.raw_price ?? (p.price != null ? String(p.price) : null),
+          costBasis: p.cost_basis,
+          assetId: assetMap.get(p.symbol) ?? null,
+        })),
+      )
+
+      const holdingsRows = ingest.accepted.map(r => ({
+        portfolio_id: selectedPortfolioForHoldings,
+        asset_id: r.assetId,
+        shares: r.shares,
+        price: r.price,
+        // The customer's own basis where they supplied one, per-share. Never a
+        // market price standing in for an acquisition cost.
+        cost: r.cost,
+        date: snapshotDate,
+      }))
       if (holdingsRows.length > 0) {
         // Same rule as the template path, and it matters more here: the upload
         // log written just below records the file as ingested, so a swallowed
@@ -657,19 +698,33 @@ export function ClientOnboardingWizard() {
         snapshot_id: snapshot.id,
         filename: holdingsMode === 'template' ? `template:${selectedTemplate?.id}` : csvFileName,
         snapshot_date: snapshotDate,
-        positions_count: positions.length,
-        warnings: [],
-        status: 'success',
+        // The count that LANDED as current holdings, not the count parsed. The
+        // old value was the pre-filter total, so the log asserted positions
+        // that were silently dropped.
+        positions_count: ingest.accepted.length,
+        warnings: ingest.accepted.flatMap(a => a.notes.map(n => `${a.symbol}: ${n}`)),
+        errors: ingest.rejected.map(r => `${r.symbol}: ${r.detail}`),
+        // Derived from the outcome, never asserted. 'success' only when nothing
+        // was rejected. The column's CHECK allows success | partial | failed.
+        status: ingest.status,
         uploaded_by: user.id,
       })
 
       setHoldingsUploaded(prev => ({
         ...prev,
-        [selectedPortfolioForHoldings]: positions.length,
+        // What landed, not what parsed.
+        [selectedPortfolioForHoldings]: ingest.accepted.length,
       }))
 
       const portfolioName = existingPortfolios.find(p => p.id === selectedPortfolioForHoldings)?.name || 'Portfolio'
-      success(`Loaded ${positions.length} positions into ${portfolioName}`)
+      // Both counts, with a reason per rejected row. A bare count cannot
+      // distinguish a clean import from one that quietly lost six names.
+      const summary = `${describeIngest(ingest)} Portfolio: ${portfolioName}.`
+      if (ingest.status === 'success') {
+        success(summary)
+      } else {
+        showError(summary)
+      }
 
       // Reset for next portfolio
       setHoldingsMode('choose')

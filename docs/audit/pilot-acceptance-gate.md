@@ -1,0 +1,117 @@
+# Runtime acceptance gate
+
+Status as of 2026-12-08. **No row may be marked PASS from database inspection
+alone.** A PASS requires an observation of the running product.
+
+Legend: **PASS** observed in the running product · **UNTESTED** not yet observed
+· **BLOCKED** cannot be observed until a listed dependency clears · **VERIFIED
+(data)** the underlying records were checked read-only, which is *not* a PASS.
+
+---
+
+## A. Deployment and build state
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| A1 | Published frontend is the reviewed build | VERIFIED (data) | `index-CuHQlfQo.js`, deploy `6b170fd2`, no non-test `src/` change since `1dc7d8e5` |
+| A2 | Production lock intact | VERIFIED (data) | no `src/` publish between review and now |
+| A3 | ai-chat deployed at the pricing fix | VERIFIED (data) | v44 ACTIVE, CI entrypoint, `loadAssetPrice` x4, `describeAssetPrice` x4, zero live `Current Price` emission |
+| A4 | Five required CI checks green on main | PASS | run at tip: Unit tests, Card layout, Type check (cards), Invite entry, static all SUCCESS |
+| A5 | Split correction applied atomically | PASS | release run 47959069651, `20261207230000 committed`, independent read `1 of 1` |
+| A6 | Valuation authority present in the live bundle | VERIFIED (data) | `stored_close` x8, `legacy_asset_column` x2, `severely_stale` x6, `book_mark` x12 |
+
+## B. Financial correctness, demo org
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| B1 | NOW restated, carrying value preserved | VERIFIED (data) | 12,630 @ 188.46 x2 and 92,860 @ 188.46; values 2,380,249.80 / 17,500,395.60 unchanged |
+| B2 | BKNG restated, carrying value preserved | VERIFIED (data) | 13,650 @ 199.40 x2; 2,721,810.00 unchanged |
+| B3 | `cost` moved with `price` | VERIFIED (data) | cost totals identical to value totals on all five rows |
+| B4 | Other tenants untouched | VERIFIED (data) | NOW still 36 rows / 29 orgs; 33 rows at 815.70 in 28 other orgs |
+| B5 | Both stale Workbench drafts gone | VERIFIED (data) | 0 of 2 remaining |
+| B6 | Every demo carrying mark is a level the series printed | VERIFIED (data) | NOW 188.46 (23 rows), ORCL 214.70 (6), NKE 76.20 (7); all other demo marks below market |
+| B7 | Portfolio weights render correctly | UNTESTED | needs the running product |
+| B8 | Trade Lab pro-forma table arithmetic | UNTESTED | film R6; verify every weight, `Sim $`, shares, deltas, CASH_USD, book total |
+| B9 | Trade Lab portfolio impact | UNTESTED | film R7; sector %, Top 5, Top 10, largest position, cash delta |
+| B10 | Outcomes chart `Now` figure | UNTESTED | avoid rows whose note asserts a price-derived outcome |
+
+## C. Core investment workflow
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| C1 | Genuine MSFT recommendation exists end to end | VERIFIED (data) | `88758ddc`, 4.5999% `delta_weight`, analyst to PM, `pending` |
+| C2 | PM inbox shows the recommendation with reasoning | UNTESTED | |
+| C3 | Approve / Reject / Defer trio present | UNTESTED | a missing trio is the example gate, not a bug |
+| C4 | Recommendation reaches Trade Lab | UNTESTED | |
+| C5 | Research editor writes and persists | UNTESTED | |
+| C6 | Asset workspace Research tab scrolls | UNTESTED | |
+| C7 | Quarterly thesis review | UNTESTED | |
+| C8 | Decision chain records four linked records | UNTESTED | |
+| C9 | Navigation drawer and work view | UNTESTED | |
+| C10 | Global search returns a known row | UNTESTED | known unreliable in UI, RPC returns the row |
+
+## D. ACT AI
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| D1 | Deployed source carries the price fix | VERIFIED (data) | see A3 |
+| D2 | Answer states price with provenance, not a bare figure | UNTESTED | one paid request, first turn in a fresh panel |
+| D3 | No fabricated `Current Price:` line | UNTESTED | |
+| D4 | Second-largest-position query names the right holding | UNTESTED | previously wrong under the carrying basis |
+| D5 | Thinking-block replay does not hard-fail | UNTESTED | F-020; first turn in a fresh panel avoids it |
+
+## E. Tenancy and access
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| E1 | Cross-org read denied | VERIFIED (data) | DB suites in `supabase/tests/*.sql` |
+| E2 | Removed-member read denied | VERIFIED (data) | same |
+| E3 | Security posture guard green | PASS | `static` SUCCESS at main tip |
+| E4 | Policy capture fresh | PASS | captured 2026-12-07, 305 tables / 983 policies |
+| E5 | Edge authz registry complete | VERIFIED (data) | 14 entries, every one with an auth class |
+| E6 | Signup / invite flow end to end | UNTESTED | signup is open and unverified and dead-ends |
+
+## F. Commercial site
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| F1 | Landing page renders | UNTESTED | |
+| F2 | CTA reaches a real address | **BLOCKED** | `VITE_ACCESS_REQUEST_EMAIL` unset; 4 empty `mailto:"` in the live bundle |
+| F3 | Legal routes reachable | UNTESTED | a new public route renders invisibly; jsdom cannot see it |
+| F4 | Netlify form registered | UNTESTED | detection was off; served markup losing `data-netlify` is the tell |
+
+---
+
+## Verified pilot blockers
+
+1. **Template portfolios carry impossible prices.**
+   `src/lib/pilot/template-portfolios.ts` hardcodes NVDA 875.30, DECK 895.20,
+   NFLX 780.20, NOW 815.70, HUBS 655.80, ADBE 485.60, LULU 385.70, TTD 108.30 --
+   each above that symbol's entire observed series high. `ClientOnboardingWizard`
+   writes `price: p.price, cost: p.price, date: snapshotDate`, so a newly
+   onboarded org gets holdings dated **today** at prices from whenever the file
+   was authored. Market value, cost basis, unrealized P&L and exposure are all
+   wrong from the first page load.
+2. **CSV ingestion turns a missing price into zero.**
+   `price: p.price || 0, cost: p.price || 0` at `ClientOnboardingWizard.tsx:545`.
+   A position with a blank price becomes a zero-value, zero-cost holding, and the
+   upload log still records `status: 'success'`.
+3. **`VITE_ACCESS_REQUEST_EMAIL` unset**, so every commercial CTA is inert.
+
+## Suspected, not established
+
+- `price_history_cache.currency` and `price_basis` are NULL on all 51,740 rows,
+  so no surface can state an adjustment basis even where it states freshness.
+- Marginal marks slightly above the observed high (CRM 272.30 vs 266.23, TEAM
+  238.50 vs 227.61) may be real marks predating the 2025-08 series window.
+  Unknown, not defects.
+- Market-data entitlement for pilot users is per-user, not per-org; whether a
+  new pilot member can resolve prices at all is unverified.
+
+## Deferred technical debt
+
+- No Deno type-checking for any Edge Function.
+- `chart_annotations` is dead and drifted; its hook has zero callers.
+- Duplicate portfolio membership tables block recommendation submission for two
+  pairs.
+- `ProviderManager` in `src/lib/market-data` has zero callers.
