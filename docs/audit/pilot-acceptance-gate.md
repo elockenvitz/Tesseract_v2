@@ -125,10 +125,21 @@ correction matters more than a tidy list.
 ### The one real gap in that chain
 
 A stored submission **emails nobody** until a notification is added under
-Netlify -> Forms -> Notifications. There is already **one unread submission
-from 2026-11-28** sitting in the dashboard. Its contents are a third party's
-personal data and were deliberately not read. Configuring the notification
-needs an address, which only the founder can supply.
+Netlify -> Forms -> Notifications. Needed before external outreach; not a
+launch blocker for the application.
+
+The single stored submission, 2026-11-28, is the **founder's own test** --
+confirmed by them on 2026-12-08. It is the evidence that the POST path works
+end to end, not an outstanding inquiry. There is no waiting prospective
+customer. Its contents were never read, exported or disclosed.
+
+An earlier version of this file, and my report of it, treated that row as a
+possible real prospect waiting ten days and made it the first founder action.
+That urgency was inferred from a row count and was wrong.
+
+**UNVERIFIED, not absent:** whether a form notification already exists. The
+Netlify MCP surface exposes forms and submissions but not notification
+configuration, so this cannot be read from here.
 
 ## Suspected, not established
 

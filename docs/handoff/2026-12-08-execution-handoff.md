@@ -16,7 +16,9 @@ is not.
 
 **Commercial readiness:** the public access-request CTA **works today** and I
 had been telling you it was broken. The form is registered, detected, and has
-a real submission from 2026-11-28 that nobody has read.
+recorded a submission end to end — the founder's own test of 2026-11-28, which
+is the proof the path works, not a waiting customer. Its contents were never
+read.
 
 **Controlled pilot readiness:** better than reported. All three
 "verified pilot blockers" in the acceptance gate were wrong and are retracted.
@@ -180,14 +182,34 @@ the 8496 TypeScript backlog; `price_history_cache.currency` NULL throughout.
 
 ## D. Decisions required from you
 
-**1. Your contact address, for the Netlify form notification.**
-A stored submission emails nobody until a notification exists under
-Netlify → Forms → Notifications. **There is one unread submission from
-2026-11-28** sitting there. Its contents are a third party's personal data and
-I deliberately did not read them.
-*Recommendation:* read that submission today, then add an email notification.
-*Consequence if skipped:* every future access request lands silently.
-*Action:* https://app.netlify.com/projects/tesseract2025 → Forms.
+**1. The form notification, before any outreach. Not urgent otherwise.**
+
+> **Correction, 2026-12-08.** This entry previously said there was an unread
+> submission that "may be a real prospect who has been waiting ten days", and
+> ranked it the day's first action. **The founder has confirmed the
+> 2026-11-28 submission was their own test. There is no outstanding
+> prospective customer inquiry.** Its contents were never read, exported or
+> disclosed, and will not be. The urgency was mine and it was wrong: I
+> inferred a waiting customer from a row count.
+
+What remains is configuration, and it only matters before external outreach:
+
+A stored submission emails nobody until a notification exists. The form itself
+works — verified 2026-12-08: `access-request`, id `6b098cf7f6e8e9a9362fab75`,
+registered 2026-11-27, `honeypot: true`, `recaptcha: false`,
+`submission_count: 1`.
+
+*Recommendation:* add the email notification before the first outreach, not
+today.
+*Consequence if skipped:* a real access request would be stored and silent.
+*Action:* `app.netlify.com/projects/tesseract2025` → Forms → `access-request`
+→ Settings & usage → Form notifications → Add notification → Email
+notification → event "New form submission" → your address.
+
+*What I could not verify:* whether a notification already exists. The Netlify
+MCP surface exposes forms and submissions but not notification configuration,
+so this is UNVERIFIED rather than absent. Check the page before adding a
+second one.
 
 **2. Publish the frontend, or keep the lock.**
 Live is `6b170fd2dc245491eac832c3` at commit `1dc7d8e5`, **`locked: true`**.
@@ -281,16 +303,25 @@ they will be better written after the runtime rows in section C are cleared.
 
 ## H. Tomorrow's five priorities
 
+*Revised 2026-12-08 after the access-request item was closed and #430/#431
+merged.*
+
 1. **Clear the runtime acceptance rows** with an authenticated session —
    B7, C2-C4, F1, F3, plus a live template seed and a CSV with a missing
-   price. This is the only remaining pilot blocker.
-2. **Read the 2026-11-28 form submission and add the notification.** It may be
-   a real prospect who has been waiting ten days.
-3. **Apply the five release settings** in D4, or tell me to stop proposing
-   them.
-4. **Publish the frontend** once filming is done, then verify the served
-   bundle carries the upload corrections.
-5. **Merge #430 and #431.**
+   price. Still the only remaining pilot blocker.
+2. **Apply the release configuration checklist** in
+   `docs/ops/release-configuration-checklist.md`. Step 3 is the only one that
+   creates a boundary; the rest is preparation.
+3. **Publish the frontend** once filming is done, then verify the served
+   bundle carries the upload and Trade Lab corrections.
+4. **Generate the TypeScript diagnostic baseline and wire the new-diagnostic
+   guard into CI** — step 2 of the mechanism in #436, which needs a full `tsc`
+   run and so needs the local machine free.
+5. **Decide the dry-run database credential** (checklist step 5): a gated
+   `CREATE ROLE` for a least-privilege reader, or keep approving dry runs.
+
+**Closed, no longer a priority:** the 2026-11-28 form submission was the
+founder's own test. Not a waiting customer, and ranking it first was my error.
 
 ---
 
