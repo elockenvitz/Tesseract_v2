@@ -325,10 +325,40 @@ jobs:
       # capture is too old to speak for production. Red here means either a
       # security fix is committed and not deployed, or something new is
       # exposed. Both want a human the same day.
+      # ── This step has been skipped on every run ──────────────────────────
+      #
+      # SUPABASE_ACCESS_TOKEN is a secret of the `production` ENVIRONMENT, and
+      # this job declares no environment, so `secrets.SUPABASE_ACCESS_TOKEN`
+      # above resolves to an empty string and this `if:` is always false.
+      # SUPABASE_PROJECT_REF is not a repository secret either. A skipped step
+      # is green, so the guard then ran against a stale capture and reported
+      # its contents as though they described production. That is how three
+      # already-deployed functions came to be reported on 2026-12-08 as
+      # carrying undeployed security fixes.
+      #
+      # Fixing the CREDENTIAL is a permission change and is not done here. What
+      # is fixed here is the silence: `id` plus the explicit flag below means
+      # the guard is told whether it could see production, and reports
+      # UNVERIFIED when it could not.
       - name: Refresh security posture capture
+        id: refresh_posture
         if: env.SUPABASE_ACCESS_TOKEN != '' && env.SUPABASE_PROJECT_REF != ''
         run: node scripts/capture-security-posture.mjs "$SUPABASE_PROJECT_REF"
+
+      - name: Report whether the capture could be refreshed
+        run: |
+          if [ "${{ steps.refresh_posture.outcome }}" = "success" ]; then
+            echo "posture capture refreshed from production this run"
+          else
+            echo "::warning title=Posture capture not refreshed::sec:posture will report UNVERIFIED. Refresh outcome: ${{ steps.refresh_posture.outcome }}. SUPABASE_ACCESS_TOKEN is scoped to the production environment and this job declares none."
+          fi
+
       - run: npm run sec:posture
+        env:
+          # Set ONLY when the refresh actually ran. Any other outcome
+          # (skipped, failure, cancelled) leaves it unset, which the guard
+          # turns into an UNVERIFIED result rather than a confident one.
+          POSTURE_CAPTURE_REFRESHED: ${{ steps.refresh_posture.outcome == 'success' && '1' || '' }}
 
   # ── Red main must reach a human the same day ──────────────────────────────
   #

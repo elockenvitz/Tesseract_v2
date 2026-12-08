@@ -400,6 +400,31 @@ export function evaluatePosture(input) {
 }
 
 /** Slugs .github/workflows/deploy-edge-function.yml is allowed to deploy. */
+/**
+ * Whether this run was able to refresh the capture from production.
+ *
+ * Exported so the behaviour is testable: the decision used to sit inline at
+ * the CLI call site, where nothing could assert it.
+ *
+ * Only the exact string `'1'` counts as refreshed. A skipped step, a failed
+ * step and an absent variable all read the same way on purpose -- each means
+ * the guard is speaking for a file rather than for production.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @returns {string[]} zero or one unavailability reason
+ */
+export function captureRefreshUnavailability(env = {}) {
+  if (env.POSTURE_CAPTURE_REFRESHED === '1') return []
+  return [
+    'the posture capture was NOT refreshed in this run, so every check speaks for ' +
+      'the capture file rather than for production. Set POSTURE_CAPTURE_REFRESHED=1 ' +
+      'on the path where scripts/capture-security-posture.mjs actually ran. If it ' +
+      'was skipped for want of SUPABASE_ACCESS_TOKEN: that secret is scoped to the ' +
+      '`production` environment, and a job without `environment: production` ' +
+      'receives an empty string',
+  ]
+}
+
 export function parseDeployAllowlist(yaml) {
   const m = /ALLOWLIST:\s*"([^"]*)"/.exec(yaml)
   return new Set(m ? m[1].trim().split(/\s+/).filter(Boolean) : [])
@@ -525,12 +550,43 @@ function main() {
     sourceCommitMs,
     testEvidence,
     nowMs: Date.now(),
-    unavailable: shallow
-      ? [
-          'check A4 (undeployed security fixes) did not run: this is a SHALLOW git clone, ' +
-            'where every path reports the checkout commit\'s date. Use fetch-depth: 0',
-        ]
-      : [],
+    unavailable: [
+      ...(shallow
+        ? [
+            'check A4 (undeployed security fixes) did not run: this is a SHALLOW git clone, ' +
+              'where every path reports the checkout commit\'s date. Use fetch-depth: 0',
+          ]
+        : []),
+      // ── Why an unrefreshed capture must be UNVERIFIED, not merely old ────
+      //
+      // The capture is a snapshot of PRODUCTION. CI is meant to refresh it on
+      // every run. When the refresh does not happen, every check below
+      // reports on whatever production looked like the last time somebody
+      // held a token, while printing like a current result.
+      //
+      // Not theoretical. Measured 2026-12-08: the refresh step in ci.yml is
+      // gated on `if: env.SUPABASE_ACCESS_TOKEN != ''`, and
+      // SUPABASE_ACCESS_TOKEN is scoped to the `production` ENVIRONMENT while
+      // the `Tenant policy guard` job declares no environment. The secret
+      // therefore resolves to an empty string, the condition is always false,
+      // and the refresh has been skipped on every run -- silently, because a
+      // skipped step is green. The capture reached 8.4 days old inside a
+      // 10-day tolerance, and A4 reported three functions as carrying
+      // undeployed security fixes when all three had since been deployed:
+      // ai-chat v35 vs live v44, market-news v18 vs v23, seed-pilot-data
+      // v13 vs v20. Every one was an artifact of the capture's age.
+      //
+      // The reported direction is noise. The unreported direction is the
+      // risk: a capture taken BEFORE a bad deploy shows no drift at all, and
+      // drift is the single thing A4 exists to catch.
+      //
+      // So a run must say out loud whether it could see production. The
+      // workflow sets POSTURE_CAPTURE_REFRESHED=1 only on the path where the
+      // refresh actually ran; absent that the guard is UNVERIFIED whatever
+      // the capture's age, which is honest and distinct from both PASS and
+      // FAIL.
+      ...captureRefreshUnavailability(process.env),
+    ],
   })
 
   console.error(`security-posture-guard: capture ${capture.captured_at} (project ${capture.project_ref})`)

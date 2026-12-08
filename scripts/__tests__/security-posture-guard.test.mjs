@@ -33,6 +33,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import {
+  captureRefreshUnavailability,
   evaluatePosture,
   parseDeployAllowlist,
   sharedImportsOf,
@@ -508,5 +509,83 @@ describe('the inputs the guard parses out of the repository', () => {
       "import { y } from 'https://esm.sh/thing'",
     ].join('\n')
     expect(sharedImportsOf(src).sort()).toEqual(['cors.ts', 'verified-user.ts'])
+  })
+})
+
+/**
+ * The refresh that never ran.
+ *
+ * Measured 2026-12-08: ci.yml's `Refresh security posture capture` step is
+ * gated on `if: env.SUPABASE_ACCESS_TOKEN != ''`, and that secret belongs to
+ * the `production` environment while the job declares none. The secret
+ * resolved to an empty string, so the step was skipped on every run, and a
+ * skipped step is GREEN. The guard then reported the stale capture's contents
+ * as though they described production: three functions flagged as carrying
+ * undeployed security fixes when all three had since been deployed.
+ *
+ * "Nothing was found" and "nothing could look" must not print the same way.
+ */
+describe('captureRefreshUnavailability', () => {
+  it('reports nothing when the refresh actually ran', () => {
+    expect(captureRefreshUnavailability({ POSTURE_CAPTURE_REFRESHED: '1' })).toEqual([])
+  })
+
+  it('reports unavailability when the variable is absent', () => {
+    const reasons = captureRefreshUnavailability({})
+    expect(reasons).toHaveLength(1)
+    expect(reasons[0]).toMatch(/NOT refreshed/)
+  })
+
+  it('names the actual cause, so the next reader does not re-derive it', () => {
+    const [reason] = captureRefreshUnavailability({})
+    expect(reason).toContain('SUPABASE_ACCESS_TOKEN')
+    expect(reason).toContain('production')
+    expect(reason).toContain('empty string')
+  })
+
+  // A skipped step and a failed step both leave the flag unset. Neither may
+  // read as a refreshed capture.
+  it.each([
+    ['empty', ''],
+    ['skipped-looking', 'skipped'],
+    ['truthy but wrong', 'true'],
+    ['numeric zero', '0'],
+    ['undefined', undefined],
+  ])('treats %s as not refreshed', (_label, value) => {
+    expect(captureRefreshUnavailability({ POSTURE_CAPTURE_REFRESHED: value })).toHaveLength(1)
+  })
+
+  it('defaults to not refreshed when given no environment at all', () => {
+    expect(captureRefreshUnavailability()).toHaveLength(1)
+  })
+
+  // The payoff: an unavailability reason must force UNVERIFIED even when the
+  // capture is fresh enough and every ratchet is satisfied.
+  it('makes an otherwise-clean evaluation UNVERIFIED', () => {
+    const base = {
+      capture: {
+        captured_at: new Date().toISOString(),
+        project_ref: 'test',
+        edgeFunctions: [],
+        views: [],
+        anonDefinerFunctions: [],
+      },
+      exemptions: {},
+      registry: { functions: [] },
+      deployAllowlist: {},
+      sourceCommitMs: () => null,
+      testEvidence: () => ({ exists: true, executable: true }),
+      nowMs: Date.now(),
+    }
+
+    const clean = evaluatePosture({ ...base, unavailable: [] })
+    expect(clean.stale).toBeNull()
+
+    const blind = evaluatePosture({
+      ...base,
+      unavailable: captureRefreshUnavailability({}),
+    })
+    expect(blind.stale).toBeTruthy()
+    expect(blind.stale).toMatch(/NOT refreshed/)
   })
 })
