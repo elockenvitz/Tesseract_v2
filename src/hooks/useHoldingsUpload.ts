@@ -27,8 +27,14 @@ export interface ParsedPosition {
   symbol: string
   shares: number
   price: number | null
-  /** The price cell exactly as the file held it. See the parse loop. */
-  raw_price: string | null
+  /**
+   * The price cell exactly as the file held it. See the parse loop.
+   *
+   * Optional so existing constructors of this type keep compiling; a consumer
+   * that needs it falls back to the parsed `price`, which loses only the
+   * missing-vs-invalid distinction this field exists to preserve.
+   */
+  raw_price?: string | null
   market_value: number | null
   cost_basis: number | null
   weight_pct: number | null

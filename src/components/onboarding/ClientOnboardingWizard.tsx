@@ -551,7 +551,7 @@ export function ClientOnboardingWizard() {
     setIsSubmitting(true)
 
     try {
-      let positions: { symbol: string; shares: number; price: number | null; market_value: number | null; cost_basis: number | null; weight_pct: number | null; sector: string | null }[]
+      let positions: { symbol: string; shares: number; price: number | null; raw_price?: string | null; market_value: number | null; cost_basis: number | null; weight_pct: number | null; sector: string | null }[]
 
       if (holdingsMode === 'template' && selectedTemplate) {
         // Third seeding site in this file, and it needs the same derivation as
