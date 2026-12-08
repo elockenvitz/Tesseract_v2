@@ -32,6 +32,8 @@
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
     "typecheck:all": "tsc -b --pretty false",
     "guard:types": "node scripts/typecheck-cards.mjs",
+    "guard:types:new": "node scripts/typecheck-new-diagnostics.mjs",
+    "guard:types:accept": "node scripts/typecheck-new-diagnostics.mjs --accept",
     "guard:ci": "node scripts/ci-integrity.mjs",
     "sec:edge-authz": "node scripts/edge-authz-guard.mjs",
     "guard:gallery": "node scripts/gallery-purity.mjs",
