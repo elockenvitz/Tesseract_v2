@@ -47,6 +47,7 @@ import { fetchLatestBenchmarkWeights } from '../lib/holdings/benchmark-latest-qu
    price rather than to the literal 100 this page used to invent. */
 import { fetchLatestCloses, fetchLatestClosesForAssets, LATEST_CLOSE_WINDOW_DAYS } from '../lib/market-data/latest-closes'
 import { buildBaselineHoldings } from '../lib/trade-lab/baseline-holdings'
+import { weightDisclosure } from '../lib/trade-lab/weight-disclosure'
 import { assetPriceForVariant, type PriceProvenanceMap } from '../lib/trade-lab/variant-price'
 
 /**
@@ -5333,9 +5334,39 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
                       </div>
                       {/* Derived outputs */}
                       <div className="px-2.5 pt-1 pb-2 flex items-baseline gap-3 text-[12px]">
-                        {c.target_weight != null && (
-                          <span className="font-semibold text-gray-900 dark:text-white">{c.target_weight.toFixed(2)}%</span>
-                        )}
+                        {/*
+                          This card is labelled "Simulation Result" and used to
+                          print `target_weight`, which is the INSTRUCTION. The
+                          weight the position actually reaches is a different
+                          number -- share rounding, plus the pro-forma effect
+                          of an execution price that differs from the valuation
+                          price -- and the engine has always computed it.
+
+                          So the result slot now shows the result. The
+                          instruction stays visible beside it when the two
+                          would print differently, because a reader comparing
+                          what they asked for against what they got needs both.
+                        */}
+                        {(() => {
+                          const wd = weightDisclosure(c.target_weight, c.achieved_weight)
+                          if (c.target_weight == null) return null
+                          if (!wd || !wd.diverges) {
+                            return (
+                              <span className="font-semibold text-gray-900 dark:text-white">{c.target_weight.toFixed(2)}%</span>
+                            )
+                          }
+                          return (
+                            <span className="flex items-baseline gap-1">
+                              <span className="font-semibold text-gray-900 dark:text-white">{wd.achieved.toFixed(2)}%</span>
+                              <span
+                                className="text-[10px] font-medium text-gray-500 dark:text-gray-400"
+                                title={`Reaches ${wd.achieved.toFixed(2)}% against an instructed ${wd.instructed.toFixed(2)}%, after share rounding and the execution price.`}
+                              >
+                                vs {wd.instructed.toFixed(2)}% asked
+                              </span>
+                            </span>
+                          )
+                        })()}
                         {c.notional_value != null && c.notional_value !== 0 && (
                           <span className="font-medium text-gray-600 dark:text-gray-300">{fmtNotional(c.notional_value)}</span>
                         )}
@@ -7687,6 +7718,27 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
                           <div className="text-gray-500 dark:text-gray-400">Target weight</div>
                           <div className="font-semibold text-gray-900 dark:text-white">{c.target_weight.toFixed(2)}%</div>
                         </>}
+                        {/*
+                          "Target weight" above is an accurate label -- it is
+                          the target. But this is the dialog that commits the
+                          trade, and at that moment the number that matters is
+                          the one the book will actually hold. Shown only when
+                          it would print differently, so an exact match does
+                          not add a second identical row.
+                        */}
+                        {(() => {
+                          const wd = weightDisclosure(c.target_weight, c.achieved_weight)
+                          if (!wd || !wd.diverges) return null
+                          return <>
+                            <div className="text-gray-500 dark:text-gray-400">Achieved weight</div>
+                            <div
+                              className="font-semibold text-amber-700 dark:text-amber-400"
+                              title="After share rounding and the execution price. A target is not achieved merely because it was instructed."
+                            >
+                              {wd.achieved.toFixed(2)}%
+                            </div>
+                          </>
+                        })()}
                         {c.notional_value != null && c.notional_value !== 0 && <>
                           <div className="text-gray-500 dark:text-gray-400">Notional</div>
                           <div className="font-medium text-gray-700 dark:text-gray-200">
@@ -7778,6 +7830,27 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
                           <div className="text-gray-500 dark:text-gray-400">Target weight</div>
                           <div className="font-semibold text-gray-900 dark:text-white">{c.target_weight.toFixed(2)}%</div>
                         </>}
+                        {/*
+                          "Target weight" above is an accurate label -- it is
+                          the target. But this is the dialog that commits the
+                          trade, and at that moment the number that matters is
+                          the one the book will actually hold. Shown only when
+                          it would print differently, so an exact match does
+                          not add a second identical row.
+                        */}
+                        {(() => {
+                          const wd = weightDisclosure(c.target_weight, c.achieved_weight)
+                          if (!wd || !wd.diverges) return null
+                          return <>
+                            <div className="text-gray-500 dark:text-gray-400">Achieved weight</div>
+                            <div
+                              className="font-semibold text-amber-700 dark:text-amber-400"
+                              title="After share rounding and the execution price. A target is not achieved merely because it was instructed."
+                            >
+                              {wd.achieved.toFixed(2)}%
+                            </div>
+                          </>
+                        })()}
                         {c.notional_value != null && c.notional_value !== 0 && <>
                           <div className="text-gray-500 dark:text-gray-400">Notional</div>
                           <div className="font-medium text-gray-700 dark:text-gray-200">
