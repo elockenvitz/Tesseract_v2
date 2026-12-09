@@ -909,6 +909,12 @@ export interface BatchNormalizationInput {
   asset_id: string
   current_position: CurrentPosition | null
   active_weight_config: ActiveWeightConfig | null
+  /**
+   * Per asset, because each position's baseline carries its own price. See
+   * `valuation_price` on `NormalizationContext`. Omitted means "same as the
+   * execution price for this asset".
+   */
+  valuation_price?: number | null
 }
 
 export interface BatchNormalizationResult {
@@ -954,6 +960,7 @@ export function normalizeSizingBatch(
       current_position: input.current_position,
       portfolio_total_value,
       price,
+      valuation_price: input.valuation_price ?? null,
       rounding_config,
       active_weight_config: input.active_weight_config,
       has_benchmark,

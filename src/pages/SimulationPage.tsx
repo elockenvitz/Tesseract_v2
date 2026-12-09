@@ -2544,6 +2544,13 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
         bookPrice: holding?.price,
         bookAsOf: holding?.as_of,
       }),
+      /*
+       * The basis `baseline_total_value` and `currentPosition.weight` are in.
+       * This is the PERSISTED path -- it writes `lab_variants.computed`, which
+       * is what the pro-forma table renders, so omitting it here is what left
+       * the stored row computed in two prices.
+       */
+      valuationPrice: holding?.price ?? null,
       portfolioTotalValue: simulation.baseline_total_value || 0,
       roundingConfig: { lot_size: 1, min_lot_behavior: 'round', round_direction: 'toward_zero' },
       activeWeightConfig: getActiveWeightConfig(assetId),
@@ -2933,6 +2940,8 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
             bookPrice: holding?.price,
             bookAsOf: holding?.as_of,
           }),
+          // Same basis as the create path above; the update persists `computed` too.
+          valuationPrice: holding?.price ?? null,
           portfolioTotalValue: simulation.baseline_total_value || 0,
           roundingConfig: { lot_size: 1, min_lot_behavior: 'round', round_direction: 'toward_zero' },
           activeWeightConfig: getActiveWeightConfig(assetId),
