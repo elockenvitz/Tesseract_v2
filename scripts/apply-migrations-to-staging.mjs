@@ -26,6 +26,7 @@
 import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { refuseProductionRef } from './lib/production-ref-guard.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
@@ -98,6 +99,13 @@ async function main() {
     console.error('would replay every migration against a populated DB.')
     process.exit(1)
   }
+
+  /*
+   * And refusing to default was never enough: the check above only rejected
+   * an EMPTY ref, so supplying the production one explicitly sailed through
+   * the very message warning against it.
+   */
+  refuseProductionRef(projectRef, 'replay every migration against the live database')
 
   const token = await getAccessToken()
   if (!token) {
