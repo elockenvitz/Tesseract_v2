@@ -18,6 +18,7 @@ import {
   nextBaseline,
   isRuntimeCritical,
   describeFingerprint,
+  normalizeMessagePaths,
   RUNTIME_CRITICAL_CODES,
 } from '../lib/ts-diagnostics.mjs'
 
@@ -319,5 +320,65 @@ describe('accept produces a reviewable baseline', () => {
     ])
     const files = Object.keys(baseline).map(k => k.split('\u0000')[0])
     expect(files).toEqual([...files].sort())
+  })
+})
+
+/*
+ * ── The baseline must not be bound to the machine that captured it ────────
+ *
+ * The first CI run of `guard:types:new` failed on three TS2694 reported as
+ * three NEW and three paid down, with the total unchanged at 8418. Their
+ * messages embed the resolved module path, ABSOLUTE:
+ *
+ *   on the runner   '"/home/runner/work/Tesseract_v2/Tesseract_v2/src/lib/chartData"'
+ *   on the laptop   '"C:/dev/_wt-cta/src/lib/chartData"'
+ *
+ * Same file, same code, same defect, different fingerprint. Without this the
+ * baseline works only where it was captured -- and not merely per OS: every
+ * git worktree has a different absolute path, and this repo has thirty.
+ */
+describe('a fingerprint survives the checkout moving', () => {
+  const RUNNER = 'Namespace \'"/home/runner/work/Tesseract_v2/Tesseract_v2/src/lib/chartData"\' has no exported member \'ChartEvent\'.'
+  const LAPTOP = 'Namespace \'"C:/dev/_wt-cta/src/lib/chartData"\' has no exported member \'ChartEvent\'.'
+  const WINSEP = 'Namespace \'"C:\\dev\\_wt-cta\\src\\lib\\chartData"\' has no exported member \'ChartEvent\'.'
+
+  it('gives the Linux runner and this laptop the SAME fingerprint', () => {
+    expect(fingerprint(diag('src/lib/fundamentalData.ts', 9, 'TS2694', RUNNER)))
+      .toBe(fingerprint(diag('src/lib/fundamentalData.ts', 9, 'TS2694', LAPTOP)))
+  })
+
+  it('also collapses Windows separators inside the message', () => {
+    expect(fingerprint(diag('src/lib/fundamentalData.ts', 9, 'TS2694', WINSEP)))
+      .toBe(fingerprint(diag('src/lib/fundamentalData.ts', 9, 'TS2694', RUNNER)))
+  })
+
+  it('rewrites to repo-relative, keeping the whole path below the root', () => {
+    expect(normalizeMessagePaths(RUNNER)).toContain('src/lib/chartData')
+    expect(normalizeMessagePaths(RUNNER)).not.toContain('/home/runner')
+    expect(normalizeMessagePaths(RUNNER)).not.toContain('Tesseract_v2/Tesseract_v2')
+  })
+
+  /*
+   * The three that keep this from becoming the "normalization" the module
+   * header warns against. A rewrite that collapsed real differences would
+   * hide the very defect the guard exists to catch.
+   */
+  it('does NOT collapse two different modules into one fingerprint', () => {
+    const a = diag('src/x.ts', 1, 'TS2694', 'Namespace \'"/runner/src/lib/chartData"\' has no exported member \'E\'.')
+    const b = diag('src/x.ts', 1, 'TS2694', 'Namespace \'"/runner/src/lib/otherData"\' has no exported member \'E\'.')
+    expect(fingerprint(a)).not.toBe(fingerprint(b))
+  })
+
+  it('does NOT touch identifiers, which carry the substance', () => {
+    expect(normalizeMessagePaths("Cannot find name 'totalValue'."))
+      .toBe("Cannot find name 'totalValue'.")
+    expect(fingerprint(diag('src/a.ts', 1, 'TS2304', "Cannot find name 'totalValue'.")))
+      .not.toBe(fingerprint(diag('src/a.ts', 1, 'TS2304', "Cannot find name 'baseline'.")))
+  })
+
+  it('leaves a path it cannot anchor exactly as tsc printed it', () => {
+    // No known top-level directory, so nothing is guessed at.
+    const msg = "Cannot find module '/usr/lib/node_modules_elsewhere/thing'."
+    expect(normalizeMessagePaths(msg)).toBe(msg)
   })
 })

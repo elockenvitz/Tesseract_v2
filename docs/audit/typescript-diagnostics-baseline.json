@@ -1,7 +1,7 @@
 {
   "note": "Known TypeScript diagnostics, keyed by file+code+message and counted. Regenerate ONLY with `npm run guard:types:accept`, and expect the diff to be reviewed: a growing baseline is new debt, not a formality. Runtime-critical codes (TS2304, TS2552, TS2448, TS2454, TS2663, TS2693) are refused and can never appear here.",
   "project": "tsconfig.app.json",
-  "capturedAt": "2026-12-09T13:36:18.686Z",
+  "capturedAt": "2026-12-09T13:49:28.609Z",
   "total": 8418,
   "diagnostics": {
     "src/App.tsx\u0000TS6133\u0000'supabase' is declared but its value is never read.": 1,
@@ -3401,7 +3401,7 @@
     "src/lib/financial-data/providers/iex-cloud.ts\u0000TS2783\u0000'name' is specified more than once, so this usage will be overwritten.": 1,
     "src/lib/financial-data/providers/iex-cloud.ts\u0000TS6133\u0000'symbol' is declared but its value is never read.": 1,
     "src/lib/financial-data/providers/yahoo-finance.ts\u0000TS2783\u0000'name' is specified more than once, so this usage will be overwritten.": 1,
-    "src/lib/fundamentalData.ts\u0000TS2694\u0000Namespace '\"C:/dev/_wt-cta/src/lib/chartData\"' has no exported member 'ChartEvent'.": 3,
+    "src/lib/fundamentalData.ts\u0000TS2694\u0000Namespace '\"src/lib/chartData\"' has no exported member 'ChartEvent'.": 3,
     "src/lib/holdings/__tests__/benchmark-latest-query.test.ts\u0000TS6133\u0000'fake' is declared but its value is never read.": 1,
     "src/lib/invites.ts\u0000TS2345\u0000Argument of type '{ p_org_id: string; }' is not assignable to parameter of type 'undefined'.": 1,
     "src/lib/invites.ts\u0000TS2345\u0000Argument of type '{ p_token: string; }' is not assignable to parameter of type 'undefined'.": 2,
