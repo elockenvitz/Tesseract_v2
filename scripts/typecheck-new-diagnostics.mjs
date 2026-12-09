@@ -35,6 +35,7 @@ import {
   describeFingerprint,
   RUNTIME_CRITICAL_CODES,
 } from './lib/ts-diagnostics.mjs'
+import { parseTscOutput, assessTscCompletion } from './lib/tsc-report.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..')
@@ -51,15 +52,37 @@ const PROJECT = 'tsconfig.app.json'
  * diagnostics, and "no diagnostics" must never read the same as "no
  * diagnostics could be collected".
  *
- * The discriminator: a real run always emits a `Found N errors` summary.
+ * The discriminator is NOT a summary line. An earlier version of this script
+ * looked for `Found N errors`, and that was wrong: with `--pretty` off --
+ * the default whenever stdout is not a TTY, so always in CI and always under
+ * a redirect -- tsc prints the diagnostic lines and NO summary. The check
+ * therefore fired on every real run and refused to write a baseline.
+ *
+ * It failed closed, which is the right direction to be wrong in. But it was
+ * a second, weaker completion heuristic invented next to a working one.
+ * `scripts/lib/tsc-report.mjs` already owns this question for the repo-wide
+ * ratchet and answers it far better: grammar diagnostics (TypeScript reports
+ * those INSTEAD of type errors, so one syntax error silently empties the
+ * whole result), compiler configuration and resolution errors, and a floor on
+ * the number of source files tsc actually listed.
+ *
+ * Two completion authorities would eventually disagree, and the one that
+ * disagreed quietly is the one that would still be trusted. So use that one.
+ * `--listFiles` is what the file-count floor needs.
  */
 function runTsc() {
+  const args = [
+    resolve(ROOT, 'node_modules/typescript/lib/tsc.js'),
+    '-p', PROJECT,
+    '--noEmit',
+    '--listFiles',
+  ]
   try {
-    const stdout = execFileSync(
-      process.execPath,
-      [resolve(ROOT, 'node_modules/typescript/lib/tsc.js'), '-p', PROJECT, '--noEmit'],
-      { cwd: ROOT, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
-    )
+    const stdout = execFileSync(process.execPath, args, {
+      cwd: ROOT,
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+    })
     return { stdout, status: 0 }
   } catch (err) {
     if (err.status == null) {
@@ -70,9 +93,8 @@ function runTsc() {
   }
 }
 
-function looksLikeARealRun(stdout) {
-  return /Found \d+ errors?/.test(stdout) || /^\s*$/.test(stdout)
-}
+/** Same floor as the repo-wide ratchet: fewer listed files means no program. */
+const MIN_FILES = 2200
 
 function loadBaseline() {
   if (!existsSync(BASELINE)) return null
@@ -96,13 +118,17 @@ function main() {
     console.error(`FAIL: tsc did not run: ${fatal}`)
     process.exit(1)
   }
-  if (!looksLikeARealRun(stdout)) {
-    // The behaviour test 5 asks for: a crashed run must not read as clean.
-    console.error('FAIL: tsc produced no error summary, so this run type-checked nothing.')
+  // Behaviour 5: a crashed run must not read as clean. Delegated to the
+  // repo's existing completion authority rather than guessed at here.
+  const report = parseTscOutput(stdout)
+  const incomplete = assessTscCompletion(report, { minFiles: MIN_FILES })
+  if (incomplete.length > 0) {
+    console.error('FAIL: this run did not type-check the repository.')
     console.error('A run that collected no diagnostics is NOT a run with no diagnostics.')
-    console.error(stdout.split('\n').slice(0, 20).join('\n'))
+    for (const problem of incomplete) console.error(`  ${problem}`)
     process.exit(1)
   }
+  console.log(`  source files listed: ${report.files.length}`)
 
   const current = parseDiagnostics(stdout)
   console.log(`  diagnostics parsed: ${current.length}`)
