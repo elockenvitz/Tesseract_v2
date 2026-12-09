@@ -335,7 +335,22 @@ jobs:
             echo "::error::Expected at least 15 TypeScript files under supabase/functions, found $count. Either the layout moved or this gate is about to check nothing."
             exit 2
           fi
-          xargs -a /tmp/edge-files.txt deno check --no-lock
+          # `--node-modules-dir=auto` is required and is NOT about our code.
+          # Without it the first run died resolving a transitive TYPE:
+          #
+          #   error: Failed resolving types. Could not find a matching package
+          #   for 'npm:openai@^4.52.5' in the node_modules directory
+          #     at .../@supabase/functions-js/2.120.0/src/edge-runtime.d.ts:192
+          #
+          # That is Supabase's own `edge-runtime.d.ts` referencing an npm
+          # package for a type declaration. The flag lets Deno materialise it.
+          #
+          # Passed on the command line on purpose, rather than adding a
+          # `supabase/functions/deno.json` with `nodeModulesDir: "auto"`. A
+          # deno.json in that directory is read by the Supabase CLI at deploy
+          # time, and edge deploy drift is already a known problem here -- a
+          # CI-only flag cannot change how anything deploys.
+          xargs -a /tmp/edge-files.txt deno check --no-lock --node-modules-dir=auto
 
   policy-guard:
     name: Tenant policy guard
