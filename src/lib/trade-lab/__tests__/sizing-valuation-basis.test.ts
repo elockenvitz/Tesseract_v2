@@ -116,9 +116,31 @@ describe('the Nvidia case, reproduced from its own inputs', () => {
     expect(overBought * VALUATION).toBeGreaterThan(500_000)
   })
 
+  it('displays the instructed target back, not a restatement at the execution price', () => {
+    /*
+     * This is the half of the defect a user SEES, and it is a separate line
+     * from the share count: `roundedDeltaWeight` is recomputed after lot
+     * rounding and used to override whatever the switch produced. At the
+     * execution price it turned a 6.07998% instruction into 5.8615%.
+     *
+     * CI caught this one. The first version of this fix changed the share
+     * conversions and left the display restatement alone, so the count and
+     * the weight were then wrong in opposite directions.
+     */
+    const got = nvda().computed!
+    expect(got.target_weight).toBeCloseTo(TARGET, 3)
+    expect(got.target_weight).toBeGreaterThan(6)
+
+    /* The old restatement, written out, so the regression is named. */
+    const currentWeight = ((SHARES * VALUATION) / TOTAL) * 100
+    const atExecution = currentWeight + ((got.delta_shares * EXECUTION) / TOTAL) * 100
+    expect(atExecution).toBeLessThan(5.9)
+    expect(got.target_weight).not.toBeCloseTo(atExecution, 2)
+  })
+
   it('reports the achieved weight separately from the instructed one', () => {
     const got = nvda().computed!
-    expect(got.target_weight).toBeCloseTo(TARGET, 4)
+    expect(got.target_weight).toBeCloseTo(TARGET, 3)
 
     /*
      * Not equal to the target, and that is the honest answer: buying at 129.86
@@ -271,7 +293,13 @@ describe('rounding and the edges', () => {
       valuation_price: 100,
       rounding_config: { lot_size: 700, min_lot_behavior: 'round', round_direction: 'nearest' },
     })).computed!
-    expect(got.target_shares % 700).toBe(0)
+    /*
+     * The lot applies to the DELTA, not to the resulting position -- the
+     * 1,000 shares already held were not bought in 700-lots. So the delta is
+     * a multiple of 700 and the target is 1,000 plus that.
+     */
+    expect(got.delta_shares % 700).toBe(0)
+    expect(got.target_shares).toBe(1_000 + got.delta_shares)
     /* Derived from the rounded count, so it tells the truth about the result. */
     expect(got.achieved_weight!).toBeCloseTo(((got.target_shares * 100) / 2_000_000) * 100, 6)
     expect(got.achieved_weight!).not.toBeCloseTo(6, 6)

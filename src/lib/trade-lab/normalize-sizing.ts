@@ -805,8 +805,21 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
 
   const roundedTargetShares = currentShares + roundedDeltaShares
 
-  // Recompute weight with rounded shares
-  const roundedDeltaWeight = (roundedDeltaShares * priceValue / portfolio_total_value) * 100
+  /*
+   * Recompute weight with rounded shares -- at the VALUATION price.
+   *
+   * This line is the half of the defect a user actually sees. It overrides
+   * whatever the switch above computed, so until it was fixed the DISPLAYED
+   * target weight was restated at the execution price: a 6.07998% instruction
+   * came back as 5.8615% because `roundedDeltaShares` was multiplied by
+   * 129.86 against a denominator measured at 138.81. The share count and the
+   * displayed weight were wrong in opposite directions, which is why the row
+   * could not be made to reconcile from any single price.
+   *
+   * `currentWeight` is a valuation-basis ratio, so the term added to it must
+   * be one as well.
+   */
+  const roundedDeltaWeight = (roundedDeltaShares * valuationPrice / portfolio_total_value) * 100
   const roundedTargetWeight = currentWeight + roundedDeltaWeight
 
   // v3: Detect direction conflict using shares_change (rounded delta shares)
