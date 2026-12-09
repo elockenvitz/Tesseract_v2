@@ -47,6 +47,7 @@
     "audit:price-basis:selftest": "node scripts/audit-price-basis-mismatch.mjs --self-test",
     "guard:tdz": "node scripts/lint-mobile-ratchet.mjs",
     "guard:unit": "node scripts/unit-guard.mjs",
+    "guard:dates": "node scripts/guard-dates.mjs",
     "guard:social-preview": "node scripts/guard-social-preview.mjs",
     "guard:favicon": "node scripts/guard-favicon.mjs",
     "guard:selftest": "node scripts/guard-selftest.mjs",
