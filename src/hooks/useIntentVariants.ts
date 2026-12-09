@@ -133,6 +133,12 @@ export function useIntentVariants(options: UseIntentVariantsOptions = {}) {
         active_weight: number | null
       } | null
       price: AssetPrice
+      /**
+       * The price `portfolioTotalValue` and `currentPosition.weight` were
+       * measured at, when the execution `price` above is a fresher
+       * observation. Omitted means the two are the same price.
+       */
+      valuationPrice?: number | null
       portfolioTotalValue: number
       roundingConfig: RoundingConfig
       activeWeightConfig?: ActiveWeightConfig | null
@@ -155,6 +161,7 @@ export function useIntentVariants(options: UseIntentVariantsOptions = {}) {
         portfolioId,
         currentPosition: params.currentPosition,
         price: params.price,
+        valuationPrice: params.valuationPrice ?? null,
         portfolioTotalValue: params.portfolioTotalValue,
         roundingConfig: params.roundingConfig,
         activeWeightConfig: params.activeWeightConfig,
@@ -212,6 +219,12 @@ export function useIntentVariants(options: UseIntentVariantsOptions = {}) {
         active_weight: number | null
       } | null
       price: AssetPrice
+      /**
+       * The price `portfolioTotalValue` and `currentPosition.weight` were
+       * measured at, when the execution `price` above is a fresher
+       * observation. Omitted means the two are the same price.
+       */
+      valuationPrice?: number | null
       portfolioTotalValue: number
       roundingConfig: RoundingConfig
       activeWeightConfig?: ActiveWeightConfig | null
@@ -231,6 +244,7 @@ export function useIntentVariants(options: UseIntentVariantsOptions = {}) {
         },
         currentPosition: params.currentPosition,
         price: params.price,
+        valuationPrice: params.valuationPrice ?? null,
         portfolioTotalValue: params.portfolioTotalValue,
         roundingConfig: params.roundingConfig,
         activeWeightConfig: params.activeWeightConfig,
@@ -336,6 +350,12 @@ export function useIntentVariants(options: UseIntentVariantsOptions = {}) {
         cost_basis: number | null
         active_weight: number | null
       }>
+      /**
+       * Per asset, the price its `positions` weight and the portfolio total
+       * were measured at. Omitted, or missing an entry, falls back to that
+       * asset's execution price.
+       */
+      valuationPrices?: Map<string, number> | null
       portfolioTotalValue: number
       roundingConfig: RoundingConfig
       hasBenchmark: boolean
@@ -347,6 +367,7 @@ export function useIntentVariants(options: UseIntentVariantsOptions = {}) {
         viewId: viewId ?? undefined,
         prices: params.prices,
         positions: params.positions,
+        valuationPrices: params.valuationPrices ?? null,
         portfolioTotalValue: params.portfolioTotalValue,
         roundingConfig: params.roundingConfig,
         hasBenchmark: params.hasBenchmark,

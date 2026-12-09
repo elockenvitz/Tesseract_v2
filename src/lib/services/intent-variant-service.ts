@@ -83,6 +83,16 @@ export interface CreateVariantParams {
     active_weight: number | null
   } | null
   price: AssetPrice
+  /**
+   * The price `portfolioTotalValue` and `currentPosition.weight` were measured
+   * at, where it differs from the execution `price` above.
+   *
+   * This is the PERSISTED sizing path: it writes `lab_variants.computed`,
+   * which is what the pro-forma table renders. Without it the stored row is
+   * computed in two bases. See `valuation_price` on `NormalizationContext`.
+   * Omitted means "same as `price`", which is the historical behaviour.
+   */
+  valuationPrice?: number | null
   portfolioTotalValue: number
   roundingConfig: RoundingConfig
   activeWeightConfig?: ActiveWeightConfig | null
@@ -100,6 +110,8 @@ export interface UpdateVariantParams {
     active_weight: number | null
   } | null
   price: AssetPrice
+  /** See `CreateVariantParams.valuationPrice`. Same contract on update. */
+  valuationPrice?: number | null
   portfolioTotalValue: number
   roundingConfig: RoundingConfig
   activeWeightConfig?: ActiveWeightConfig | null
@@ -117,6 +129,14 @@ export interface RevalidateVariantsParams {
     cost_basis: number | null
     active_weight: number | null
   }>
+  /**
+   * Per asset, the price its `positions` weight and the portfolio total were
+   * measured at. Keyed by `asset_id`, like `prices` and `positions`.
+   *
+   * Omitted, or missing an entry, means "same as the execution price for that
+   * asset" -- the historical single-basis behaviour.
+   */
+  valuationPrices?: Map<string, number> | null
   portfolioTotalValue: number
   roundingConfig: RoundingConfig
   hasBenchmark: boolean
@@ -210,6 +230,13 @@ export async function createVariant(params: CreateVariantParams): Promise<Intent
     current_position: currentPosition ?? null,
     portfolio_total_value: portfolioTotalValue,
     price,
+    // The basis the total and the current weight were measured in. Omitted by
+    // a caller with one price, which reproduces the single-basis behaviour.
+    //
+    // Removing this line makes `variant-persists-one-basis.test.ts` fail with
+    // 76,835 shares against 71,881 and an achieved weight of 5.9064% -- the
+    // exact figures the production row showed. Verified by injection.
+    valuation_price: params.valuationPrice ?? null,
     rounding_config: roundingConfig,
     active_weight_config: activeWeightConfig ?? null,
     has_benchmark: hasBenchmark,
@@ -368,6 +395,9 @@ export async function updateVariant(params: UpdateVariantParams): Promise<Intent
     current_position: currentPosition ?? existing.current_position,
     portfolio_total_value: portfolioTotalValue,
     price,
+    // See createVariant. The update path persists `computed` too, so it needs
+    // the same basis or an edit silently re-sizes the row in two prices.
+    valuation_price: params.valuationPrice ?? null,
     rounding_config: roundingConfig,
     active_weight_config: activeWeightConfig ?? existing.active_weight_config,
     has_benchmark: hasBenchmark,
@@ -758,6 +788,8 @@ export async function revalidateVariants(
     asset_id: v.asset_id,
     current_position: positions.get(v.asset_id) ?? v.current_position,
     active_weight_config: v.active_weight_config,
+    // The basis this asset's weight and the portfolio total were measured in.
+    valuation_price: params.valuationPrices?.get(v.asset_id) ?? null,
   }))
 
   // Batch normalize
