@@ -205,3 +205,52 @@ the aggregate rather than one symbol at a time, so it is a day of work, not
 an afternoon.
 
 **Exact action.** Tell me which of the two you want and I will build it.
+
+---
+
+## 7. Make the Edge Function check blocking — `NEEDS A SETTING CHANGE`
+
+**The issue.** Until today the Edge Functions had **no static validation of
+any kind** — no Deno in `package.json`, no deno step in any workflow, no
+`deno.json`. Fifteen functions holding `service_role` clients, serving as the
+authorization boundary for cron and webhook traffic, and nothing had ever
+typechecked a line of them.
+
+`Edge functions (Deno)` now runs on every PR and ratchets at 53 errors: the
+count may fall, and the 54th fails the build.
+
+**It has already paid for itself.** On its first run it found 54 errors, one
+of which was a real data-integrity defect: `holdings-api` called `.catch()` on
+a `PostgrestFilterBuilder`, which has no `catch`. The upload API was returning
+**HTTP 500 after committing the positions**, so a retrying client double-wrote
+holdings. Fixed in #464, which is why the ceiling is 53 and not 54.
+
+**Why I cannot resolve it.** It runs, and it goes red when it should — but it
+is **not a required check**, so a PR can merge past it. Making it required is
+a branch-protection change, and I am not authorized to change branch
+protection.
+
+Note the contrast with the other gate added today. `guard:types:new` became
+blocking with no action from you, because it went *inside* the already-required
+`Type check (cards)` job. This one cannot: it needs the Deno toolchain, and
+bolting a Deno install onto that job would couple two unrelated gates and slow
+the one that already blocks.
+
+**Recommended action.** Add it to the required set. It is proven non-vacuous:
+I injected one type error, pushed, and it failed with `rose to 55, above the
+ceiling of 54`. The injection and its revert are both in #463's history, so
+the proof is auditable rather than described.
+
+**Alternative.** Leave it advisory. It still shows red on the PR; it just
+cannot stop a merge.
+
+**Consequence of deferring.** The most privileged code in the system keeps a
+gate that can be walked past. Today's defect is the argument for closing that:
+a false 500 on a holdings ingestion endpoint, and nothing else in the system
+would have caught it.
+
+**Cost.** $0. Roughly a minute of CI per PR.
+
+**Exact action.** In GitHub branch protection for `main`, add
+**`Edge functions (Deno)`** to the required status checks. The five existing
+required names are unchanged.
