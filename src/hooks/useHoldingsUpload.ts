@@ -7,6 +7,11 @@ import {
   recordReconciliationRun,
 } from '../lib/services/trade-reconciliation-service'
 import { summarizeSnapshotRows } from '../lib/pilot/holdings-ingest-contract'
+import {
+  writeHoldingsSnapshot,
+  describeWriteFailure,
+  HoldingsSnapshotConflictError,
+} from '../lib/services/holdings-snapshot-write'
 
 // ─── Types ────────────────────────────────────────────────────
 
@@ -254,12 +259,21 @@ export function useHoldingsUpload(portfolioId: string | undefined) {
       source = 'manual_upload',
       filename,
       configId,
+      replaceExisting,
     }: {
       positions: ParsedPosition[]
       snapshotDate: string
       source?: string
       filename: string
       configId?: string
+      /**
+       * Replace holdings that already exist for this portfolio and date.
+       * Left out, an existing snapshot is reported back as a
+       * `HoldingsSnapshotConflictError` rather than overwritten, because
+       * replacing one can discard position changes that executed trades made
+       * in place. See `holdings-snapshot-write`.
+       */
+      replaceExisting?: boolean
     }) => {
       if (!user?.id || !currentOrgId || !portfolioId) throw new Error('Missing context')
 
@@ -290,26 +304,9 @@ export function useHoldingsUpload(portfolioId: string | undefined) {
       const warnings = summary.warnings
       const totalMarketValue = summary.totalMarketValue
 
-      // Create snapshot
-      const { data: snapshot, error: snapErr } = await supabase
-        .from('portfolio_holdings_snapshots')
-        .insert({
-          portfolio_id: portfolioId,
-          organization_id: currentOrgId,
-          snapshot_date: snapshotDate,
-          source,
-          total_market_value: totalMarketValue || null,
-          total_positions: resolved.length,
-          uploaded_by: user.id,
-        })
-        .select('id')
-        .single()
-
-      if (snapErr) throw snapErr
-
-      // Bulk insert positions
+      // `snapshot_id` is filled in by writeHoldingsSnapshot, which owns the
+      // row it belongs to.
       const positionRows = resolved.map(p => ({
-        snapshot_id: snapshot.id,
         portfolio_id: portfolioId,
         organization_id: currentOrgId,
         asset_id: p.asset_id,
@@ -323,30 +320,73 @@ export function useHoldingsUpload(portfolioId: string | undefined) {
         asset_class: p.asset_class,
       }))
 
-      // Surfaced only once the scanner stopped reading the next query's filter
-      // as this one's.
-      // org-scope-exempt: organization_id is derived by
-      // trg_enforce_holdings_position_org_id from the portfolio.
-      const { error: posErr } = await supabase
-        .from('portfolio_holdings_positions')
-        .insert(positionRows)
-
-      if (posErr) throw posErr
-
-      // Log the upload
-      await supabase.from('holdings_upload_log').insert({
-        organization_id: currentOrgId,
-        portfolio_id: portfolioId,
-        snapshot_id: snapshot.id,
-        config_id: configId || null,
-        filename,
-        snapshot_date: snapshotDate,
-        positions_count: resolved.length,
-        warnings,
-        // Derived, not asserted. See summarizeSnapshotRows.
-        status: summary.status,
-        uploaded_by: user.id,
+      // The snapshot and its positions, including what to do when this
+      // portfolio and date already have holdings. This used to be a plain
+      // `.insert()` on the snapshot, which meant a second upload for the same
+      // date showed the raw unique-constraint message, and a half-finished
+      // first attempt blocked the date permanently. See
+      // `holdings-snapshot-write` for the whole of why.
+      const write = await writeHoldingsSnapshot({
+        portfolioId,
+        organizationId: currentOrgId,
+        snapshotDate,
+        source,
+        uploadedBy: user.id,
+        totalMarketValue,
+        totalPositions: resolved.length,
+        positionRows,
+        replaceExisting,
       })
+
+      if (!write.ok) {
+        const message = describeWriteFailure(write)
+        // A conflict is a question for the person uploading, so it carries
+        // the facts needed to ask it. Everything else is a plain failure.
+        if (write.reason === 'conflict') {
+          throw new HoldingsSnapshotConflictError(write.conflict, message)
+        }
+        throw new Error(message)
+      }
+
+      const snapshotId = write.snapshotId
+
+      /*
+       * Log the upload.
+       *
+       * The error was previously discarded, so a rejected audit row looked
+       * identical to a written one from here. That matters: production holds
+       * 29 snapshots carrying an `uploaded_by` and ZERO rows in this table,
+       * and with the error thrown away there is no way to tell from the code
+       * whether those uploads were logged and lost or never logged at all.
+       *
+       * Still non-blocking. The snapshot is committed and the upload really
+       * did succeed; a missing audit row must not be reported to the user as
+       * a failed upload. That is the mistake corrected in `holdings-api`,
+       * where the same "non-blocking" line turned a successful upload into an
+       * HTTP 500. Read the error, record it, carry on.
+       */
+      const { error: uploadLogError } = await supabase
+        .from('holdings_upload_log')
+        .insert({
+          organization_id: currentOrgId,
+          portfolio_id: portfolioId,
+          snapshot_id: snapshotId,
+          config_id: configId || null,
+          filename,
+          snapshot_date: snapshotDate,
+          positions_count: resolved.length,
+          warnings,
+          // Derived, not asserted. See summarizeSnapshotRows.
+          status: summary.status,
+          uploaded_by: user.id,
+        })
+
+      if (uploadLogError) {
+        console.error(
+          '[HoldingsUpload] audit log row was NOT written (upload itself succeeded):',
+          uploadLogError.message,
+        )
+      }
 
       // Reconcile accepted trades since the previous snapshot. The service
       // gates on portfolios.holdings_source internally and no-ops for paper
@@ -356,7 +396,7 @@ export function useHoldingsUpload(portfolioId: string | undefined) {
       let reconcileResult: Awaited<ReturnType<typeof reconcilePortfolioSnapshot>> | null = null
       const reconcileStartedAt = new Date().toISOString()
       try {
-        reconcileResult = await reconcilePortfolioSnapshot(portfolioId, snapshot.id)
+        reconcileResult = await reconcilePortfolioSnapshot(portfolioId, snapshotId)
       } catch (e) {
         console.warn('[HoldingsUpload] Reconciliation threw after upload', e)
       }
@@ -379,10 +419,14 @@ export function useHoldingsUpload(portfolioId: string | undefined) {
       }
 
       return {
-        snapshotId: snapshot.id,
+        snapshotId,
         positionsCount: resolved.length,
         warnings,
         reconciliation: reconcileResult,
+        /** True when this upload replaced holdings already on file for the date. */
+        replaced: write.replaced,
+        /** Position rows the replace removed. Zero on a first upload. */
+        removedPositions: write.removedPositions,
       }
     },
     onSuccess: () => {

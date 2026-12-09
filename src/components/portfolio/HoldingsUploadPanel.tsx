@@ -21,6 +21,10 @@ import {
   type ParsedPosition,
 } from '../../hooks/useHoldingsUpload'
 import { useToast } from '../common/Toast'
+import {
+  isSnapshotConflictError,
+  type SnapshotConflict,
+} from '../../lib/services/holdings-snapshot-write'
 
 interface HoldingsUploadPanelProps {
   portfolioId: string
@@ -41,6 +45,20 @@ export function HoldingsUploadPanel({ portfolioId, portfolioName }: HoldingsUplo
   const [parseResult, setParseResult] = useState<ParseResult | null>(null)
   const [snapshotDate, setSnapshotDate] = useState(() => new Date().toISOString().split('T')[0])
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  /*
+   * Holdings already on file for this date.
+   *
+   * Uploading a corrected file for a date that already has one is the most
+   * likely second upload anyone makes, and it used to put the raw Postgres
+   * message straight into a toast: "duplicate key value violates unique
+   * constraint portfolio_holdings_snapshots_portfolio_id_snapshot_date_key".
+   *
+   * It is a question, not an error, so it gets asked. Replacing is not made
+   * automatic, because executed trades adjust positions on the most recent
+   * snapshot in place and a replace can discard them.
+   */
+  const [conflict, setConflict] = useState<SnapshotConflict | null>(null)
 
   const handleFile = useCallback((file: File) => {
     const reader = new FileReader()
@@ -76,23 +94,38 @@ export function HoldingsUploadPanel({ portfolioId, portfolioName }: HoldingsUplo
     setStep('preview')
   }
 
-  const handleUpload = async () => {
+  const handleUpload = async (replaceExisting = false) => {
     if (!parseResult) return
     try {
       const result = await uploadMutation.mutateAsync({
         positions: parseResult.positions,
         snapshotDate,
         filename,
+        replaceExisting,
       })
-      success(`Uploaded ${result.positionsCount} positions${result.warnings.length > 0 ? ` with ${result.warnings.length} warnings` : ''}`)
+      setConflict(null)
+      const withWarnings =
+        result.warnings.length > 0 ? ` with ${result.warnings.length} warnings` : ''
+      success(
+        result.replaced
+          ? `Replaced holdings for ${snapshotDate}: ${result.positionsCount} positions in place of ${result.removedPositions}${withWarnings}`
+          : `Uploaded ${result.positionsCount} positions${withWarnings}`,
+      )
       setStep('done')
     } catch (err: any) {
+      // Holdings already exist for this date. Ask rather than report.
+      if (isSnapshotConflictError(err)) {
+        setConflict(err.conflict)
+        return
+      }
+      setConflict(null)
       showError(err.message || 'Upload failed')
     }
   }
 
   const reset = () => {
     setStep('upload')
+    setConflict(null)
     setCsvText('')
     setFilename('')
     setHeaders([])
@@ -272,10 +305,46 @@ export function HoldingsUploadPanel({ portfolioId, portfolioName }: HoldingsUplo
             )}
           </div>
 
+          {/* Holdings already on file for this date */}
+          {conflict && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 flex-shrink-0" />
+                <div className="text-xs text-amber-900 dark:text-amber-200">
+                  <p className="font-medium">
+                    {portfolioName} already has holdings for {conflict.snapshotDate}.
+                  </p>
+                  <p className="mt-1">
+                    {conflict.positionCount === 0
+                      ? 'There are no positions under it, which means an earlier upload for this date did not finish. Replacing it is safe.'
+                      : `There are ${conflict.positionCount} positions on file. Replacing them discards any share changes that executed trades made to this snapshot.`}
+                  </p>
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      onClick={() => handleUpload(true)}
+                      disabled={uploadMutation.isPending}
+                      className="px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 transition-colors"
+                    >
+                      {uploadMutation.isPending
+                        ? 'Replacing...'
+                        : `Replace ${conflict.positionCount} with ${parseResult.positions.length}`}
+                    </button>
+                    <button
+                      onClick={() => setConflict(null)}
+                      className="px-3 py-1.5 text-xs text-amber-800 hover:text-amber-950 transition-colors dark:text-amber-300 dark:hover:text-amber-100"
+                    >
+                      Keep what is there
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Actions */}
           <div className="flex items-center gap-2">
             <button
-              onClick={handleUpload}
+              onClick={() => handleUpload()}
               disabled={parseResult.positions.length === 0 || uploadMutation.isPending}
               className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition-colors"
             >

@@ -415,7 +415,19 @@ const MAX_ERRORS = 0
 //
 // Readonly-assignment diagnostics are now ZERO repo-wide, and none of them
 // were ever in the test clock shim: that concern is closed by measurement.
-const MAX_REPO_ERRORS = 8416
+//
+// 2026-12-09, later still: 8416 -> 8412. Moving the holdings snapshot write
+// out of `useHoldingsUpload` into its own service took six diagnostics with
+// it and brought two back under the new filename -- the SAME two, because
+// every Supabase write in this repo carries `TS2769: No overload matches this
+// call`. The cause is not the call sites: `src/types/database.ts` is inert.
+// `createClient<Database>` resolves the schema generic to `never`, so a table
+// the file DOES declare -- `notifications`, `coverage` -- is typed exactly as
+// badly as one it never mentions. 425 TS2769 diagnostics, about 5% of this
+// ceiling, and no Supabase write in the application is type-checked at all.
+// Recorded here rather than worked around, because the fix belongs in its own
+// change where the effect can be measured.
+const MAX_REPO_ERRORS = 8412
 
 /**
  * A floor on real source files, now that they are counted as source files.
