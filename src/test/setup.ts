@@ -34,21 +34,27 @@ if (Number.isFinite(offsetDays) && offsetDays !== 0) {
   const shiftMs = offsetDays * 86_400_000
   const RealDate = Date
 
-  const Shifted = function (this: unknown, ...args: unknown[]) {
-    // `Date()` called without `new` returns a string and constructs nothing.
-    if (!(this instanceof Shifted)) return new RealDate(RealDate.now() + shiftMs).toString()
-    // Only the no-arg constructor means "now". Every explicit argument is a
-    // deliberate instant and passes through untouched.
-    if (args.length === 0) return new RealDate(RealDate.now() + shiftMs)
-    return new (RealDate as never)(...(args as []))
-  } as unknown as DateConstructor
+  /*
+   * A subclass rather than a hand-rolled function, so `prototype`, `parse`
+   * and `UTC` are inherited instead of assigned. The first version of this
+   * assigned to them directly and cost two type errors, which the ratchet
+   * caught -- `DateConstructor.prototype` is readonly.
+   */
+  class ShiftedDate extends RealDate {
+    constructor(...args: unknown[]) {
+      // Only the no-arg form means "now". Every explicit argument is a
+      // deliberate instant and passes through untouched, so
+      // `new Date('2026-11-09')` still means that date.
+      if (args.length === 0) super(RealDate.now() + shiftMs)
+      else super(...(args as ConstructorParameters<typeof RealDate>))
+    }
 
-  Shifted.prototype = RealDate.prototype
-  Shifted.now = () => RealDate.now() + shiftMs
-  Shifted.parse = RealDate.parse
-  Shifted.UTC = RealDate.UTC
+    static override now(): number {
+      return RealDate.now() + shiftMs
+    }
+  }
 
-  globalThis.Date = Shifted
+  globalThis.Date = ShiftedDate as unknown as DateConstructor
 }
 
 // Cleanup after each test
