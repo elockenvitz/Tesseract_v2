@@ -1595,38 +1595,24 @@ export function CoverageManager({ isOpen, onClose, initialView = 'active', mode 
   const isCoverageAdmin = hasGlobalCoverageAdmin || hasNodeLevelCoverageAdmin
   const isAdminBadgeReady = !isLoadingOrgAdmin
 
-  // Update coverage mutation
-  const updateCoverageMutation = useMutation({
-    mutationFn: async ({ coverageId, userId, analystName }: { coverageId: string; userId: string; analystName: string }) => {
-      const updateData = {
-        user_id: userId,
-        analyst_name: analystName,
-        updated_at: new Date().toISOString()
-      }
-
-      const { data, error } = await supabase
-        .from('coverage')
-        .update(updateData)
-        .eq('id', coverageId)
-        .select()
-
-      if (error) {
-        console.error('Failed to update coverage:', error)
-        throw error
-      }
-
-      return data
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['all-coverage'] })
-      queryClient.invalidateQueries({ queryKey: ['coverage'] })
-      setShowUserDropdown(null)
-      setEditingCoverageId(null)
-    },
-    onError: (error) => {
-      console.error('Coverage update error:', error)
-    }
-  })
+  /*
+   * `updateCoverageMutation` was removed here. It had ZERO callers -- grepped
+   * the file, which is the only place it could have had one, since it was a
+   * local const.
+   *
+   * Its `onSuccess` called `setShowUserDropdown` and `setEditingCoverageId`,
+   * neither of which this component declares. Both setters DO exist in
+   * WorkflowManager and ListsPage, which is how they survived review: the
+   * names look familiar and are real somewhere else. Here they were leftovers
+   * from a state shape that was folded into the `addingCoverage` object, so
+   * the editing id is now `addingCoverage.editingCoverageId`.
+   *
+   * Had anything called this, the DB write would have SUCCEEDED and then the
+   * success handler would have thrown -- the worst shape of failure, because
+   * the row changes and the interface says the operation broke. Coverage
+   * updates really go through the inline path that writes
+   * `.eq('id', addingCoverage.editingCoverageId)`.
+   */
 
   // Bulk upload coverage mutation — accepts pre-validated rows from preview
   const bulkUploadMutation = useMutation({
@@ -2528,11 +2514,23 @@ export function CoverageManager({ isOpen, onClose, initialView = 'active', mode 
                   </p>
                 </div>
 
-                {/* View Mode Buttons - only show for active view */}
+                {/* View Mode Buttons - only show for active view
+
+                    Each of these three handlers also called
+                    `setMatrixShowOverlapsOnly(false)`, to clear a matrix-view
+                    filter that no longer exists -- no declaration for it
+                    survives anywhere in the tree, only these three calls.
+
+                    Unlike the dead mutation above, these were LIVE: this bar
+                    renders whenever `activeView` is 'active', so clicking
+                    List, Gaps or Workload threw a ReferenceError and took the
+                    Coverage page down. It went unreported because coverage is
+                    admin-only and has almost no adoption, which is a reason
+                    nobody hit it, not a reason it was not broken. */}
                 {!viewHistoryAssetId && activeView === 'active' && (
                   <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1 dark:bg-gray-800">
                     <button
-                      onClick={() => { setViewMode('list'); setMatrixShowOverlapsOnly(false) }}
+                      onClick={() => setViewMode('list')}
                       className={clsx(
                         "p-2 rounded-md transition-colors",
                         viewMode === 'list' ? "bg-white shadow-sm text-primary-600 dark:bg-gray-800" : "text-gray-500 hover:text-gray-700 dark:hover:text-gray-200 dark:text-gray-400"
@@ -2542,7 +2540,7 @@ export function CoverageManager({ isOpen, onClose, initialView = 'active', mode 
                       <List className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => { setViewMode('gaps'); setMatrixShowOverlapsOnly(false) }}
+                      onClick={() => setViewMode('gaps')}
                       className={clsx(
                         "p-2 rounded-md transition-colors",
                         viewMode === 'gaps' ? "bg-white shadow-sm text-primary-600 dark:bg-gray-800" : "text-gray-500 hover:text-gray-700 dark:hover:text-gray-200 dark:text-gray-400"
@@ -2552,7 +2550,7 @@ export function CoverageManager({ isOpen, onClose, initialView = 'active', mode 
                       <AlertCircle className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => { setViewMode('workload'); setMatrixShowOverlapsOnly(false) }}
+                      onClick={() => setViewMode('workload')}
                       className={clsx(
                         "p-2 rounded-md transition-colors",
                         viewMode === 'workload' ? "bg-white shadow-sm text-primary-600 dark:bg-gray-800" : "text-gray-500 hover:text-gray-700 dark:hover:text-gray-200 dark:text-gray-400"

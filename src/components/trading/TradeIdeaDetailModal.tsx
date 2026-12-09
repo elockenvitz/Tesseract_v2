@@ -997,7 +997,21 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
       const books = booksByPortfolio(allHoldings, { closes, now: Date.now() })
 
       return linkedPortfolioIds.map(portfolioId => {
-        const valuation = currentValuation(books, portfolioId, assetId)
+        /*
+         * `trade.asset_id`, not a bare `assetId`, which nothing in this
+         * scope declared. The query is keyed on `trade?.asset_id`, returns
+         * early on `!trade?.asset_id`, and filters `.eq('asset_id',
+         * trade.asset_id)` -- so the asset was never in doubt, only unbound.
+         *
+         * The consequence was quiet rather than loud. A throw inside a
+         * `queryFn` is caught by react-query, so the modal did not crash: it
+         * simply never received `portfolioHoldings`, and the per-portfolio
+         * sizing context was permanently absent for every trade idea with a
+         * linked portfolio. Per the note above, the share count written into
+         * a recommendation derives from this valuation, which is what makes
+         * it an actionable defect rather than a display one.
+         */
+        const valuation = currentValuation(books, portfolioId, trade.asset_id)
         const book = books.get(portfolioId)
 
         if (!valuation) {
@@ -2129,32 +2143,24 @@ export function TradeIdeaDetailModal({ isOpen, tradeId, onClose, initialTab = 'd
     }
   })
 
-  // Update pair trade sizing per leg
-  const updatePairTradeSizingMutation = useMutation({
-    mutationFn: async (sizing: Record<string, { proposedWeight: number | null; proposedShares: number | null }>) => {
-      const updates = Object.entries(sizing).map(([legId, legSizing]) =>
-        supabase
-          .from('trade_queue_items')
-          .update({
-            proposed_weight: legSizing.proposedWeight,
-            proposed_shares: legSizing.proposedShares,
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', legId)
-      )
-      const results = await Promise.all(updates)
-      const errors = results.filter(r => r.error)
-      if (errors.length > 0) throw new Error('Failed to update some sizing values')
-      emitFieldEdit(['proposed_weight', 'proposed_shares'])
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['trade-detail', tradeId] })
-      queryClient.invalidateQueries({ queryKey: ['trade-queue-items'] })
-      invalidateActivityCaches()
-      setIsEditingPairSizing(false)
-      setEditedPairSizing({})
-    }
-  })
+  /*
+   * `updatePairTradeSizingMutation` was removed here. Zero callers: it was a
+   * local const, so this file is the only place one could have been.
+   *
+   * Its `onSuccess` called `setIsEditingPairSizing` and `setEditedPairSizing`,
+   * the pair-shaped names of state this component only has in single-leg form
+   * (`setIsEditingSizing`, `setEditedSizing`). So nothing could have invoked
+   * it without throwing after the writes landed -- and the writes here are
+   * `proposed_weight` and `proposed_shares` across every leg, which is the
+   * sizing a recommendation is built from.
+   *
+   * Removed rather than rewired, because the correct pair-sizing behaviour is
+   * not recoverable from what is here: whether the pair editor is meant to
+   * share the single-leg editing state or own its own is a product question,
+   * and no caller exists to tell us which was intended. Reviving it by
+   * pointing the handler at the single-leg setters would be a guess written
+   * into a financial write path.
+   */
 
   // Ownership check for edit permissions
   const isOwner = trade?.created_by === user?.id

@@ -246,33 +246,17 @@ export function ProjectsPage({ onProjectSelect }: ProjectsPageProps) {
     }
   })
 
-  // Create collection mutation
-  const createCollectionMutation = useMutation({
-    mutationFn: async (name: string) => {
-      const { data, error } = await supabase
-        .from('project_collections')
-        .insert({
-          name,
-          created_by: user?.id,
-          filter_criteria: {
-            status: statusFilter !== 'all' ? [statusFilter] : undefined,
-            priority: priorityFilter !== 'all' ? [priorityFilter] : undefined,
-            assignmentFilter,
-            viewFilter
-          }
-        })
-        .select()
-        .single()
-
-      if (error) throw error
-      return data
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['project-collections'] })
-      setShowCreateCollection(false)
-      setNewCollectionName('')
-    }
-  })
+  /*
+   * `createCollectionMutation` was removed here. Zero callers -- it was a
+   * local const, so this file is the only place one could have been, and
+   * there was none.
+   *
+   * Its `onSuccess` called `setShowCreateCollection` and
+   * `setNewCollectionName`, neither of which this page declares. So there
+   * was never a reachable way to create a project collection through this
+   * mutation, and had there been, it would have inserted the row and then
+   * thrown in the success handler.
+   */
 
   // Delete collection mutation
   const deleteCollectionMutation = useMutation({

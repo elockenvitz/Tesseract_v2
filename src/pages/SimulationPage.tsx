@@ -5,7 +5,6 @@ import {
   Beaker,
   MoreHorizontal,
   Save,
-  Users,
   RefreshCw,
   X,
   Edit2,
@@ -88,7 +87,6 @@ import { TabStateManager } from '../lib/tabStateManager'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
-import { Input } from '../components/ui/Input'
 import { EmptyState } from '../components/common/EmptyState'
 import { ListSkeleton } from '../components/common/LoadingSkeleton'
 import { PortfolioImpactView } from '../components/trading/PortfolioImpactView'
@@ -570,7 +568,6 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
   const initialState = useRef(getInitialState(propSimulationId, tabId, user?.id, currentOrgId ?? undefined))
 
   const [selectedSimulationId, setSelectedSimulationId] = useState<string | null>(initialState.current.selectedSimulationId)
-  const [showCreatePanel, setShowCreatePanel] = useState(false)
   // The "Decision Recorded" moment. Set after a successful commit; cleared when
   // the user dismisses or navigates to Trade Book. Ephemeral — never persisted.
   const [decisionRecord, setDecisionRecord] = useState<DecisionRecord | null>(null)
@@ -619,9 +616,6 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
   const portfolioDropdownRef = useRef<HTMLDivElement>(null)
   const portfolioSearchInputRef = useRef<HTMLInputElement>(null)
 
-  // New simulation form state
-  const [newSimName, setNewSimName] = useState('')
-  const [newSimPortfolioId, setNewSimPortfolioId] = useState('')
   const [showArchived, setShowArchived] = useState(false)
   const [showAddTradeIdeaModal, setShowAddTradeIdeaModal] = useState(false)
   const [showCreateSheetConfirm, setShowCreateSheetConfirm] = useState(false)
@@ -3108,80 +3102,41 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
     syncVariants()
   }, [realTradeIds, tradeLab?.id, priceMap, priceProvenance, v3Loading, intentVariants, simulation?.baseline_holdings, simulation?.baseline_total_value, v3CreateVariantAsync, v3DeleteVariant, simulation?.simulation_trades, getActiveWeightConfig, hasBenchmark, acceptedTrades])
 
-  // Create simulation mutation
-  const createSimulationMutation = useMutation({
-    mutationFn: async () => {
-      if (!newSimPortfolioId) throw new Error('Portfolio required')
-
-      // Get portfolio holdings for baseline
-      const { data: holdingsRaw, error: holdingsError } = await supabase
-        .from('portfolio_holdings')
-        .select(`
-              date,
-          asset_id,
-          shares,
-          price,
-          assets (id, symbol, current_symbol, company_name, sector)
-        `)
-        .eq('portfolio_id', newSimPortfolioId)
-      // portfolio_holdings is a series of dated snapshots; summing every row
-      // multiplies the total by the number of dates. See latest-snapshot.ts.
-      const holdings = latestSnapshotRows(holdingsRaw ?? [])
-
-      if (holdingsError) throw holdingsError
-
-      // Same canonical pricing as the workbench path above. Both baselines are
-      // PERSISTED into `simulations.baseline_holdings`, so a carrying-basis
-      // weight here would be frozen into the record, not merely displayed.
-      const newSimCloses = await fetchLatestClosesForAssets(
-        (holdings || []).map(h => (h as { assets?: unknown }).assets ?? {}),
-      ).catch(() => null)
-      const newSimBaseline = buildBaselineHoldings(
-        holdings as never,
-        { closes: newSimCloses, now: Date.now() } as never,
-      )
-      if (newSimBaseline.unpriced.length > 0) {
-        console.warn(
-          `Trade Lab baseline: ${newSimBaseline.unpriced.length} position(s) could not be priced and are excluded from the weight denominator:`,
-          newSimBaseline.unpriced.join(', '),
-        )
-      }
-      const baselineHoldings: BaselineHolding[] = newSimBaseline.holdings
-
-      const { data, error } = await supabase
-        .from('simulations')
-        .insert({
-          portfolio_id: newSimPortfolioId,
-          name: newSimName || `Simulation ${new Date().toLocaleDateString()}`,
-          description: '',
-          status: 'draft',
-          baseline_holdings: baselineHoldings,
-          // Same unbound-identifier fault as the auto-create path above, in
-          // the EXPLICIT "new simulation" mutation. Both were left dangling by
-          // #398, which replaced each site's local `totalValue` with a
-          // `BaselineResult` and did not carry this reference across. Two
-          // sites, one cause: creating a simulation by either route threw.
-          baseline_total_value: newSimBaseline.totalValue,
-          result_metrics: {},
-          is_collaborative: newSimIsCollab,
-          visibility: newSimIsCollab ? 'team' : 'private',
-          created_by: user?.id,
-        })
-        .select()
-        .single()
-
-      if (error) throw error
-      return data
-    },
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['simulations'] })
-      setSelectedSimulationId(data.id)
-      setShowCreatePanel(false)
-      setNewSimName('')
-      setNewSimPortfolioId('')
-      setNewSimIsCollab(false)
-    },
-  })
+  /*
+   * ── The "New Trade Lab" modal and its mutation were removed here ─────────
+   *
+   * `createSimulationMutation` and the modal that was its only caller are
+   * gone. They were not working code: the mutation body read
+   * `newSimIsCollab`, which NO declaration in this file provided, so
+   * `is_collaborative: newSimIsCollab` was a `ReferenceError` waiting to
+   * happen, and the modal's own checkbox read the same unbound name.
+   *
+   * Five of the repo's runtime-critical TS2304 diagnostics were these two
+   * identifiers. Adding the missing `useState` would have silenced all five
+   * -- and resurrected a feature that was deliberately retired.
+   *
+   * ── The evidence that it was retired on purpose ──────────────────────────
+   *
+   * Nothing in `src/` ever set `showCreatePanel` to `true`. Not this file,
+   * not a prop, not an effect, not a URL parameter -- the modal could not
+   * render, so its Create button could not be clicked, so the mutation had
+   * no reachable caller.
+   *
+   * And `git log -S` puts the cause in one commit: `afe8763a` removed BOTH
+   * `setShowCreatePanel(true)` (the only way in) AND the
+   * `newSimIsCollab, setNewSimIsCollab` declaration. An author who meant to
+   * keep the feature would not have deleted its entry point and its state
+   * together; one who was retiring it would, and did. What was left behind
+   * is the residue of a half-finished removal.
+   *
+   * Simulations are created by the auto-provisioned "Workbench" path above,
+   * which does not set `is_collaborative` at all.
+   *
+   * This is the distinction between file reachability and LINE reachability.
+   * `SimulationPage.tsx` is one of the most reachable files in the product.
+   * These particular lines were unreachable, and the diagnostic was telling
+   * the truth about dead code rather than about a live crash.
+   */
 
   // Import trade idea to simulation
   const importTradeMutation = useMutation({
@@ -5957,87 +5912,10 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
 
   return (
     <div className="h-full flex flex-col">
-      {/* Create Trade Lab Modal */}
-      {showCreatePanel && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-md w-full p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
-                <Beaker className="h-5 w-5" />
-                New Trade Lab
-              </h2>
-              <button
-                onClick={() => setShowCreatePanel(false)}
-                className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
-              >
-                <X className="h-5 w-5 text-gray-500 dark:text-gray-400" />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Name
-                </label>
-                <Input
-                  placeholder="e.g., Q4 Rebalance Test"
-                  value={newSimName}
-                  onChange={(e) => setNewSimName(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Portfolio
-                </label>
-                <select
-                  value={newSimPortfolioId}
-                  onChange={(e) => setNewSimPortfolioId(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-primary-500"
-                >
-                  <option value="">Select portfolio...</option>
-                  {portfolios?.map(p => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg">
-                <input
-                  type="checkbox"
-                  checked={newSimIsCollab}
-                  onChange={(e) => setNewSimIsCollab(e.target.checked)}
-                  className="rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-gray-600"
-                />
-                <Users className="h-4 w-4" />
-                <div>
-                  <div className="font-medium">Collaborative</div>
-                  <div className="text-xs text-gray-500 dark:text-gray-400">Allow team members to view and edit</div>
-                </div>
-              </label>
-
-              <div className="flex gap-3 pt-2">
-                <Button
-                  variant="secondary"
-                  onClick={() => setShowCreatePanel(false)}
-                  className="flex-1"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  onClick={() => createSimulationMutation.mutate()}
-                  disabled={!newSimPortfolioId || createSimulationMutation.isPending}
-                  loading={createSimulationMutation.isPending}
-                  className="flex-1"
-                >
-                  <Sparkles className="h-4 w-4 mr-2" />
-                  Create
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* The "New Trade Lab" modal was removed here along with its mutation.
+          It was gated on `showCreatePanel`, which nothing in `src/` ever set
+          to `true`, and its checkbox read an identifier this file never
+          declared. See the note where `createSimulationMutation` used to be. */}
 
       {/* Pilot onboarding banner — slim single-row hint above the header.
           Stays visible until the user completes all three in-banner steps
