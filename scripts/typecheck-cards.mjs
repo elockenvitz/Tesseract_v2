@@ -395,12 +395,20 @@ const MAX_ERRORS = 0
 // test -- there is no test file for this component and mocking supabase,
 // useAuth and react-query to prove one import would be disproportionate. The
 // honest claim is narrow: this ceiling stops the reference coming back.
-// 2026-12-09: 8493 -> 8463, as the reachable runtime-critical sites closed.
-// Runtime-critical diagnostics went 48 -> 29 in the same pass. Four dead
-// mutations removed, three live crashes fixed, two type-only generics given a
-// real type. Ratcheted the same day, so the gain cannot quietly be spent on
-// new debt.
-const MAX_REPO_ERRORS = 8463
+// 2026-12-09: 8493 -> 8463 -> 8418, closing the runtime-critical backlog.
+//
+// RUNTIME-CRITICAL DIAGNOSTICS ARE NOW ZERO: 48 -> 0. Every TS2304 and
+// TS2552 in the app project is gone, and TS2448/TS2454/TS2663/TS2693 were
+// already at zero. That set is the one that denotes an identifier the
+// runtime cannot resolve, so it is the set most likely to be a crash.
+//
+// Note what this ceiling can and cannot do about keeping it there. It is an
+// AGGREGATE: a new unbound identifier can be introduced while two unrelated
+// errors elsewhere are removed, and the total still falls. That is exactly
+// the hole `guard:types:new` exists to close, by comparing against a
+// per-diagnostic baseline and refusing to baseline a runtime-critical code
+// at all. Now that the count is zero, that refusal costs nothing.
+const MAX_REPO_ERRORS = 8418
 
 /**
  * A floor on real source files, now that they are counted as source files.
