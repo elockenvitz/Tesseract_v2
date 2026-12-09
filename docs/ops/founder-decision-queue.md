@@ -14,15 +14,15 @@ would be noise rather than information.
 
 ## 1. Publish the production release — `WAITING ON YOU`
 
-**The issue.** Production is live at `1dc7d8e5` and **106 commits** behind
-`main` at `2074145f`. That gap contains three live crashes and a silent
-financial defect, all fixed and merged, none deployed.
+**The issue.** Production is live at `1dc7d8e5` and **114 commits** behind the
+tip of `main`. That gap contains three live crashes and a silent financial
+defect, all fixed and merged, none deployed.
 
 **Why I cannot resolve it.** The Netlify deploy is `locked: true`, and
 unlocking it and publishing both require your authorization. I am explicitly
 not authorized to unlock production or publish.
 
-**Recommended action.** Publish `2074145f`. The full verification is in
+**Recommended action.** Publish the current tip of `main`. The full verification is in
 `docs/ops/release-candidate-2026-12-09.md`; the short form is that all five
 required checks are green, the build is clean, the one migration in range is
 already applied, and **no Edge Function deployment is a prerequisite** — I
@@ -41,8 +41,11 @@ context silently. These are not cosmetic and they are already fixed.
 **Cost.** $0. A Netlify publish of an already-built artifact.
 
 **Exact action.** Unlock deploy `6b170fd2dc245491eac832c3` on project
-`tesseract2025`, publish `main` at `2074145f`, confirm the published build's
-SHA reads `2074145f`, then walk
+`tesseract2025`, publish the tip of `main`, confirm the published build's SHA
+matches that tip (`git log origin/main --oneline -1` tells you what it is;
+deliberately not pinned here, because every SHA this document has pinned went
+stale within hours and following a stale one publishes less than you
+reviewed), then walk
 `docs/ops/post-release-smoke-test-2026-12-09.md`. Eleven steps, each marked
 for whether it writes data. Two of them (trade idea sizing, portfolio
 weights) need your judgement about whether the numbers are plausible, which

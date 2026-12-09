@@ -14,7 +14,7 @@ not authorized to unlock it. The exact action is in the last section.
 | | commit | where |
 |---|---|---|
 | **live in production** | `1dc7d8e5` | Netlify deploy `6b170fd2dc245491eac832c3`, `locked: true` |
-| **candidate** | `2074145f` | `origin/main` |
+| **candidate** | the tip of `origin/main` | `2074145f` when the facts below were verified |
 
 **106 commits between them.** Production has not moved today, or on any of the
 days whose work is in that range.
@@ -199,11 +199,18 @@ and I am not authorized to do either. The steps:
 1. Open the Netlify project `tesseract2025`
    (site `e07224d3-2925-468b-b240-9460d4b0bfdc`).
 2. Unlock the current deploy `6b170fd2dc245491eac832c3`.
-3. Trigger a deploy from `main` at `2074145f`, or publish the existing deploy
-   preview built from that commit if one is already green.
-4. Confirm the published build's commit SHA reads `2074145f`. A batch of
-   merges deploys ONE build, so the SHA is the only reliable confirmation
-   that what you published is what you reviewed.
+3. Trigger a deploy from the **current tip of `main`**, or publish the
+   existing deploy preview built from that commit if one is already green.
+
+   Deliberately not a pinned SHA. This document named `2f57caf0`, then
+   `2a4b3fe3`, then `2074145f`, and each went stale within hours as the next
+   PR merged. A stale pinned SHA is worse than none, because following it
+   publishes LESS than what has been reviewed while looking precise. Take the
+   tip.
+4. Confirm the published build's commit SHA matches the tip of `main` you
+   meant to ship. A batch of merges deploys ONE build, so the SHA is the only
+   reliable confirmation that what you published is what you reviewed. Run
+   `git log origin/main --oneline -1` to see what the tip is.
 5. Walk the smoke-test checklist in
    `docs/ops/post-release-smoke-test-2026-12-09.md`. It is eleven steps,
    each marked for whether it writes data, and it is the only thing that
