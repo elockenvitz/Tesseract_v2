@@ -36,7 +36,15 @@ import baseline from '../known-unscoped-queries.json'
  * `node src/lib/org-scope/org-scope-scan.mjs` reports after the work — a
  * ratchet, not a target.
  */
-const MAX_KNOWN_UNSCOPED = 97
+// 2026-12-09: 97 -> 95. Moving the holdings snapshot write into
+// `holdings-snapshot-write` was the occasion, not the cause: the two position
+// queries it now owns carry an explicit `organization_id` filter rather than
+// the scanner exemption they would otherwise have needed. Safe to filter
+// because all 1,199 position rows in production carry an organization_id,
+// which was checked. The SNAPSHOT lookup is deliberately left unfiltered --
+// three snapshot rows have a null organization_id, so filtering there would
+// make an occupied date look free.
+const MAX_KNOWN_UNSCOPED = 95
 
 /**
  * `org-scope-exempt` is the scanner's escape hatch: a comment within three
