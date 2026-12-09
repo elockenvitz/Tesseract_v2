@@ -61,6 +61,39 @@ jobs:
       - run: npm run guard:ci
       - run: npm run guard:holdings
       - run: npm run guard:types
+      # And the per-diagnostic guard, which catches what the ceiling above
+      # structurally cannot: a NEW diagnostic introduced while unrelated ones
+      # are removed, so the total does not rise.
+      #
+      # That is not hypothetical. Measured on 2026-12-09, injecting one
+      # unbound identifier into src/App.tsx while deleting three unused
+      # imports elsewhere:
+      #
+      #   guard:types      EXIT 0  PASS  "8417 (ceiling 8418)"
+      #   guard:types:new  EXIT 1  FAIL  named the TS2304, in App.tsx
+      #
+      # A reachable crash shipping under a green required check is exactly
+      # how two TS2304s reached production on 2026-12-02.
+      #
+      # Deliberately a step in THIS job rather than a new one. `Type check
+      # (cards)` is already a required check, so the guard becomes blocking
+      # with no branch-protection change and no founder action. The cost is
+      # that a failure here is reported as `Type check (cards)` failing; the
+      # step name and the script's own output say which assertion broke.
+      #
+      # It reads docs/audit/typescript-diagnostics-baseline.json, which is
+      # COMMITTED. If that file is ever moved back under
+      # docs/audit/baselines/ it becomes gitignored, and this step fails on
+      # every pull request with "no baseline".
+      #
+      # The heap is raised explicitly. This is the second full tsc program in
+      # one job, and a v8 heap exhaustion is reported as a signal kill with no
+      # status, which the script turns into "tsc did not run" -- failing
+      # closed, correctly, but failing. Cheap insurance against a guard that
+      # blocks pull requests for a reason unrelated to types.
+      - run: npm run guard:types:new
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
       # The link preview. Pure file reads, no browser, milliseconds — and it
       # catches a regression that is invisible from the server, because the
       # server serves the right bytes while third-party caches keyed on an

@@ -96,13 +96,70 @@ export function normalizePath(p) {
 }
 
 /**
+ * An ABSOLUTE path inside a message, rewritten to repo-relative.
+ *
+ * ── Why this is needed, and how it was found ─────────────────────────────
+ *
+ * Some TypeScript messages embed the resolved module path, absolute:
+ *
+ *   Namespace '"/home/runner/work/Tesseract_v2/Tesseract_v2/src/lib/chartData"'
+ *     has no exported member 'ChartEvent'.
+ *
+ * The same diagnostic on this laptop reads `'"C:/dev/_wt-cta/src/lib/
+ * chartData"'`. Same defect, same file, same code -- different message, so a
+ * different fingerprint.
+ *
+ * The first CI run of `guard:types:new` failed on exactly this: three TS2694
+ * reported as THREE NEW and three paid down, with the total unchanged at
+ * 8418. The totals matching is the tell. Without this, a baseline is bound to
+ * the machine that captured it, and not only across operating systems -- every
+ * git worktree has a different absolute path, so the guard would have failed
+ * in each of the thirty worktrees in this repo.
+ *
+ * ── Why this narrowing is safe when stripping identifiers would not be ───
+ *
+ * The header above warns against "normalizing" messages, because
+ * `Cannot find name 'totalValue'` and `Cannot find name 'baseline'` are
+ * different debts. That warning is about IDENTIFIERS, which carry the
+ * substance of a diagnostic.
+ *
+ * A path prefix carries none. `/home/runner/work/...` and `C:/dev/...` say
+ * where the checkout happens to live, which is not a property of the code.
+ * The rewrite keeps the whole repo-relative path -- `src/lib/chartData`
+ * survives in full, so two different modules still fingerprint differently --
+ * and discards only the part above the repository root.
+ *
+ * Conservative by construction: it only fires when the path contains a known
+ * top-level directory of this repo. A path it cannot anchor is left exactly
+ * as tsc printed it, rather than guessed at.
+ */
+/*
+ * The anchor must be a COMPLETE path segment. Without the negative lookahead
+ * this matched the `node_modules` prefix of `node_modules_elsewhere` and
+ * rewrote `/usr/lib/node_modules_elsewhere/thing` to
+ * `node_modules_elsewhere/thing` -- inventing a repo-relative path out of
+ * one that was never in the repo. Caught by its own test, which is the only
+ * reason to write the negative cases.
+ */
+const ABSOLUTE_PATH_IN_MESSAGE =
+  /(?:[A-Za-z]:)?[\\/](?:[^\s"'`]*?[\\/])?((?:src|scripts|supabase|node_modules)(?![A-Za-z0-9_.-])(?:[\\/][^\s"'`\\/]+)*)/g
+
+export function normalizeMessagePaths(message) {
+  return message.replace(ABSOLUTE_PATH_IN_MESSAGE, (_match, relative) =>
+    relative.replace(/\\/g, '/'),
+  )
+}
+
+/**
  * Identity of a diagnostic: file, code, message. Never position.
  *
  * The separator is a character that cannot occur in a path or a TS code, so a
  * message containing it cannot forge a different file's fingerprint.
  */
 export function fingerprint(d) {
-  return `${d.file}\u0000${d.code}\u0000${collapseWhitespace(d.message)}`
+  return `${d.file}\u0000${d.code}\u0000${collapseWhitespace(
+    normalizeMessagePaths(d.message),
+  )}`
 }
 
 function collapseWhitespace(s) {

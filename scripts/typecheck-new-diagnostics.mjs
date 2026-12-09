@@ -39,7 +39,31 @@ import { parseTscOutput, assessTscCompletion } from './lib/tsc-report.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..')
-const BASELINE = resolve(ROOT, 'docs/audit/baselines/typescript-diagnostics.json')
+/*
+ * ── Why this is NOT in docs/audit/baselines/ ─────────────────────────────
+ *
+ * It was, and that path could never have worked. `.gitignore` line 68 is
+ * `docs/audit/baselines/*.json`, so the baseline would have been written
+ * locally, never committed, and `existsSync` would have been false in CI --
+ * the guard failing every pull request with "no baseline", or worse, someone
+ * "fixing" that by treating a missing baseline as an empty one, which passes
+ * everything.
+ *
+ * That ignore rule is deliberate and should not be widened here. It exists
+ * because a sanitized security inventory is still a complete map of the
+ * product's tenant boundaries, and the directory's README governs exactly
+ * two committed exceptions, each approved and each narrowed by name. This
+ * file is not that kind of artifact: it holds source paths, TS error codes
+ * and compiler messages, and nothing about the security surface. Adding a
+ * third negation would make a security exception look broader than it is,
+ * for a file with no security content, so the file moved out of the
+ * directory instead of the rule bending around it.
+ *
+ * It MUST be committed. It is the contract this guard checks against; a
+ * gitignored contract is the failure mode `guard:mcp-readonly` already
+ * documents, where the only copy lives on one laptop.
+ */
+const BASELINE = resolve(ROOT, 'docs/audit/typescript-diagnostics-baseline.json')
 const PROJECT = 'tsconfig.app.json'
 
 /**
