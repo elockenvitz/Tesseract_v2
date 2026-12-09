@@ -66,6 +66,33 @@ export interface NormalizationContext {
    * therefore protected whether or not it remembers to set this.
    */
   price_enforcement?: 'advisory' | 'enforce'
+  /**
+   * The price at which `current_position.weight` and `portfolio_total_value`
+   * were measured, where that differs from the price the trade executes at.
+   *
+   * ── Why this exists ──────────────────────────────────────────────────────
+   *
+   * `price` is the EXECUTION price. The weights come from the valuation
+   * snapshot, which may be an earlier observation. Until this parameter
+   * existed, the weight-to-share conversions below divided by the execution
+   * price while `currentWeight` had been computed at the valuation price, so
+   * a single subtraction straddled two bases and the resulting position
+   * missed its target.
+   *
+   * Measured on production: a Global Equity Core simulation with NVDA valued
+   * at 138.81 and sized at 129.86 turned an instruction of 6.07998% into
+   * 5.9064%. The gap was exactly the held position's price move as a share
+   * of the book -- 57,111 x (138.81 - 129.86) = $511,143, which is 0.1736%
+   * of $294,496,409, and 6.07998 - 0.1736 = 5.9064 to four decimals.
+   *
+   * A weight is a ratio of two valuation-price quantities, so converting one
+   * into shares must use the valuation price. The execution price governs
+   * cash and notional, and the two together give `achieved_weight`.
+   *
+   * Omitted or non-positive means "the same price", which is the historical
+   * behaviour and remains correct for every caller that has only one price.
+   */
+  valuation_price?: number | null
   /** Passed through to `assessSizingPrice`. See `AssessOptions`. */
   allow_stale_basis?: boolean
   /**
@@ -600,6 +627,17 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
   )
 
   const priceValue = price.price
+  /*
+   * The basis the weights are expressed in. Falls back to the execution price,
+   * which is both the historical behaviour and the right answer whenever the
+   * caller has only one price to give.
+   */
+  const valuationPrice =
+    ctx.valuation_price != null &&
+    Number.isFinite(ctx.valuation_price) &&
+    ctx.valuation_price > 0
+      ? ctx.valuation_price
+      : priceValue
   if (priceValue <= 0) {
     return {
       is_valid: false,
@@ -626,7 +664,7 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
       targetWeight = sizingSpec.value
       deltaWeight = targetWeight - currentWeight
       // Convert weight delta to shares
-      deltaShares = (deltaWeight / 100) * portfolio_total_value / priceValue
+      deltaShares = (deltaWeight / 100) * portfolio_total_value / valuationPrice
       targetShares = currentShares + deltaShares
       break
 
@@ -635,7 +673,7 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
       deltaWeight = sizingSpec.value
       targetWeight = currentWeight + deltaWeight
       // Convert weight delta to shares
-      deltaShares = (deltaWeight / 100) * portfolio_total_value / priceValue
+      deltaShares = (deltaWeight / 100) * portfolio_total_value / valuationPrice
       targetShares = currentShares + deltaShares
       break
 
@@ -644,7 +682,10 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
       targetShares = sizingSpec.value
       deltaShares = targetShares - currentShares
       // Convert shares to weight
-      const valueChange = deltaShares * priceValue
+      // Valuation price, not execution price: the resulting WEIGHT is a ratio
+      // against a denominator measured at valuation prices, so the numerator
+      // must be too. The execution price still governs cash and notional.
+      const valueChange = deltaShares * valuationPrice
       deltaWeight = (valueChange / portfolio_total_value) * 100
       targetWeight = currentWeight + deltaWeight
       break
@@ -654,7 +695,8 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
       deltaShares = sizingSpec.value
       targetShares = currentShares + deltaShares
       // Convert shares to weight
-      const deltaValue = deltaShares * priceValue
+      // Valuation price, for the same reason as `shares_target` above.
+      const deltaValue = deltaShares * valuationPrice
       deltaWeight = (deltaValue / portfolio_total_value) * 100
       targetWeight = currentWeight + deltaWeight
       break
@@ -672,7 +714,7 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
       const targetActiveWeight = sizingSpec.value
       targetWeight = benchmarkWeight + targetActiveWeight
       deltaWeight = targetWeight - currentWeight
-      deltaShares = (deltaWeight / 100) * portfolio_total_value / priceValue
+      deltaShares = (deltaWeight / 100) * portfolio_total_value / valuationPrice
       targetShares = currentShares + deltaShares
       break
 
@@ -689,7 +731,7 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
       const deltaActiveWeight = sizingSpec.value
       deltaWeight = deltaActiveWeight // Active weight delta = portfolio weight delta
       targetWeight = currentWeight + deltaWeight
-      deltaShares = (deltaWeight / 100) * portfolio_total_value / priceValue
+      deltaShares = (deltaWeight / 100) * portfolio_total_value / valuationPrice
       targetShares = currentShares + deltaShares
       break
 
@@ -763,8 +805,21 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
 
   const roundedTargetShares = currentShares + roundedDeltaShares
 
-  // Recompute weight with rounded shares
-  const roundedDeltaWeight = (roundedDeltaShares * priceValue / portfolio_total_value) * 100
+  /*
+   * Recompute weight with rounded shares -- at the VALUATION price.
+   *
+   * This line is the half of the defect a user actually sees. It overrides
+   * whatever the switch above computed, so until it was fixed the DISPLAYED
+   * target weight was restated at the execution price: a 6.07998% instruction
+   * came back as 5.8615% because `roundedDeltaShares` was multiplied by
+   * 129.86 against a denominator measured at 138.81. The share count and the
+   * displayed weight were wrong in opposite directions, which is why the row
+   * could not be made to reconcile from any single price.
+   *
+   * `currentWeight` is a valuation-basis ratio, so the term added to it must
+   * be one as well.
+   */
+  const roundedDeltaWeight = (roundedDeltaShares * valuationPrice / portfolio_total_value) * 100
   const roundedTargetWeight = currentWeight + roundedDeltaWeight
 
   // v3: Detect direction conflict using shares_change (rounded delta shares)
@@ -793,8 +848,36 @@ export function normalizeSizing(ctx: NormalizationContext): NormalizedSizingResu
     shares_change: roundedDeltaShares,  // v3: Alias for delta_shares, used for conflict detection
     delta_active_weight: deltaActiveWeightComputed,
     target_active_weight: targetActiveWeight,
+    // Cash moves at the EXECUTION price. This one is deliberately not the
+    // valuation price: it is what the desk pays.
     notional_value: Math.abs(roundedDeltaShares * priceValue),
     price_used: priceValue,
+    /*
+     * What the weights above are expressed in, recorded so a reader weeks
+     * later can tell whether one price or two were involved. Equal to
+     * `price_used` for every caller that has a single price.
+     */
+    valuation_price_used: valuationPrice,
+    /*
+     * The weight the position ACTUALLY reaches, as distinct from the
+     * `target_weight` that was instructed.
+     *
+     * These differ for two reasons, both legitimate and both worth seeing:
+     * share rounding, and an execution price that differs from the valuation
+     * price. Buying `d` shares at the execution price while the position is
+     * valued at the valuation price moves the portfolio total by
+     * `d x (valuation - execution)`, because cash leaves at one price and
+     * position value arrives at the other.
+     *
+     * A target is not achieved merely because it was displayed, so this is
+     * computed rather than assumed.
+     */
+    achieved_weight: (() => {
+      const proFormaTotal =
+        portfolio_total_value + roundedDeltaShares * (valuationPrice - priceValue)
+      if (!(proFormaTotal > 0)) return null
+      return ((roundedTargetShares * valuationPrice) / proFormaTotal) * 100
+    })(),
     price_timestamp: price.timestamp,
     // Provenance travels with the number into `lab_variants.computed` (jsonb),
     // so the booking guard can judge the price weeks after the sizing.

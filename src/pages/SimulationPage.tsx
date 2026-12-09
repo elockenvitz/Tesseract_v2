@@ -1708,6 +1708,14 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
               active_weight: null,
             } : null,
             portfolio_total_value: simulation.baseline_total_value || 0,
+            /*
+             * `baseline_total_value` and `baseline.weight` were both measured
+             * at `baseline.price`. `price` below is the EXECUTION price, which
+             * the resolver may have refreshed since. Handing over both keeps
+             * the weight arithmetic in one basis; without it the weight delta
+             * was measured at one price and divided by another.
+             */
+            valuation_price: baseline?.price ?? null,
             price: assetPriceForVariant({
               assetId: cacheV.asset_id,
               priceMap,
@@ -3852,6 +3860,8 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
                 active_weight: null,
               } : null,
               portfolio_total_value: simulation.baseline_total_value || 0,
+              // The basis the baseline weights are in. See the call site above.
+              valuation_price: baseline?.price ?? null,
               price: tempAssetPrice,
               rounding_config: { lot_size: 1, min_lot_behavior: 'round', round_direction: 'toward_zero' as const },
               active_weight_config: getActiveWeightConfig(assetId),
@@ -4644,6 +4654,8 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
                 active_weight: null,
               } : null,
               portfolio_total_value: simulation.baseline_total_value || 0,
+              // The basis the baseline weights are in. See the call site above.
+              valuation_price: baseline?.price ?? null,
               price: legTempAssetPrice,
               rounding_config: { lot_size: 1, min_lot_behavior: 'round', round_direction: 'toward_zero' as const },
               active_weight_config: getActiveWeightConfig(a.assetId),
