@@ -1051,8 +1051,27 @@ export interface ComputedValues {
   shares_change: number           // Alias for delta_shares (v3 spec: used for conflict detection)
   delta_active_weight?: number    // Change in active weight (if benchmark available)
   target_active_weight?: number   // Final active weight (if benchmark available)
-  notional_value: number          // Dollar value of the trade
-  price_used: number              // Price used for computation
+  notional_value: number          // Dollar value of the trade, at the EXECUTION price
+  price_used: number              // Execution price: what the desk pays
+  /**
+   * The price the WEIGHTS are expressed in, which is the valuation snapshot's
+   * price and not necessarily the execution price. Equal to `price_used` for
+   * every caller that has a single price.
+   *
+   * Optional because `computed` is jsonb on `lab_variants` and rows written
+   * before this field existed do not carry it. Absent means "same as
+   * `price_used`".
+   */
+  valuation_price_used?: number
+  /**
+   * The weight the position actually reaches, as distinct from the instructed
+   * `target_weight`. Differs from it through share rounding and through any
+   * gap between the valuation and execution prices. `null` when the pro-forma
+   * portfolio total is not positive.
+   *
+   * A target is not achieved merely because it was displayed.
+   */
+  achieved_weight?: number | null
   price_timestamp: string         // When this computation ran, NOT when the price was true
   /**
    * When `price_used` was true, carried through from the `AssetPrice`.
