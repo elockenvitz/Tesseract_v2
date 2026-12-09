@@ -3,7 +3,8 @@
 One file, updated in place. Not a new tracking platform — the detail lives in
 the PRs and in `docs/audit/pilot-acceptance-gate.md`; this is the index.
 
-**Last updated:** 2026-12-09, end of the autonomous day. Main `2f57caf0`.
+**Last updated:** 2026-12-09, end of the autonomous day. Main `2a4b3fe3`.
+See `docs/ops/handoff-2026-12-09.md` for the day's summary.
 
 **Legend.** Status is about what is TRUE, not what is intended.
 `DONE` merged and verified · `MERGED` merged, runtime unverified ·
@@ -14,8 +15,20 @@ the PRs and in `docs/audit/pilot-acceptance-gate.md`; this is the index.
 
 ## 2026-12-09 — the six states, kept apart
 
-Seven PRs merged: #454, #455, #456, #457, #458, #459, and #460 (open at
-writing, all five required checks green). Main `2f57caf0`.
+**Eleven PRs merged, zero open:** #454, #455, #456, #457, #458, #459, #460,
+#461, #462, #463, #464. Main `2a4b3fe3`.
+
+The four added after the table below was first written:
+
+- **#462** the last two readonly-ref diagnostics, closed at the declaration.
+  `TS2540` 2 -> 0, repo-wide 8418 -> 8416. Also settled by measurement that
+  NONE of them was in the test clock shim.
+- **#463** Edge Function static validation, which did not exist in any form.
+  Ratcheted at 53. Proven non-vacuous in CI by injection: one type error took
+  it to 55 against a ceiling of 54 and it exited 1.
+- **#464** **P0** — the holdings upload API returned HTTP 500 after
+  committing the positions. Found by #463 on its first run.
+- **#461** the release candidate, tracker and founder decision queue.
 
 | | TS runtime backlog | `guard:types:new` | accept-sizing | stale spot | achieved weight | return basis |
 |---|---|---|---|---|---|---|

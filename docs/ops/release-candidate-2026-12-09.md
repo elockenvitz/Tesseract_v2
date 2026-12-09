@@ -14,10 +14,14 @@ not authorized to unlock it. The exact action is in the last section.
 | | commit | where |
 |---|---|---|
 | **live in production** | `1dc7d8e5` | Netlify deploy `6b170fd2dc245491eac832c3`, `locked: true` |
-| **candidate** | `2f57caf0` | `origin/main` |
+| **candidate** | `2a4b3fe3` | `origin/main` |
 
-**89 commits between them.** Production has not moved today, or on any of the
+**104 commits between them.** Production has not moved today, or on any of the
 days whose work is in that range.
+
+*(Updated from `2f57caf0` / 89 commits as the remaining PRs merged. Every
+compatibility fact below was re-verified against `2a4b3fe3`, not carried
+forward — and one of them changed. See the Edge Functions section.)*
 
 ---
 
@@ -70,20 +74,36 @@ So there is **no DDL to apply and no deploy ordering to get right**. This is
 the cleanest a release has been on that axis; it is worth stating plainly
 because the usual answer here is the opposite.
 
-### Edge Functions: compatible, and independently undeployed.
+### Edge Functions: compatible — but one of them is a SEPARATE deploy you need
 
-Two files changed in range:
+Three files changed in range:
 
 ```
-supabase/functions/_shared/asset-price-context.ts  +284  (new file)
-supabase/functions/ai-chat/index.ts                 +44/-2
+supabase/functions/_shared/asset-price-context.ts  new file
+supabase/functions/ai-chat/index.ts                +44/-2
+supabase/functions/holdings-api/index.ts           the P0 fix, #464
 ```
 
-**No frontend change in the range touches `src/lib/ai/` or the chat hooks.**
-The frontend at `2f57caf0` sends exactly what the frontend at `1dc7d8e5`
-sends, so it does not require the newer `ai-chat`. The Edge change is
-additive and server-side; it remains undeployed and is a separate decision,
-not a prerequisite for this one.
+**Compatible, in the sense that nothing here blocks the frontend release.**
+No frontend change in the range touches `src/lib/ai/` or the chat hooks, so
+the frontend at `2a4b3fe3` sends exactly what the frontend at `1dc7d8e5`
+sends and does not require a newer `ai-chat`.
+
+**But read this before you assume publishing fixes everything.** Edge
+Functions do **not** deploy with a Netlify publish. They are deployed
+separately, through Supabase. So:
+
+> **The holdings-api P0 fix — the false HTTP 500 returned after the positions
+> were already committed — will NOT be live after you publish the frontend.**
+> It is an Edge Function. It needs its own deploy.
+
+That is the most consequential fix of the day and the one most likely to be
+assumed shipped. It is worth stating twice.
+
+Deploying it needs the Supabase CLI against the live project, which is a
+production mutation I am not authorized to perform. The function is
+`holdings-api`; the change is a single `.catch` removal with no new table, no
+new column and no new grant, so it carries no migration and no RLS change.
 
 ### Build: clean.
 
@@ -163,9 +183,9 @@ and I am not authorized to do either. The steps:
 1. Open the Netlify project `tesseract2025`
    (site `e07224d3-2925-468b-b240-9460d4b0bfdc`).
 2. Unlock the current deploy `6b170fd2dc245491eac832c3`.
-3. Trigger a deploy from `main` at `2f57caf0`, or publish the existing deploy
+3. Trigger a deploy from `main` at `2a4b3fe3`, or publish the existing deploy
    preview built from that commit if one is already green.
-4. Confirm the published build's commit SHA reads `2f57caf0`. A batch of
+4. Confirm the published build's commit SHA reads `2a4b3fe3`. A batch of
    merges deploys ONE build, so the SHA is the only reliable confirmation
    that what you published is what you reviewed.
 5. Spot-check the four corrections while signed in — Coverage page buttons,
@@ -173,6 +193,20 @@ and I am not authorized to do either. The steps:
    variant — which converts the "not runtime verified" rows above into
    verified ones.
 
-If you would rather not ship seven PRs at once, the natural split is #454 and
-#455 alone: they are the three live crashes plus the silent sizing defect,
-and they contain no new gate, no new display logic, and no migration.
+### Then, separately: the `holdings-api` Edge Function
+
+Steps 1 to 5 do **not** ship the holdings-api P0. Deploying an Edge Function
+is a separate action through Supabase, and it is a production mutation I am
+not authorized to perform.
+
+Tell me when you want it and I will prepare the exact command for you to run,
+or walk through it with you. Until it is deployed, the holdings upload API
+keeps returning HTTP 500 on successful uploads, and a client that retries
+keeps double-writing.
+
+### If you would rather not ship everything at once
+
+The natural split is **#454 and #455 alone**: the three live crashes plus the
+silent sizing defect. No new gate, no new display logic, no migration. The
+remaining frontend PRs (#458, #459, #460, #462) are the price-disclosure and
+labelling work, which is lower risk but also less urgent.
