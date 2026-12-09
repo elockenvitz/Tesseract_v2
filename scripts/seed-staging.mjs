@@ -15,9 +15,13 @@
  *   SUPABASE_PROJECT_REF=pdajkwtrrjcqnjsyvyqt \
  *     node scripts/seed-staging.mjs
  *
- * For prod (don't do this casually):
- *   SUPABASE_PROJECT_REF=wfcebeagznzgeuyysbnt \
- *     node scripts/seed-staging.mjs
+ * NOT for production. This script is now refused against the live project
+ * ref -- see scripts/lib/production-ref-guard.mjs. It authenticates from an
+ * account-wide token, and the previous version of this block handed the
+ * production ref over in copy-pasteable form under the heading "For prod
+ * (don't do this casually)", which is not a safeguard. Production DDL and
+ * DML go through the migration workflow with a human present, per
+ * docs/production-database-access.md.
  *
  * Reads the Supabase access token from .mcp.json if SUPABASE_ACCESS_TOKEN
  * isn't set, same as apply-migrations-to-staging.mjs.
@@ -26,6 +30,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { refuseProductionRef } from './lib/production-ref-guard.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
@@ -47,6 +52,11 @@ if (!PROJECT_REF) {
   console.error('ERROR: set SUPABASE_PROJECT_REF (the staging project ref).')
   process.exit(1)
 }
+
+// Which project, not just whether one was named. This script authenticates
+// from an account-wide token and used to accept the production ref without
+// comment -- its own usage block handed that ref over, copy-pasteable.
+refuseProductionRef(PROJECT_REF, 'seed rows into the live database')
 
 const TOKEN = await getAccessToken()
 if (!TOKEN) {
