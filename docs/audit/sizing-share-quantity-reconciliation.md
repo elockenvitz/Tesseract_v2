@@ -124,17 +124,81 @@ materially from the baseline price, asserting the resulting weight equals the
 instructed target. NVDA at 138.81 baseline against 129.86 sizing is the case;
 a fixture where the two prices are equal would pass under either behaviour.
 
+**Status: FIXED and merged** in #445, main `2a8fd45d`. Both halves, with 20
+regression cases. Not yet deployed.
+
+## 7a. Correcting two things I said earlier
+
+Both were wrong in ways that change the answer, so they are recorded rather
+than quietly amended above.
+
+**(i) The direction. The old code OVER-buys; it does not under-buy.** I first
+reported this as "about 2.9% short, in the direction of under-exposure". That
+read the displayed `Sim $` of $17,394,098, which is itself computed at the
+execution price. I used a mixed-basis figure to judge a mixed-basis bug.
+
+Marked at the valuation price, 133,945 shares are worth $18,592,905, which is
+**6.31% of the book against a 6.08% instruction**. Over, not under. The
+correct count is ~128,991, so the row over-buys by **~4,950 shares, ~$688,000
+at 138.81**.
+
+The rule worth keeping: **an execution price BELOW the valuation price
+over-buys; above it, under-buys; the error is zero when they are equal.** That
+last clause is why every single-price fixture in `normalize-sizing.test.ts`
+passed throughout, and why no one-price test could have caught this.
+
+**(ii) The displayed WEIGHT in production was correct.** While fixing this I
+briefly believed the shown weight was wrong too, because a half-finished fix
+produced 5.8615% from the 6.07998% instruction. That was an artifact of my own
+incomplete change, not of production.
+
+The reason is the whole shape of the bug. `normalize-sizing.ts:809` recomputes
+the displayed weight as `roundedDeltaShares x price / total`. In production
+both steps used the execution price:
+
+    deltaShares = deltaDollars / 129.86          inflates the count
+    deltaWeight = deltaShares x 129.86 / total   recovers the dollars exactly
+
+**Dividing by a price and multiplying straight back by it cancels.** So the
+displayed weight came out right (3.3881% delta, 6.08% target) while the share
+count — the only figure anyone would actually trade on — was inflated by 3.8%.
+The two errors cancelled in the display and compounded in the quantity.
+
+Both halves are now fixed and covered independently, because they are separate
+lines and fixing one alone leaves the row inconsistent in a new way. CI caught
+exactly that: three of my own new tests failed on the half-finished version.
+
 ## 8. Publication
 
-**No recapture is warranted on the evidence.** One displayed number, `Sim Wt
-6.08%`, is the genuine stored target and is correctly shown as such. The
-figure that would be wrong — an achieved weight of 6.08% — is not asserted by
-any caption or narration, and the session has confirmed no portfolio value or
-percentage is claimed in copy anywhere in the four films.
+**Assessment as asked: the visible table materially misrepresents the trade
+QUANTITY. It does not misrepresent the weight.**
 
-The rail-versus-table inconsistency the session already labelled
-(`+2.00% ON COST, +3.39% AT MARKET`) is accurate and remains the right
-caption.
+- **`Sim Wt 6.08%` and `d Wt +3.39%` are correct** — the genuine stored target
+  and a correctly derived delta, for the cancellation reason in 7a(ii).
+- **`Sim Shrs 133,945` and `d Shrs +76,834` are wrong by ~3.8%.** The correct
+  figures are ~128,991 and ~71,880. That is a genuine incorrect financial
+  calculation on screen, and the absence of a narrated share count does not
+  make it correct. It only limits who notices.
+- **It is checkable by a viewer.** `9,977,758 / 76,834 = 129.86` is a price
+  that exists in no table on the platform. A buy-side audience dividing two
+  adjacent columns lands on it.
+
+So my earlier "no recapture warranted" was reasoned from the wrong premise and
+should not be relied on. **Whether to recapture is a judgement about audience
+and cost, not about correctness, and it is the founder's call.** What can be
+said technically:
+
+- The affected frames are the simulation table shots the commercial session
+  identified: flagship 60.0s and 68.0s, Analyst 44.0s and 48.0s, and the PM
+  and CIO equivalents.
+- No caption or narration states a share count or a portfolio value anywhere
+  in the four films, so nothing spoken or written is false. The defect is
+  confined to numbers legible in the frame.
+- A recapture of those scenes needs #445 **deployed** first, or it reshoots
+  the same number.
+
+The rail-versus-table caption the session already wrote
+(`TARGET 6.08%: +2.00% ON COST, +3.39% AT MARKET`) is accurate and unaffected.
 
 ## 9. Not done
 
