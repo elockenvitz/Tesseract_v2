@@ -14,22 +14,24 @@ would be noise rather than information.
 
 ## 1. Publish the production release — `WAITING ON YOU`
 
-**The issue.** Production is live at `1dc7d8e5` and 89 commits behind
-`main` at `2f57caf0`. That gap contains three live crashes and a silent
+**The issue.** Production is live at `1dc7d8e5` and **106 commits** behind
+`main` at `2074145f`. That gap contains three live crashes and a silent
 financial defect, all fixed and merged, none deployed.
 
 **Why I cannot resolve it.** The Netlify deploy is `locked: true`, and
 unlocking it and publishing both require your authorization. I am explicitly
 not authorized to unlock production or publish.
 
-**Recommended action.** Publish `2f57caf0`. The full verification is in
+**Recommended action.** Publish `2074145f`. The full verification is in
 `docs/ops/release-candidate-2026-12-09.md`; the short form is that all five
 required checks are green, the build is clean, the one migration in range is
-already applied, and no Edge Function deployment is a prerequisite.
+already applied, and **no Edge Function deployment is a prerequisite** — I
+checked that properly this time, and the earlier warning that it was has been
+corrected in that document.
 
 **Alternative.** Publish only #454 and #455 — the three crashes plus the
 sizing defect. No new gate, no new display logic, no migration. Smaller blast
-radius if you would rather not ship seven PRs at once.
+radius if you would rather not ship a dozen PRs at once.
 
 **Consequence of deferring.** The Coverage page's List / Gaps / Workload
 buttons stay broken for every user. The assign dialog's close button stays
@@ -39,8 +41,12 @@ context silently. These are not cosmetic and they are already fixed.
 **Cost.** $0. A Netlify publish of an already-built artifact.
 
 **Exact action.** Unlock deploy `6b170fd2dc245491eac832c3` on project
-`tesseract2025`, publish `main` at `2f57caf0`, then confirm the published
-build's SHA reads `2f57caf0`.
+`tesseract2025`, publish `main` at `2074145f`, confirm the published build's
+SHA reads `2074145f`, then walk
+`docs/ops/post-release-smoke-test-2026-12-09.md`. Eleven steps, each marked
+for whether it writes data. Two of them (trade idea sizing, portfolio
+weights) need your judgement about whether the numbers are plausible, which
+is the one thing I cannot check from here.
 
 ---
 
@@ -254,3 +260,94 @@ would have caught it.
 **Exact action.** In GitHub branch protection for `main`, add
 **`Edge functions (Deno)`** to the required status checks. The five existing
 required names are unchanged.
+
+*(The argument above has weakened slightly, honestly: that holdings-api
+defect turned out never to have been deployed, so nothing was actually
+failing in production. The gate still found a real bug in code nothing had
+ever typechecked, which is the point. I am not going to overstate it.)*
+
+---
+
+## 8. Should the holdings upload API exist at all? — `NEEDS YOUR CALL`
+
+**The issue.** `supabase/functions/holdings-api/` is a REST endpoint for
+custodians or client IT teams to push daily holdings with a Bearer API key.
+It is written, it is in the repo, and it has **never been deployed**. There
+are **zero** rows in `holdings_api_keys`, zero snapshots with
+`source = 'api_sync'`, and zero upload-log rows.
+
+Three other functions are in the same position: `holdings-sftp-sync`,
+`attention`, `auto-archive`.
+
+**Why I cannot resolve it.** Deploying it is not shipping a fix, it is
+**standing up a new public endpoint for the first time**. New auth surface,
+new ingestion path into customer portfolio data, and a commitment to maintain
+it. That is a product decision, not a release step.
+
+**Recommended action.** Leave it undeployed for now. You have no customer
+asking for programmatic holdings upload, the CSV upload path works, and an
+unused authenticated endpoint is attack surface for no benefit. Deploy it
+when a pilot customer actually asks.
+
+**Alternative.** Deploy it to have it ready. If you choose this, say so and I
+will prepare the exact command and a test plan. The code carries the #464
+correction already, so whenever it is first deployed it goes out fixed.
+
+**Consequence of deferring.** None that I can find. Nothing is broken by its
+absence because nothing uses it.
+
+**Cost.** $0 either way.
+
+**Exact action.** Tell me "leave them" and I will stop raising it, or tell me
+which you want and I will prepare that deployment specifically.
+
+---
+
+## 9. Six Edge Functions are live with no source code in the repository — `NEEDS YOUR CALL`
+
+**The issue.** Production runs 16 Edge Functions. The repository contains 14.
+They are not the same 14. These six are live in production and their source
+is **not in Git**:
+
+```
+sso-token-exchange          verify_jwt: false
+calendar-oauth-callback     verify_jwt: false
+org-deletion-runner
+export-jobs-runner
+fetch-stock-prices
+article-extract
+```
+
+Their `entrypoint_path` reads `/tmp/user_fn_.../source/index.ts`, which is
+the signature of a deploy from someone's laptop rather than from CI, where it
+would read `/home/runner/work/...`.
+
+**Why this matters more than it sounds.** Two of them accept unauthenticated
+requests (`verify_jwt: false`). `org-deletion-runner` deletes organizations.
+Nobody can review code that is not in the repository, the new
+`Edge functions (Deno)` gate cannot typecheck it, and if one breaks there is
+no source to fix. They are also invisible to every security sweep I have run,
+because every one of those reads the repo.
+
+**Why I cannot resolve it.** Recovering the deployed source means pulling it
+from the live project, and deciding what to do next — commit it as-is, rewrite
+it, or delete the function — is a judgement about production services I should
+not make alone. Deleting one could break a feature nobody remembers depends
+on it.
+
+**Recommended action.** Let me pull the deployed source for all six
+read-only, commit it to the repository exactly as it is with no edits, and
+report what each one actually does. That is reversible, changes nothing in
+production, and turns six unknowns into six reviewable files. Then you decide
+what goes and what stays.
+
+**Alternative.** Leave them. They have presumably worked for months.
+
+**Consequence of deferring.** Two unauthenticated production endpoints stay
+unreviewed and unreviewable. This is the single largest gap I found today that
+is not already fixed, and it was not on anyone's list.
+
+**Cost.** $0. Read-only retrieval.
+
+**Exact action.** Say "pull the six" and I will fetch and commit them without
+changing production. Nothing is deployed, deleted or modified by that.
