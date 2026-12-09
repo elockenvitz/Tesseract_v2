@@ -14,14 +14,15 @@ not authorized to unlock it. The exact action is in the last section.
 | | commit | where |
 |---|---|---|
 | **live in production** | `1dc7d8e5` | Netlify deploy `6b170fd2dc245491eac832c3`, `locked: true` |
-| **candidate** | `2a4b3fe3` | `origin/main` |
+| **candidate** | `2074145f` | `origin/main` |
 
-**104 commits between them.** Production has not moved today, or on any of the
+**106 commits between them.** Production has not moved today, or on any of the
 days whose work is in that range.
 
-*(Updated from `2f57caf0` / 89 commits as the remaining PRs merged. Every
-compatibility fact below was re-verified against `2a4b3fe3`, not carried
-forward — and one of them changed. See the Edge Functions section.)*
+*(Updated twice as PRs merged: `2f57caf0` / 89, then `2a4b3fe3` / 104, now
+`2074145f` / 106. Every compatibility fact below was re-verified against the
+current candidate rather than carried forward, which is how the Edge Function
+claim was caught and corrected. See that section.)*
 
 ---
 
@@ -74,36 +75,51 @@ So there is **no DDL to apply and no deploy ordering to get right**. This is
 the cleanest a release has been on that axis; it is worth stating plainly
 because the usual answer here is the opposite.
 
-### Edge Functions: compatible — but one of them is a SEPARATE deploy you need
+### Edge Functions: nothing to deploy. I had this wrong.
 
 Three files changed in range:
 
 ```
 supabase/functions/_shared/asset-price-context.ts  new file
 supabase/functions/ai-chat/index.ts                +44/-2
-supabase/functions/holdings-api/index.ts           the P0 fix, #464
+supabase/functions/holdings-api/index.ts           the fix, #464
 ```
 
-**Compatible, in the sense that nothing here blocks the frontend release.**
-No frontend change in the range touches `src/lib/ai/` or the chat hooks, so
-the frontend at `2a4b3fe3` sends exactly what the frontend at `1dc7d8e5`
-sends and does not require a newer `ai-chat`.
+**Compatible, and now genuinely independent.** No frontend change in the
+range touches `src/lib/ai/` or the chat hooks, so the frontend at `2074145f`
+sends exactly what the frontend at `1dc7d8e5` sends and does not require a
+newer `ai-chat`.
 
-**But read this before you assume publishing fixes everything.** Edge
-Functions do **not** deploy with a Netlify publish. They are deployed
-separately, through Supabase. So:
+#### The correction
 
-> **The holdings-api P0 fix — the false HTTP 500 returned after the positions
-> were already committed — will NOT be live after you publish the frontend.**
-> It is an Edge Function. It needs its own deploy.
+An earlier version of this document said, in a block quote, that the
+holdings-api fix "will NOT be live after you publish the frontend" and that
+it "needs its own deploy". The first half is true and the second half is
+misleading, because I had not checked whether the function was deployed at
+all.
 
-That is the most consequential fix of the day and the one most likely to be
-assumed shipped. It is worth stating twice.
+**It is not. `holdings-api` has never been deployed.** It does not exist in
+the production project. Sixteen Edge Functions are live and it is not one of
+them:
 
-Deploying it needs the Supabase CLI against the live project, which is a
-production mutation I am not authorized to perform. The function is
-`holdings-api`; the change is a single `.catch` removal with no new table, no
-new column and no new grant, so it carries no migration and no RLS change.
+```
+in the repo, never deployed    attention, auto-archive,
+                               holdings-api, holdings-sftp-sync
+```
+
+And `holdings_api_keys` holds **zero rows**, so even if it were deployed,
+every request would be rejected at authentication.
+
+So there is no rollout to perform and no customer exposed. Deploying
+`holdings-api` would not be shipping a fix, it would be **standing up a new
+public endpoint for the first time** — a new capability, with a new auth
+surface, and your decision rather than a release step. The fix is already on
+`main`, so whenever that endpoint is first deployed it carries the corrected
+code.
+
+I escalated this to a P0 release blocker on the strength of the code alone.
+The code defect was real. The production exposure was zero, and one query
+would have told me.
 
 ### Build: clean.
 
@@ -183,26 +199,23 @@ and I am not authorized to do either. The steps:
 1. Open the Netlify project `tesseract2025`
    (site `e07224d3-2925-468b-b240-9460d4b0bfdc`).
 2. Unlock the current deploy `6b170fd2dc245491eac832c3`.
-3. Trigger a deploy from `main` at `2a4b3fe3`, or publish the existing deploy
+3. Trigger a deploy from `main` at `2074145f`, or publish the existing deploy
    preview built from that commit if one is already green.
-4. Confirm the published build's commit SHA reads `2a4b3fe3`. A batch of
+4. Confirm the published build's commit SHA reads `2074145f`. A batch of
    merges deploys ONE build, so the SHA is the only reliable confirmation
    that what you published is what you reviewed.
-5. Spot-check the four corrections while signed in — Coverage page buttons,
-   an assign dialog, a trade idea with a linked portfolio, and a Trade Lab
-   variant — which converts the "not runtime verified" rows above into
-   verified ones.
+5. Walk the smoke-test checklist in
+   `docs/ops/post-release-smoke-test-2026-12-09.md`. It is eleven steps,
+   each marked for whether it writes data, and it is the only thing that
+   converts the "not runtime verified" rows above into verified ones. It is
+   not a five-minute glance: calling it one would be overstating what it
+   proves.
 
-### Then, separately: the `holdings-api` Edge Function
+### No Edge Function deploy is needed
 
-Steps 1 to 5 do **not** ship the holdings-api P0. Deploying an Edge Function
-is a separate action through Supabase, and it is a production mutation I am
-not authorized to perform.
-
-Tell me when you want it and I will prepare the exact command for you to run,
-or walk through it with you. Until it is deployed, the holdings upload API
-keeps returning HTTP 500 on successful uploads, and a client that retries
-keeps double-writing.
+Superseded. `holdings-api` has never been deployed and has no API keys, so
+there is nothing to roll out and nobody affected. See "Edge Functions:
+nothing to deploy" above. Steps 1 to 5 are the whole release.
 
 ### If you would rather not ship everything at once
 

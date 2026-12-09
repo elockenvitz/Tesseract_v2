@@ -65,7 +65,10 @@ serve(async (req: Request) => {
     const keyHash = await hashKey(apiKey)
     const { data: keyRecord, error: keyErr } = await supabase
       .from('holdings_api_keys')
-      .select('id, organization_id, permissions, expires_at, is_active')
+      // `created_by` is read further down, for `holdings_upload_log.uploaded_by`.
+      // It was missing from this list, which is the whole of the bug fixed
+      // below: a column you do not select is `undefined`, not absent.
+      .select('id, organization_id, permissions, expires_at, is_active, created_by')
       .eq('key_hash', keyHash)
       .eq('is_active', true)
       .single()
@@ -262,7 +265,21 @@ serve(async (req: Request) => {
      * Found by `deno check`, on the first run of a gate that did not exist
      * this morning. Nothing had ever typechecked this file.
      */
-    const { error: uploadLogError } = await supabase.from('holdings_upload_log').insert({
+    // No creator on the key means no value for a NOT NULL column that is a
+    // foreign key to `users`. Skipped and recorded, rather than attempted and
+    // silently rejected by the database.
+    if (!keyRecord.created_by) {
+      console.error(
+        'holdings_upload_log row SKIPPED: API key',
+        keyRecord.id,
+        'has no created_by, and uploaded_by is NOT NULL referencing users(id).',
+        'The upload itself succeeded; snapshot',
+        snapshot.id,
+      )
+    }
+
+    const { error: uploadLogError } = keyRecord.created_by
+      ? await supabase.from('holdings_upload_log').insert({
       organization_id: keyRecord.organization_id,
       portfolio_id: portfolioId,
       snapshot_id: snapshot.id,
@@ -271,8 +288,38 @@ serve(async (req: Request) => {
       positions_count: validPositions.length,
       warnings,
       status: warnings.length > 0 ? 'partial' : 'success',
-      uploaded_by: keyRecord.created_by || keyRecord.id, // API key creator
-    })
+      /*
+       * The person who created the API key.
+       *
+       * This read `keyRecord.created_by || keyRecord.id`, and `created_by`
+       * was NOT in the select above, so it was always `undefined` and the
+       * fallback always won. The fallback is a `holdings_api_keys.id`, and
+       * the column it lands in is
+       *
+       *     holdings_upload_log.uploaded_by  FOREIGN KEY -> users(id)
+       *
+       * An API key id is not a user id, so the insert violated that foreign
+       * key EVERY time. Not sometimes: every time. Before #464 the broken
+       * `.catch` turned that into an HTTP 500 on a successful upload; after
+       * #464 it logged and carried on. Either way the audit row was never
+       * going to be written, so #464 fixed the symptom and this fixes the
+       * cause.
+       *
+       * The fallback is gone rather than repaired. `uploaded_by` is NOT NULL
+       * -- which I checked rather than assumed, having first written `?? null`
+       * here and been wrong -- so there is no honest value to substitute when
+       * a key has no creator. The audit row is skipped in that case instead,
+       * a few lines up, and the skip is logged. A row naming the wrong thing
+       * is worse than a row that is absent and accounted for.
+       *
+       * Found by `deno check` as TS2339: Property 'created_by' does not
+       * exist on type '{ id: any; organization_id: any; permissions: any;
+       * expires_at: any; is_active: any; }'. The compiler had the answer
+       * written out in full; nothing had ever asked it.
+       */
+      uploaded_by: keyRecord.created_by,
+        })
+      : { error: null }
     if (uploadLogError) {
       // Deliberately not returned to the caller and deliberately not thrown.
       // The positions are already committed and the upload genuinely
