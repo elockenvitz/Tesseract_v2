@@ -2586,6 +2586,47 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
     enabled: !!asset.id && !!user?.id
   })
 
+  /*
+   * The cached shape of the query above, named once.
+   *
+   * Two `getQueryData` calls further down asked for
+   * `getQueryData<typeof allAvailableWorkflows>(...)`, and
+   * `allAvailableWorkflows` does not exist -- two of the repo's
+   * runtime-critical TS2552 diagnostics, with tsc guessing
+   * `availableWorkflows` at one site and `newAvailableWorkflows` at the
+   * other, which is a fair measure of how unobvious the intent was.
+   *
+   * These two were TYPE-ONLY: a type argument is erased, so nothing threw at
+   * runtime. What was actually lost is the checking -- `getQueryData<T>`
+   * returns `T | undefined`, and with `T` unresolvable both call sites were
+   * typed against an error and then read with `(w: any)`.
+   *
+   * Spelled out rather than `NonNullable<typeof availableWorkflows>`, which
+   * was the first thing I tried. That alias is accurate and useless: the
+   * `queryFn` has an early `return []`, so TS infers the whole query as
+   * `never[]`, and feeding that to `getQueryData` turned two TS2552 into ten
+   * "Property 'id' does not exist on type 'never'". Accurate, because the
+   * query really is typed `never[]`; useless, because propagating a bad
+   * inference to two more sites is not type safety.
+   *
+   * That `never[]` is a genuine root cause worth fixing -- it is one reason
+   * this file carries 133 TS2339 -- but fixing the query's inference is a
+   * separate change in a 4,000-line component, listed as an adjacent problem
+   * rather than bundled in here.
+   */
+  interface CachedAvailableWorkflow {
+    id: string
+    name: string
+    branch_suffix: string | null
+    description: string | null
+    status: string | null
+    template_version_id: string | null
+    template_version_number: number | null
+    created_at: string | null
+    archived: boolean | null
+    parent_workflow_id: string | null
+  }
+  type AvailableWorkflowList = CachedAvailableWorkflow[]
 
   // Fetch workflows with cadence settings for upcoming branches calculation
   const { data: upcomingBranches } = useQuery({
@@ -3526,7 +3567,7 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
       const previousAvailableWorkflows = queryClient.getQueryData(['asset-available-workflows', asset.id, user?.id])
 
       // Find the workflow being added from availableWorkflows
-      const availableWorkflows = queryClient.getQueryData<typeof allAvailableWorkflows>(['asset-available-workflows', asset.id, user?.id]) || []
+      const availableWorkflows = queryClient.getQueryData<AvailableWorkflowList>(['asset-available-workflows', asset.id, user?.id]) || []
       const workflowToAdd = availableWorkflows.find((w: any) => w.id === workflowId)
 
       if (workflowToAdd) {
@@ -3710,7 +3751,7 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         )
 
         // Optimistically add back to availableWorkflows in the correct sorted position
-        const currentAvailableWorkflows = queryClient.getQueryData<typeof allAvailableWorkflows>(['asset-available-workflows', asset.id, user?.id]) || []
+        const currentAvailableWorkflows = queryClient.getQueryData<AvailableWorkflowList>(['asset-available-workflows', asset.id, user?.id]) || []
         const workflowToAdd: any = {
           id: workflowToRemove.workflows.id,
           name: workflowToRemove.workflows.name,

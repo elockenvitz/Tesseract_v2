@@ -60,6 +60,7 @@ import {
 import {
   assetSubject,
   subjectQueryKey,
+  ASSET_RESEARCH_SUBJECT,
   type ResearchSubject,
 } from '../lib/research/subject'
 
@@ -2656,6 +2657,29 @@ export function useAffectedAssets(
   layoutId?: string | null,
 ) {
   const { user } = useAuth()
+
+  /*
+   * This hook referenced `S.tables.selections` with no `S` in scope. `S` is
+   * `subject.descriptor`, and it is declared inside
+   * `useResearchPagePreferences`, which takes a subject; this hook does not,
+   * so the reference was an unbound identifier inside a `queryFn`.
+   *
+   * It was LIVE. ResearchFieldsManager calls
+   * `useAffectedAssets(kind, true, layoutId)` with `enabled` hardcoded true,
+   * so opening a summary-tile drilldown drawer ran this and threw. A throw
+   * inside a `queryFn` is caught by react-query, so the drawer did not crash
+   * the page -- it just never had data, and reported no affected assets for
+   * every template.
+   *
+   * Bound to the ASSET descriptor rather than to a literal. I tried the
+   * literal first and `subject.test.ts` rejected it, correctly: it forbids a
+   * bare name for any subject-specific table anywhere in this file, because
+   * one such literal is a query the theme page would send at an asset table.
+   * This hook is asset-only by nature -- it answers "which assets would this
+   * template change" -- so the asset descriptor is the honest source, and
+   * the table name stays in exactly one place.
+   */
+  const S = ASSET_RESEARCH_SUBJECT
 
   return useQuery({
     queryKey: ['affected-assets', kind, layoutId ?? null, user?.id],

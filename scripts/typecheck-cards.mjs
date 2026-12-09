@@ -395,11 +395,12 @@ const MAX_ERRORS = 0
 // test -- there is no test file for this component and mocking supabase,
 // useAuth and react-query to prove one import would be disproportionate. The
 // honest claim is narrow: this ceiling stops the reference coming back.
-// 2026-12-09: 8493 -> 8483. Removing the retired "New Trade Lab" modal and
-// its mutation took 5 runtime-critical TS2304 diagnostics with it, plus 5
-// knock-on errors inside the deleted code. Ratcheted down the same day, so
-// the gain cannot quietly be spent on new debt.
-const MAX_REPO_ERRORS = 8483
+// 2026-12-09: 8493 -> 8463, as the reachable runtime-critical sites closed.
+// Runtime-critical diagnostics went 48 -> 29 in the same pass. Four dead
+// mutations removed, three live crashes fixed, two type-only generics given a
+// real type. Ratcheted the same day, so the gain cannot quietly be spent on
+// new debt.
+const MAX_REPO_ERRORS = 8463
 
 /**
  * A floor on real source files, now that they are counted as source files.

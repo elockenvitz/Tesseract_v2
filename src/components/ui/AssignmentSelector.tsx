@@ -451,7 +451,11 @@ export function AssignmentSelector({
                 <button
                   onClick={() => {
                     setShowAssignModal(false)
-                    setSelectedUserId('')
+                    // Was `setSelectedUserId('')` -- a setter this component
+                    // does not have, against the singular name the state lost
+                    // when it became `selectedUserIds: string[]`. This is the
+                    // modal's X button, so closing the assign dialog threw.
+                    setSelectedUserIds([])
                     setUserSearchQuery('')
                     setDueDate('')
                     setNotes('')
