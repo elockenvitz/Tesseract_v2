@@ -383,7 +383,19 @@ const MAX_ERRORS = 0
 // the error was reported on every run and counted as backlog. Lowering the
 // ceiling is what stops either reference coming back, so this is the gate for
 // that fix; it is not bookkeeping.
-const MAX_REPO_ERRORS = 8494
+//
+// 8493 after importing `X` into QuickThoughtDetailPanel. Same defect class,
+// found the same way, and worse placed: the unbound reference was inside the
+// `if (!thought)` not-found branch, so the ONE path whose job is to fail
+// gracefully was the path that threw. A user opening a deleted Quick Thought,
+// or one their RLS cannot see, got a React crash instead of the words "Quick
+// thought not found".
+//
+// This gates the type error, not the render. The render is not covered by a
+// test -- there is no test file for this component and mocking supabase,
+// useAuth and react-query to prove one import would be disproportionate. The
+// honest claim is narrow: this ceiling stops the reference coming back.
+const MAX_REPO_ERRORS = 8493
 
 /**
  * A floor on real source files, now that they are counted as source files.
