@@ -307,9 +307,22 @@ change ahead of the code that uses it).
 to the database goes through a migration file, even if you initially
 made it via the dashboard. The flow:
 
-1. **Make the change locally** — easiest path is to use the Supabase
-   dashboard for the staging project to draft the SQL, since localhost
-   points at staging anyway.
+1. **Draft the SQL in the staging project's dashboard**
+   (`pdajkwtrrjcqnjsyvyqt`).
+
+   > **`localhost` does NOT point at staging. It points at PRODUCTION.**
+   >
+   > This step used to read "since localhost points at staging anyway",
+   > which is false and was the most dangerous sentence in this file: it
+   > tells you a local test is a safe test. Measured 2026-11-10 — the dev
+   > servers on 5174 and 5190 both resolve `VITE_SUPABASE_URL` to
+   > `wfcebeagznzgeuyysbnt`, the production project. **Clicking through a
+   > flow on localhost writes the production database.** Several surfaces
+   > also write on mount rather than on a button: opening Trade Lab
+   > auto-creates a simulation.
+   >
+   > So "verify locally" is not a substitute for verifying on staging, and
+   > the staging URL has to be supplied deliberately.
 2. **Capture as a migration file** in `supabase/migrations/` with a
    timestamped name: `20260523120000_short_description.sql`. The file
    should contain the full DDL (`CREATE TABLE …`, `ALTER TABLE …`),
@@ -322,7 +335,9 @@ made it via the dashboard. The flow:
    The script is idempotent — re-applying a migration that already
    ran is a no-op.
 4. **Verify on staging** — sign up, click through the affected flow,
-   confirm the schema is what you expected.
+   confirm the schema is what you expected. Point the dev server at
+   staging explicitly to do this; see step 1 on why localhost alone is
+   not staging.
 5. **Apply to prod** the same way, with the prod project ref:
    ```
    SUPABASE_PROJECT_REF=wfcebeagznzgeuyysbnt \
