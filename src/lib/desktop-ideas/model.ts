@@ -138,6 +138,14 @@ export type IdeaFamily =
 export interface IdeaEnrichment {
   history?: { date: string; close: number }[]
   spot?: number
+  /**
+   * The date `spot` was observed, as the close is filed under.
+   *
+   * Set whenever `spot` is, and the two travel together on purpose: a price
+   * labelled as the current one with no date beside it is what put an undated
+   * MSFT $450.00 on screen next to a dated, sourced header.
+   */
+  spotAsOf?: string
   ladder?: { cases: { name: string; price: number }[]; updatedAt: string }
   target?: number
   weightPct?: number

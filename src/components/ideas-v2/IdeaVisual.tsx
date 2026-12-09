@@ -41,10 +41,15 @@ interface Props {
 
 export function IdeaVisual({ idea, detail, family, height = 64, compact }: Props) {
   if (family === 'scenario' && detail?.ladder && detail.spot != null) {
-    return <Scenario cases={detail.ladder.cases} spot={detail.spot} />
+    return <Scenario cases={detail.ladder.cases} spot={detail.spot} spotAsOf={detail.spotAsOf} />
   }
   if (family === 'target' && detail?.target != null && detail.spot != null) {
-    return <TargetGap spot={detail.spot} target={detail.target} history={detail.history} h={height} />
+    return (
+      <TargetGap
+        spot={detail.spot} target={detail.target} spotAsOf={detail.spotAsOf}
+        history={detail.history} h={height}
+      />
+    )
   }
   if (family === 'performance' && detail?.history && detail.history.length >= 2) {
     return <Performance history={detail.history} createdAt={idea.createdAt} h={height} compact={compact} />
@@ -135,9 +140,31 @@ function Performance({
 
 /* ------------------------------------------------------------------ target */
 
+/**
+ * The observation date, as a short label to sit beside a price.
+ *
+ * Returns `null` rather than a placeholder when there is no date, because the
+ * caller then prints nothing instead of printing a dash that reads like a
+ * missing value in a field that should always be full. A price with no date
+ * reaching this component means an enrichment path set `spot` without
+ * `spotAsOf`, which the hook does not do.
+ */
+function observedOn(spotAsOf?: string): string | null {
+  if (!spotAsOf) return null
+  const t = Date.parse(`${spotAsOf}T00:00:00Z`)
+  if (!Number.isFinite(t)) return null
+  return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+}
+
 function TargetGap({
-  spot, target, history, h,
-}: { spot: number; target: number; history?: { date: string; close: number }[]; h: number }) {
+  spot, target, spotAsOf, history, h,
+}: {
+  spot: number
+  target: number
+  spotAsOf?: string
+  history?: { date: string; close: number }[]
+  h: number
+}) {
   const gap = ((target - spot) / spot) * 100
   const up = gap >= 0
   const lo = Math.min(spot, target) * 0.92
@@ -161,8 +188,13 @@ function TargetGap({
              style={{ left: `${at(Math.min(spot, target))}%`, width: `${Math.abs(at(target) - at(spot))}%` }} />
         <i className="absolute top-[11px] h-5 w-[2.5px] rounded bg-gray-900 dark:bg-gray-100"
            style={{ left: `${at(spot)}%` }} />
-        <span className="absolute top-0 -translate-x-1/2 text-[9px] font-bold text-gray-700 dark:text-gray-300"
-              style={{ left: `${at(spot)}%` }}>SPOT</span>
+        {/* Was the bare word SPOT. The date is the point: desk shorthand for
+            "the current price" said nothing "now" does not, and said it
+            without ever committing to WHEN. */}
+        <span className="absolute top-0 -translate-x-1/2 whitespace-nowrap text-[9px] font-bold text-gray-700 dark:text-gray-300"
+              style={{ left: `${at(spot)}%` }}>
+          {observedOn(spotAsOf) ?? 'NOW'}
+        </span>
         <i className="absolute top-[13px] h-4 w-[1.5px] rounded bg-slate-600 dark:bg-slate-300"
            style={{ left: `${at(target)}%` }} />
         <span className="absolute top-0 -translate-x-1/2 text-[9px] font-bold text-slate-600 dark:text-slate-300"
@@ -181,7 +213,11 @@ function TargetGap({
 
 /* ---------------------------------------------------------------- scenario */
 
-function Scenario({ cases, spot }: { cases: { name: string; price: number }[]; spot: number }) {
+function Scenario({ cases, spot, spotAsOf }: {
+  cases: { name: string; price: number }[]
+  spot: number
+  spotAsOf?: string
+}) {
   const prices = cases.map(c => c.price)
   const bull = Math.max(...prices)
   const bear = Math.min(...prices)
@@ -223,8 +259,10 @@ function Scenario({ cases, spot }: { cases: { name: string; price: number }[]; s
         ))}
         <i className={clsx('absolute top-[12px] h-6 w-[2.5px] rounded',
           beyond || below ? 'bg-rose-600' : 'bg-emerald-600')} style={{ left: `${at(spot)}%` }} />
-        <span className={clsx('absolute top-0 -translate-x-1/2 text-[9px] font-bold',
-          beyond || below ? 'text-rose-600' : 'text-emerald-600')} style={{ left: `${at(spot)}%` }}>SPOT</span>
+        <span className={clsx('absolute top-0 -translate-x-1/2 whitespace-nowrap text-[9px] font-bold',
+          beyond || below ? 'text-rose-600' : 'text-emerald-600')} style={{ left: `${at(spot)}%` }}>
+          {observedOn(spotAsOf) ?? 'NOW'}
+        </span>
       </div>
       <div className={clsx('mt-0.5 text-[10px]', beyond || below ? 'text-rose-600 dark:text-rose-400' : 'text-gray-500')}>
         {beyond
