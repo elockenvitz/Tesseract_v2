@@ -321,86 +321,41 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # ── Per-diagnostic, not a ceiling ─────────────────────────────────────
+      #
+      # This step used to be twenty lines of shell holding ONE number:
+      # total errors must not exceed 53. That is precisely the protection the
+      # frontend lane had before `guard:types:new`, and precisely the
+      # protection that let two `TS2304: Cannot find name 'totalValue'`
+      # diagnostics reach production under a green required check. Fix one
+      # error, introduce a different one, and the total is unchanged: a
+      # ceiling sees nothing.
+      #
+      # It is not a hypothetical. On the day the ceiling shipped, a frontend
+      # change moved six diagnostics away and brought two back under a new
+      # filename. The repo-wide total FELL, 8416 to 8412, and the
+      # per-diagnostic guard still failed and named both. A ceiling would
+      # have passed it.
+      #
+      # These functions are the most privileged code in the system, sixteen
+      # of them holding `service_role` clients, so this is the last lane that
+      # hole should stay open in. `guard:edge` compares fingerprints against
+      # `docs/audit/edge-diagnostics-baseline.json`, reuses the frontend
+      # lane's library rather than duplicating it, and refuses to baseline a
+      # runtime-critical code at all.
+      #
+      # The file-count floor, the "deno died before typechecking" check and
+      # the deliberate non-zero exit handling all moved INTO the script,
+      # where they are unit-tested, rather than living in shell nobody can
+      # test. See scripts/edge-new-diagnostics.mjs for each.
+      #
+      # Not piped. `node script | tee` reports tee's exit status, and the
+      # gate would silently stop gating.
       - name: Check every function entrypoint and shared module
-        run: |
-          set -euo pipefail
-          # Collected into a file rather than piped, so an empty result is
-          # detectable. `deno check $(find ...)` with no matches checks the
-          # whole directory or nothing at all, and either way exits 0.
-          find supabase/functions -name '*.ts' -not -path '*/node_modules/*' \
-            | sort > /tmp/edge-files.txt
-          count=$(wc -l < /tmp/edge-files.txt)
-          echo "entrypoints and modules found: $count"
-          if [ "$count" -lt 15 ]; then
-            echo "::error::Expected at least 15 TypeScript files under supabase/functions, found $count. Either the layout moved or this gate is about to check nothing."
-            exit 2
-          fi
-          # `--node-modules-dir=auto` is required and is NOT about our code.
-          # Without it the first run died resolving a transitive TYPE:
-          #
-          #   error: Failed resolving types. Could not find a matching package
-          #   for 'npm:openai@^4.52.5' in the node_modules directory
-          #     at .../@supabase/functions-js/2.120.0/src/edge-runtime.d.ts:192
-          #
-          # That is Supabase's own `edge-runtime.d.ts` referencing an npm
-          # package for a type declaration. The flag lets Deno materialise it.
-          #
-          # Passed on the command line on purpose, rather than adding a
-          # `supabase/functions/deno.json` with `nodeModulesDir: "auto"`. A
-          # deno.json in that directory is read by the Supabase CLI at deploy
-          # time, and edge deploy drift is already a known problem here -- a
-          # CI-only flag cannot change how anything deploys.
-          # ── A CEILING, not a demand for zero ────────────────────────────
-          #
-          # The first real run found 54 errors: 31 in seed-pilot-data, 20 in
-          # auto-archive, the rest scattered. That is what fifteen functions
-          # accumulate when nothing has ever typechecked them.
-          #
-          # Requiring zero would mean this job is red forever, and a job that
-          # is always red is a job everybody learns to ignore -- which is
-          # worse than no job, because it looks like coverage.
-          #
-          # So it ratchets, exactly like `guard:types`: the count may fall and
-          # may not rise. The 55th error fails the build on the PR that
-          # introduces it. One of the 54 was a real data-integrity defect in
-          # the holdings upload API, fixed separately, so the number moves
-          # down as the debt is paid.
-          #
-          # `set +e` around the check is intentional and is NOT a swallowed
-          # failure: deno exits non-zero whenever there is any error at all,
-          # so without it the ratchet below never runs. The status this job
-          # reports is the RATCHET's, and the ratchet fails closed.
-          set +e
-          xargs -a /tmp/edge-files.txt deno check --no-lock --node-modules-dir=auto \
-            2>&1 | tee /tmp/edge-check.log
-          set -e
-
-          # 54 on the first run, 53 after the holdings-api fix removed the
-          # one that was a real bug. Lowered to lock the gain in, which is the
-          # notice this step prints when the count falls.
-          CEILING=53
-          # Deno prints "Found N errors." or "Found 1 error." Both shapes.
-          found=$(grep -oE 'Found [0-9]+ error' /tmp/edge-check.log | tail -1 | grep -oE '[0-9]+' || true)
-          if [ -z "$found" ]; then
-            # No summary line. Either deno passed cleanly, or it died BEFORE
-            # typechecking -- which is how the very first run failed, on a
-            # dependency resolution error. Those are not the same thing and
-            # must not both read as zero.
-            if grep -qE '^error: ' /tmp/edge-check.log; then
-              echo "::error::deno check failed before it typechecked anything. This is a toolchain or dependency failure, not a clean pass."
-              exit 2
-            fi
-            found=0
-          fi
-
-          echo "edge-function type errors: $found (ceiling $CEILING)"
-          if [ "$found" -gt "$CEILING" ]; then
-            echo "::error::Edge function type errors rose to $found, above the ceiling of $CEILING. A new diagnostic was introduced under supabase/functions. Fix it rather than raising the ceiling."
-            exit 1
-          fi
-          if [ "$found" -lt "$CEILING" ]; then
-            echo "::notice::Edge function type errors fell to $found, below the ceiling of $CEILING. Lower CEILING in .github/workflows/ci.yml to lock the gain in."
-          fi
+        run: npm run guard:edge
 
   policy-guard:
     name: Tenant policy guard

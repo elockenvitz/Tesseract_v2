@@ -34,6 +34,8 @@
     "guard:types": "node scripts/typecheck-cards.mjs",
     "guard:types:new": "node scripts/typecheck-new-diagnostics.mjs",
     "guard:types:accept": "node scripts/typecheck-new-diagnostics.mjs --accept",
+    "guard:edge": "node scripts/edge-new-diagnostics.mjs",
+    "guard:edge:accept": "node scripts/edge-new-diagnostics.mjs --accept",
     "guard:ci": "node scripts/ci-integrity.mjs",
     "sec:edge-authz": "node scripts/edge-authz-guard.mjs",
     "guard:gallery": "node scripts/gallery-purity.mjs",
