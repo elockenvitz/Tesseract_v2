@@ -175,13 +175,35 @@ QUANTITY. It does not misrepresent the weight.**
 
 - **`Sim Wt 6.08%` and `d Wt +3.39%` are correct** — the genuine stored target
   and a correctly derived delta, for the cancellation reason in 7a(ii).
-- **`Sim Shrs 133,945` and `d Shrs +76,834` are wrong by ~3.8%.** The correct
-  figures are ~128,991 and ~71,880. That is a genuine incorrect financial
-  calculation on screen, and the absence of a narrated share count does not
-  make it correct. It only limits who notices.
-- **It is checkable by a viewer.** `9,977,758 / 76,834 = 129.86` is a price
-  that exists in no table on the platform. A buy-side audience dividing two
-  adjacent columns lands on it.
+- **THREE figures are wrong, not two.** The commercial session pulled the
+  delivered flagship at 60.0s at full resolution and read the row left to
+  right: `57,111 · 2.69% · 0.00% · 0.00% · 6.08% · 133,945 · $17,394,098 ·
+  +3.39% · +76,834 · $9,977,758`. So **`Sim $ $17,394,098` is legible too**,
+  and wrong on the same basis — it is `133,945 x 129.86`. At the valuation
+  basis the correct trio is **128,991 shares, $17,905,245, +71,880**.
+  My own list named only the two share counts.
+- **The row contradicts itself on screen, with no outside data required.**
+  This is the finding that matters, and it is theirs rather than mine:
+
+      $17,394,098 / $294,602,338 = 5.904%     from two columns of the same view
+      the adjacent column says              6.08%
+      difference                            0.176pp
+
+  And 0.176pp is exactly the `57,111 x 8.95 = $511,147` term — the held
+  position's price move as a share of the book. A reader who divides the two
+  numbers the row itself provides lands 0.176pp from the weight the row
+  asserts. That is the tell that the dollars came from one price and the
+  weight from another.
+
+  My earlier framing — that a viewer would need to compute `9,977,758 / 76,834
+  = 129.86` and know that price exists in no table — understated it. The
+  inconsistency is visible inside the frame.
+
+- **Unreconciled, noted not chased:** the total shown in frame is
+  `$294,602,338`, while the persisted `baseline_total_value` is
+  `$294,496,409.40` — a difference of $105,929. Not explained by the
+  pro-forma term (`76,834 x 8.95 = $687,664`). A separate question about what
+  the displayed total is measuring.
 
 So my earlier "no recapture warranted" was reasoned from the wrong premise and
 should not be relied on. **Whether to recapture is a judgement about audience
