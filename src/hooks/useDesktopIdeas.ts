@@ -366,9 +366,12 @@ export function useScanFramework(ideas: IdeaRow[]) {
         if (!idea.assetId || !idea.symbol) continue
         const series = seriesBySymbol.get(idea.symbol)
         if (!series?.length) continue
+        // The series is kept whatever its age -- since-open needs it. Only
+        // the "price now" claim is gated, and it carries its date.
+        const fresh = spotFromSeries(series)
         out[idea.assetId] = {
           ...(out[idea.assetId] ?? {}),
-          spot: series[series.length - 1].close,
+          ...(fresh ?? {}),
           closes: series,
         }
       }
@@ -428,6 +431,8 @@ export interface ScanFrame {
   ladder?: { name: string; price: number }[]
   target?: number
   spot?: number
+  /** The date `spot` was observed. Set whenever `spot` is. */
+  spotAsOf?: string
   /** Every close from the anchor floor to today, oldest first. */
   closes?: { date: string; close: number }[]
   /** Scenarios named on the asset, whether or not anyone priced them. */
@@ -466,7 +471,70 @@ export interface ScanExposure {
   portfolioId: string
 }
 
-/** Spot is only spot if it is recent. Beyond this the tile shows no price. */
+/**
+ * Spot is only spot if it is recent. Beyond this the tile shows no price.
+ *
+ * ── This constant was deleted, and its comment was left behind ───────────
+ *
+ * `SPOT_WINDOW_DAYS = 10` shipped in 98e6a0e1 and was later removed while
+ * this doc comment stayed, orphaned, directly above an unrelated constant.
+ * Nothing replaced it, so `spot` became "the newest close in whatever window
+ * the query happened to ask for".
+ *
+ * That window then grew, for a good reason. Since-open has to say what the
+ * market has done SINCE THE IDEA WAS WRITTEN, so the floor moved back to the
+ * oldest idea on screen minus the anchor lookback, and the detail read uses
+ * `HISTORY_DAYS = 400`. Both are correct for a SERIES; neither is a bound on
+ * freshness. So a name whose cache stopped updating months ago had its last
+ * close rendered in bold as SPOT, undated.
+ *
+ * That is the undated MSFT SPOT $450.00 flagged beside a dated, sourced
+ * header: not a formatting problem, a stale observation presented as the
+ * current price. The module header above still promises a tile falls back to
+ * the claim "never to a stale price dressed up as today's" -- the code had
+ * stopped doing what its own documentation says.
+ *
+ * Restored, and applied to SPOT ONLY. The series still reaches as far back as
+ * it needs to; it is the claim "this is the price now" that has to be recent.
+ *
+ * Ten calendar days covers a long weekend plus a holiday either side of a
+ * missed ingest, which is the gap a working cache can produce.
+ */
+const SPOT_WINDOW_DAYS = 10
+
+/**
+ * The newest close, but only if it is recent enough to call "now".
+ *
+ * Returns the price AND the date it was observed, because a price in frame
+ * without its date is the defect this exists to fix.
+ */
+export function spotFromSeries(
+  series: readonly { date: string; close: number }[],
+  now: number = Date.now(),
+): { spot: number; spotAsOf: string } | null {
+  const newest = series[series.length - 1]
+  if (!newest) return null
+  const observed = Date.parse(`${newest.date}T00:00:00Z`)
+  if (!Number.isFinite(observed)) return null
+
+  /*
+   * Whole CALENDAR days, both sides floored to midnight UTC.
+   *
+   * Differencing raw milliseconds made the verdict depend on the time of day:
+   * a close dated exactly ten days ago passed at 00:30 and failed at 15:00,
+   * because `now` carried fifteen hours the close's date did not. The window
+   * is quoted in days, so it has to be measured in days -- otherwise the gate
+   * is a clock race, which is the one thing a date rule must never be.
+   *
+   * Caught by its own boundary test rather than in production.
+   */
+  const DAY = 86_400_000
+  const ageInDays = Math.floor(now / DAY) - Math.floor(observed / DAY)
+  if (ageInDays > SPOT_WINDOW_DAYS) return null
+
+  return { spot: newest.close, spotAsOf: newest.date }
+}
+
 /**
  * How far before an idea's creation date we will look for its opening price.
  *
@@ -521,7 +589,13 @@ export function useIdeaDetail(idea: IdeaRow | null) {
         .filter(p => Number.isFinite(p.close))
       if (series.length >= 2) {
         out.history = series
-        out.spot = series[series.length - 1].close
+        // Same rule as the scan path. This read's floor is HISTORY_DAYS = 400,
+        // so without the gate a close from over a year ago was the "spot".
+        const fresh = spotFromSeries(series)
+        if (fresh) {
+          out.spot = fresh.spot
+          out.spotAsOf = fresh.spotAsOf
+        }
       }
 
       const ladders = selectCurrentLadders((targets.data ?? []) as TargetRow[])
