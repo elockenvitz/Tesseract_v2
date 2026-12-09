@@ -1,4 +1,7 @@
-import { describe, it, expect, vi } from 'vitest'
+// `afterEach` imported explicitly, like everything else here. vitest runs
+// with `globals: true`, so it resolved at runtime and only the type checker
+// objected -- which is how a TS2304 sat in a passing suite.
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { ManageNodeDrawer } from '../ManageNodeDrawer'
 
