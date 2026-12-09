@@ -316,6 +316,22 @@ export interface AccountabilitySummary {
 
   // ── Directional metrics (unweighted proxies) ──
   avgMoveSinceDecision: number | null
+  /**
+   * How many rows the "since decision" average is actually a mean OF.
+   *
+   * Reported because the figure is an unweighted mean over whichever rows
+   * happen to carry a `submission_snapshot`, and the surface displayed it as
+   * a green/red verdict with no sample beside it. A mean of three rows and a
+   * mean of ninety are not the same claim.
+   *
+   * It also bounds how far one bad row can move the number, which matters
+   * here specifically: `move_since_decision_pct` is measured against the
+   * captured snapshot price, and that price inherits `baseline?.price || 100`
+   * -- the literal 100 when the quote provider was down. LLY filled at a real
+   * 1152.44 and its tile read roughly +1050%. One such row in a sample of
+   * four is not a distortion, it is the whole number.
+   */
+  avgMoveSinceDecisionSampleSize: number
   avgMoveSinceExecution: number | null
   avgDelayCost: number | null
   positiveResultCount: number

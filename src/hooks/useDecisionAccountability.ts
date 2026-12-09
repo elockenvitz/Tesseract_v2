@@ -1348,6 +1348,7 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
       avgLagDays: avgLag,
       unmatchedExecutionCount: unmatchedExecutions.length,
       avgMoveSinceDecision: avgMoveDecision !== null ? Math.round(avgMoveDecision * 100) / 100 : null,
+      avgMoveSinceDecisionSampleSize: withDecisionMoves.length,
       avgMoveSinceExecution: avgMoveExec !== null ? Math.round(avgMoveExec * 100) / 100 : null,
       avgDelayCost: avgDelay !== null ? Math.round(avgDelay * 100) / 100 : null,
       positiveResultCount: positiveCount,

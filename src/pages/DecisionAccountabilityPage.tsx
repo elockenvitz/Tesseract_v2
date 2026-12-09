@@ -465,7 +465,31 @@ function SummaryStrip({ summary }: { summary: AccountabilitySummary }) {
       color: summary.avgMoveSinceDecision !== null
         ? summary.avgMoveSinceDecision >= 0 ? 'text-emerald-600' : 'text-red-600'
         : 'text-gray-400',
-      tooltip: 'Avg directionalized move since decision (where snapshot exists)',
+      /*
+       * The sample and the basis, both stated.
+       *
+       * This tile is coloured green or red like a verdict, and the number is
+       * an unweighted mean over whichever rows carry a snapshot -- which the
+       * old tooltip said, in a parenthesis, without ever saying how many
+       * that was.
+       *
+       * The basis matters more. It measures against the CAPTURED DECISION
+       * PRICE, not against the dated closes the decision tiles now use, and
+       * that captured price inherits `baseline?.price || 100` -- the literal
+       * 100 when the quote provider was down. LLY filled at a real 1152.44
+       * and its tile read roughly +1050%. In a small sample one such row is
+       * not a distortion, it is the number.
+       *
+       * So the tooltip names the basis and the sample, in the same register
+       * "Net Impact" already uses when it says "Not exact P&L". Rebuilding
+       * this aggregate to measure from closes, as the tiles do, is the real
+       * fix: it needs a per-symbol close series for every row in the
+       * aggregate, which is a different change, so it is on the founder
+       * queue rather than bundled in here.
+       */
+      tooltip: summary.avgMoveSinceDecisionSampleSize > 0
+        ? `Unweighted mean over ${summary.avgMoveSinceDecisionSampleSize} decision${summary.avgMoveSinceDecisionSampleSize === 1 ? '' : 's'} carrying a price snapshot. Measured against the captured decision price, not the dated closes. A snapshot price that was never verified can dominate a small sample.`
+        : 'No decisions in this period carry a captured price snapshot, so there is nothing to average.',
     },
     {
       label: 'Net Impact',
