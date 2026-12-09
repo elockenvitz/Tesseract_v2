@@ -319,13 +319,22 @@ const money = (v: number) => (v >= 1000 ? `$${v.toFixed(0)}` : v >= 100 ? `$${v.
  * holds on a phone cell and thickens on a stretched tile without ever
  * becoming a slab.
  */
-function ScenarioRange({ v, s, grow, interactive, year }: {
+function ScenarioRange({ v, s, grow, interactive, year, now }: {
   v: Extract<Visual, { kind: 'scenario_range' }>
   s: Scale
   /** The axis takes the room it is given instead of a fixed 24px. */
   grow?: boolean
   /** Marks report themselves on hover and by keyboard. Desktop only. */
   interactive?: boolean
+  /**
+   * The caller's clock, already resolved by `ExploreVisualBlock`.
+   *
+   * Required, not optional with a `Date.now()` default. Whether the year
+   * window is fresh enough to label is a time-dependent decision, and a
+   * default here is how it came to read the wall clock while every other
+   * time-dependent part of this component used the injected value.
+   */
+  now: number
   /**
    * The trailing-year high and low, where the caller has them.
    *
@@ -354,7 +363,11 @@ function ScenarioRange({ v, s, grow, interactive, year }: {
    */
   const span = v.high - v.low
   const pad = span * 0.34
-  const usable = grow && year && fitsTheLabel(year) ? year : null
+  // `now` explicitly. `fitsTheLabel` defaults to `Date.now()`, and relying on
+  // that default meant this one decision read the wall clock while `Elapsed`
+  // two hundred lines down used the `now` the caller passed. Same component,
+  // two clocks.
+  const usable = grow && year && fitsTheLabel(year, now) ? year : null
   const lo = usable ? Math.min(v.low, usable.low, v.current) - span * 0.08 : v.low - pad
   const hi = usable ? Math.max(v.high, usable.high, v.current) + span * 0.08 : v.high + pad
   const pos = (p: number) => ((p - lo) / (hi - lo)) * 100
@@ -1488,7 +1501,7 @@ export function ExploreVisualBlock({
   const body = (() => {
     switch (visual.kind) {
       case 'scenario_range':
-        return <ScenarioRange v={visual} s={s} grow={grow} interactive={interactive} year={year} />
+        return <ScenarioRange v={visual} s={s} grow={grow} interactive={interactive} year={year} now={t} />
       case 'target_compare': return <TargetCompare v={visual} s={s} grow={grow} />
       case 'timeline': return <Timeline v={visual} now={t} s={s} grow={grow} />
       case 'exposure': return <Exposure v={visual} s={s} grow={grow} />
