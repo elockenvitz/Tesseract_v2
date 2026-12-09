@@ -34,6 +34,26 @@ const BASE: AssetWorkspaceData = {
   positions: [], liveIdeas: [], decisions: [],
 }
 
+/*
+ * ONE clock reading for the whole file, and ages expressed against it.
+ *
+ * `createdAt` below used to be the literal '2026-11-09T00:00:00Z'. The copy
+ * it drives switches wording at thirty days -- `waitingFor` in
+ * DecisionAtHand.tsx returns "waiting N days" below 30 and "waiting over a
+ * month" at or above it -- so on 2026-12-09, exactly thirty days later, the
+ * assertion `/waiting \d+ days/` stopped matching and the required `Unit
+ * tests` check went red on every open pull request. Nothing had been pushed.
+ *
+ * A date literal in a fixture whose assertion depends on its AGE is a timer,
+ * set for whenever the gap crosses a boundary in the code under test.
+ *
+ * One reading, not a `Date.now()` per call site: two readings a few
+ * milliseconds apart can straddle a day boundary, which only ever shows up
+ * as a test that reds in CI and passes locally.
+ */
+const CLOCK = Date.now()
+const daysAgo = (n: number) => new Date(CLOCK - n * 86_400_000).toISOString()
+
 let data: AssetWorkspaceData = BASE
 let books: { id: string; name: string; role: string | null }[] = []
 /** What `useAssetWorkAttention` returns: the enrichment, not the spine. */
@@ -250,7 +270,7 @@ describe('opened to rule on a recommendation', () => {
     books = [{ id: 'p-growth', name: 'Large Cap Growth', role: 'pm' }]
     attention = {
       needsYourAction: [{
-        id: 'dr-7', requesterName: 'Dana Reyes', createdAt: '2026-11-09T00:00:00Z',
+        id: 'dr-7', requesterName: 'Dana Reyes', createdAt: daysAgo(4),
       }],
       awaitingOthers: [],
     }
@@ -271,7 +291,11 @@ describe('opened to rule on a recommendation', () => {
     renderWorkspace(entry({ mode: 'decision', decisionId: 'dr-7' }))
     const block = screen.getByTestId('snapshot-decision-at-hand')
     expect(block.textContent).toMatch(/Proposed by Dana Reyes/)
-    expect(block.textContent).toMatch(/waiting \d+ days/)
+    /* The exact number, not `\d+`. The fixture is a fixed four days old, so
+       the figure is knowable -- and a loose match would have accepted the
+       wording for any age, which is most of why the boundary crossing went
+       unnoticed until it broke the build. */
+    expect(block.textContent).toMatch(/waiting 4 days/)
     expect(block.textContent).toMatch(/Yours to answer/)
   })
 
