@@ -3,12 +3,84 @@
 One file, updated in place. Not a new tracking platform — the detail lives in
 the PRs and in `docs/audit/pilot-acceptance-gate.md`; this is the index.
 
-**Last updated:** 2026-12-08, during the video session's render window.
+**Last updated:** 2026-12-08, after the renders finished. Main `2b509907`.
 
 **Legend.** Status is about what is TRUE, not what is intended.
 `DONE` merged and verified · `MERGED` merged, runtime unverified ·
 `OPEN` PR open · `PARTIAL` a bounded increment landed, scope remains ·
 `BLOCKED` needs something named · `NOT STARTED`
+
+---
+
+## 2026-12-08 close — the six states, kept apart
+
+| | sizing correction | date guard | prod-ref guard |
+|---|---|---|---|
+| implemented | yes | yes | yes |
+| integrated into active callers | **yes, #448** | yes | yes |
+| tested | yes | yes | predicate only |
+| runtime verified | **NO** | n/a | **NO** (classifier denied) |
+| merged | yes | yes | yes |
+| deployed | **NO** | n/a | n/a |
+
+**The gap that matters: nothing shipped today is deployed.** Production is
+locked at `1dc7d8e5`, 71 commits behind. See
+`docs/ops/release-candidate-2026-12-08.md`.
+
+### #445 did not fix the application; #448 is the correction
+
+Worth recording as a method failure rather than just a bug. #445 corrected
+`normalize-sizing.ts`, 20 unit tests passed, and I reported the defect fixed.
+The three call sites I had changed were the **optimistic temp rows** — the
+placeholder a checkbox paints before the server answers. The row the
+pro-forma table renders comes from `lab_variants.computed`, written by a
+service that still built its context in two bases.
+
+**A corrected pure function plus a green unit suite says nothing about
+whether the caller that writes the database passes the new argument.** #448
+asserts on the insert payload instead, and proves it by injection: deleting
+one line fails three tests with 76,835 shares against 71,881 and an achieved
+weight of 5.9064% — the production figures, reached from a second direction.
+
+### Two of my own claims retracted today
+
+1. **Direction.** I reported the sizing error as under-buying by 2.9%. It
+   **over**-buys, by ~4,950 shares and ~$688,000. I had judged a mixed-basis
+   bug using `Sim $`, which is itself a mixed-basis figure.
+2. **"4 of 33 pending requests are in the Trade Book."** Derived by joining on
+   `trade_queue_item_id` alone, which over-matches because a queue item is the
+   idea, not the decision. **None of the four is the execution of its own
+   request** — #443, so no reconciliation UI is needed.
+
+### New this session
+
+- **`guard:dates`** (#450) — moves the clock +31 and +400 days and requires
+  the suite to survive. Found a **third latent date bomb** that had not fired.
+  Proven by restoring the fixture: 5 pass at real time, 1 fails at +400.
+- **Production-ref refusal** (#451) — both staging scripts accepted the
+  production ref from an account-wide token without challenge, and
+  `seed-staging.mjs` carried that ref copy-pasteable in its own docstring.
+- **`CONTRIBUTING.md` corrected** (#449) — it claimed `localhost` points at
+  staging. It points at **production**. The video session's read: worse than
+  the sizing defect, because sizing produced a wrong number and this produces
+  a wrong database.
+- **Staging located** — ref `pdajkwtrrjcqnjsyvyqt`, with idempotent apply and
+  seed scripts already written. **Blocked on one credential request**: step 9
+  of `release-configuration-checklist.md`.
+
+### The ratchet caught me
+
+`guard:types` went 8493 → 8495 because my first clock shim assigned to
+readonly `DateConstructor` members. I added a gate for one defect class and
+introduced another in the same commit, and the existing downward ratchet
+stopped it. It is doing real work, not decoration.
+
+### Runtime-critical TypeScript — measured, not estimated
+
+A full `tsc` run at `0a52c135` reports **48** runtime-critical diagnostics:
+43 × `TS2304` and 5 × `TS2552`. Down from 49 after the one fix in #438.
+`TS2448`, `TS2454`, `TS2663` and `TS2693` are at zero. Remediation of the
+remaining sites is **NOT STARTED** beyond that one.
 
 ---
 
