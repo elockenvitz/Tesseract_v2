@@ -3,12 +3,144 @@
 One file, updated in place. Not a new tracking platform — the detail lives in
 the PRs and in `docs/audit/pilot-acceptance-gate.md`; this is the index.
 
-**Last updated:** 2026-12-08, after the renders finished. Main `2b509907`.
+**Last updated:** 2026-12-09, end of the autonomous day. Main `2f57caf0`.
 
 **Legend.** Status is about what is TRUE, not what is intended.
 `DONE` merged and verified · `MERGED` merged, runtime unverified ·
 `OPEN` PR open · `PARTIAL` a bounded increment landed, scope remains ·
 `BLOCKED` needs something named · `NOT STARTED`
+
+---
+
+## 2026-12-09 — the six states, kept apart
+
+Seven PRs merged: #454, #455, #456, #457, #458, #459, and #460 (open at
+writing, all five required checks green). Main `2f57caf0`.
+
+| | TS runtime backlog | `guard:types:new` | accept-sizing | stale spot | achieved weight | return basis |
+|---|---|---|---|---|---|---|
+| implemented | yes | yes | n/a, already correct | yes | yes | yes |
+| integrated into active callers | yes | **yes, CI** | n/a | yes | yes | yes |
+| tested | yes | yes | yes | yes | yes | typecheck only |
+| runtime verified | **NO** | **yes, in CI** | **NO** | **NO** | **NO** | **NO** |
+| merged | #454-455 | #456 | #457 | #458 | #459 | #460 open |
+| deployed | **NO** | n/a | **NO** | **NO** | **NO** | **NO** |
+
+**Still the gap that matters: nothing merged today is deployed.** Production
+remains locked at `1dc7d8e5`. The candidate has moved from `0a52c135` to
+`2f57caf0`, so `docs/ops/release-candidate-2026-12-08.md` is stale by seven
+PRs and needs re-verifying before it is used.
+
+`guard:types:new` is the one row that reads "runtime verified: yes", and the
+word is meant narrowly: the gate itself executed in CI on four PRs and
+blocked nothing it should not. It is not a claim about any application
+behaviour.
+
+### The runtime-critical TypeScript backlog is closed: 48 -> 0
+
+Every `TS2304` and `TS2552` in the app project is gone. `TS2448`, `TS2454`,
+`TS2663` and `TS2693` were already zero. Repo-wide total 8493 -> 8418, and
+the ceiling in `typecheck-cards.mjs` was ratcheted with it.
+
+**Three were live, user-reachable crashes**, not type-only noise:
+
+- `CoverageManager` — the List / Gaps / Workload buttons called a setter the
+  component does not have. The bar renders whenever `activeView === 'active'`,
+  so clicking any of the three took the Coverage page down.
+- `AssignmentSelector` — the assign dialog's **X button** called
+  `setSelectedUserId('')`, a singular setter left behind when the state became
+  `selectedUserIds: string[]`. Closing the dialog threw.
+- `useAffectedAssets` — a missing import meant the drilldown drawer reported
+  no affected assets for every template. `ResearchFieldsManager` calls it with
+  `enabled` hardcoded true, so this ran on every open.
+
+**One was a quiet financial defect.** `TradeIdeaDetailModal` passed a bare
+`assetId` where `trade.asset_id` was meant. A throw inside a react-query
+`queryFn` is swallowed, so `portfolioHoldings` was permanently `undefined` and
+the per-portfolio sizing context was absent for **every trade idea with a
+linked portfolio**. Nothing logged, nothing rendered an error.
+
+**Four dead mutations removed**, each of which would have written the
+database and then thrown in its own success handler.
+
+The method that mattered: **file reachability is not line reachability.**
+`SimulationPage`'s create-simulation mutation sat in a reachable file, and
+`git log -S` put the cause in one commit — `afe8763a` removed both
+`setShowCreatePanel(true)` (the only way in) and the declaration the handler
+needed. The modal could not render, so its button could not be clicked.
+
+### The aggregate ceiling could be satisfied while a crash was introduced
+
+That hole is now closed and the proof is a side-by-side, not an argument.
+Injecting one unbound identifier while deleting three unused imports:
+
+```
+guard:types      EXIT 0  PASS   8417 (ceiling 8418)
+guard:types:new  EXIT 1  FAIL   1 new diagnostic
+```
+
+Integrated as a step inside the already-required `Type check (cards)` job, so
+it is blocking today with **no branch-protection change and no founder
+action**. It has since run on four PRs: four passes, zero false failures.
+
+Two implementation facts worth keeping:
+
+- The baseline lives at `docs/audit/typescript-diagnostics-baseline.json`,
+  NOT under `docs/audit/baselines/`, which `.gitignore:68` excludes. The
+  original path would have shipped a gate with no baseline to compare to.
+- Fingerprints normalize absolute paths out of diagnostic messages. Without
+  it the first CI run reported 3 false "NEW" diagnostics, because `TS2694`
+  embeds the resolved module path — `/home/runner/work/...` on the runner
+  against `C:/dev/_wt-cta/...` locally. This repo has 30 worktrees, each at a
+  different absolute path.
+
+### Financial integrity: three closed, one retained as correct
+
+**accept-sizing was already right (#457).** I expected a defect and found
+none. Both live paths — the write via `resolveAcceptSizingBasis`, the preview
+via `useCurrentBook` -> `basisFromBook` — call `currentBook(...)` with **no
+marks**, so both are on the carrying basis and both report `book_mark`
+accurately. No quantity changed. What landed is the evidence, plus a gate on
+the divergence: the label and the price must move together, asserted at
+`currentBook` where the price is chosen. Reverting the old hardcoded label
+fails 2 of the new tests while **all 19 existing tests still pass**.
+
+**A stale close was being presented as the current price (#458).** Ideas
+rendered an undated `SPOT $450.00` for MSFT. `SPOT_WINDOW_DAYS = 10` had
+guarded this, was deleted, and **left its doc comment orphaned above an
+unrelated constant** — so the comment went on describing a rule that no
+longer existed. Then the query floor was widened so since-open could measure
+from an idea's creation date, and the detail read uses `HISTORY_DAYS = 400`.
+Both correct for a series; neither a bound on freshness. The module header
+never stopped promising "never a stale price dressed up as today's".
+
+**The simulated weight shown was the instruction, not the outcome (#459).**
+`achieved_weight` had three references in the entire repository — the line
+that computes it, the line that types it, and a sentence in a comment. No
+consumer, no test. Trade Lab's card, labelled "Simulation Result", printed
+`target_weight`. The engine knew the difference and showed the question.
+
+**The "Since Decision" return now states its basis and sample (#460).** It
+averages against the captured decision price, which inherits
+`baseline?.price || 100`. LLY filled at a real 1152.44 and read roughly
++1050%. The arithmetic is untouched and no row is excluded — a magnitude
+screen is exactly what produced false positives on NOW and BKNG, where 5x and
+25x divergences are both real splits. Measuring the aggregate from dated
+closes is the real fix and is on the founder queue.
+
+### Two mistakes of my own, both caught by my own tests
+
+Recorded because the catch mechanism is the reusable part.
+
+1. **I tested my own copy of the formula.** The first `achieved_weight` suite
+   re-implemented the pro-forma arithmetic in the test file and asserted
+   against that copy. 11 of 11 passed, and would have passed forever whatever
+   `normalize-sizing.ts` did. Rewritten against the real engine; two
+   injections now fail it.
+2. **A date rule that depended on the time of day.** The spot freshness check
+   differenced raw milliseconds, so a close dated exactly ten days ago passed
+   at 00:30 and failed at 15:00. Caught by its own boundary test before it
+   reached CI. It now compares whole UTC days.
 
 ---
 
