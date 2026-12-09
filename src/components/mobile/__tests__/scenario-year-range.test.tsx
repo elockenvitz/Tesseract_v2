@@ -105,6 +105,41 @@ describe('the axis draws the year only when it has earned the label', () => {
     const c = draw(GOOD, false)
     expect(c.querySelector('[data-scenario-year]')).toBeNull()
   })
+
+  /*
+   * ── Why these two cases exist ─────────────────────────────────────────────
+   *
+   * Every test above pins `now` to NOW and would pass whether or not the
+   * component actually USED the prop, because the fixture dates are relative
+   * to NOW. For a long time it did not use it: `fitsTheLabel(year)` fell
+   * through to its `Date.now()` default, so the freshness decision read the
+   * wall clock while the fixture read NOW. The suite went red at exactly
+   * 2026-12-09 00:00 UTC, when real time passed 45 days after `GOOD.to`, and
+   * it blocked every open PR.
+   *
+   * Restoring that default would not reliably fail the suite: on any date
+   * within 45 days of the fixture it passes again, so the bug is invisible
+   * for 45 days and then breaks everything at midnight.
+   *
+   * These two close it. The ONLY difference between them is the `now` they
+   * are handed, so a component that ignores the prop returns the same answer
+   * twice and one of them fails -- on every date, forever.
+   */
+  const drawAt = (at: number) =>
+    render(
+      <ExploreVisualBlock visual={RANGE} density="tile" fill year={GOOD} now={at} />,
+    ).container
+
+  const windowEnd = Date.parse(GOOD.to)
+  const DAY = 86_400_000
+
+  it('draws the year when the caller clock is 45 days past the window', () => {
+    expect(drawAt(windowEnd + 45 * DAY).querySelector('[data-scenario-year]')).toBeTruthy()
+  })
+
+  it('withholds it at 46 days, reading the caller clock and not the real one', () => {
+    expect(drawAt(windowEnd + 46 * DAY).querySelector('[data-scenario-year]')).toBeNull()
+  })
 })
 
 describe('the scale opens to hold the year rather than clamping it', () => {
