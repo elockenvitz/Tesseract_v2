@@ -15,8 +15,65 @@ See `docs/ops/handoff-2026-12-09.md` for the day's summary.
 
 ## 2026-12-09 — the six states, kept apart
 
-**Eleven PRs merged, zero open:** #454, #455, #456, #457, #458, #459, #460,
-#461, #462, #463, #464. Main `2a4b3fe3`.
+**Fourteen PRs merged, zero open:** #454 through #468. Main `82b9b6ae`.
+
+### The second session, and the corrections it forced
+
+Three PRs, and all three of them are partly me taking something back.
+
+- **#466** holdings upload, same date twice. The live path wrote the snapshot
+  with a plain `.insert()`, so a corrected re-upload showed the raw Postgres
+  unique-constraint message, and a half-finished earlier attempt blocked that
+  date **permanently**. 23 tests against a double that enforces both real
+  unique constraints. Also removed two scanner exemptions rather than adding
+  three: unscoped-query allowlist 97 -> 95.
+
+  **Retracted here:** I said the #464 defect meant a retry "double-writes
+  holdings". It cannot. `UNIQUE (snapshot_id, symbol)` forbids it, and I
+  checked the data: zero duplicates. It was a false failure report, not a
+  data-integrity defect.
+
+- **#467** the holdings audit row could never have been written, for a
+  **second** reason: `created_by` was read but never selected, so the
+  fallback wrote an API-key id into a column whose foreign key points at
+  `users`. Violated every time. #464 fixed the symptom; this fixed the cause.
+
+  **Retracted here:** `holdings-api` has **never been deployed** and has zero
+  API keys. The "P0 production release item" exposed nobody. One query would
+  have told me, and I wrote it up as a release blocker without running it.
+
+- **#468** the Edge gate holds fingerprints, not a ceiling — the hole I spent
+  the day closing in the frontend lane, which I had just reintroduced in the
+  Edge lane that morning. Baseline 52, per-diagnostic, reusing the frontend
+  library. Its parser was wrong twice before it was right, and both times the
+  count cross-check caught it rather than me.
+
+### Measured and NOT done
+
+**`src/types/database.ts` is inert, and the cause is now known.** Every
+Supabase call in the application is typed `never`, including calls on the 37
+tables the file declares. `@supabase/postgrest-js` requires a
+`Relationships` key on each table entry; the hand-written file predates it,
+so every entry fails `GenericTable`, the schema fails `GenericSchema`, and
+`createClient<Database>` falls back silently. **425 TS2769 diagnostics, and
+no Supabase write in the application is type-checked.**
+
+I fixed it, measured it, and reverted it:
+
+| | diagnostics | TS2769 |
+|---|---|---|
+| inert, as shipped | **8,412** | 425 |
+| `Relationships` supplied | **9,952** | 2,370 |
+
+Switching the types on makes the count **worse**, because the file covers 37
+of several hundred tables: once the schema is live, every call against an
+undeclared table is an error too. The remedy is a full regeneration from the
+live schema, which is its own piece of work and will raise the visible count
+substantially — it replaces *unchecked* with *checked*, and discovers debt
+rather than paying it down. Recorded in `scripts/typecheck-cards.mjs` beside
+the ceiling so the next person does not rediscover it.
+
+### The first session's PRs
 
 The four added after the table below was first written:
 
@@ -524,3 +581,27 @@ was made; every production access was read-only with
 `current_setting('transaction_read_only')` returning `on`. No credential,
 permission, environment or branch protection was changed. The capture staleness
 in H8 is unresolved and the posture check remains honest-but-blind.
+
+### Added at the close of the second session
+
+Nothing in the day's fourteen PRs has been exercised in a running
+authenticated application. The checklist that would change that is
+`docs/ops/post-release-smoke-test-2026-12-09.md`, and it is unrun.
+
+Two of my own escalations were wrong in the same direction, and the pattern
+is worth naming because it will recur: **I reasoned from code to consequence
+without checking whether the code was reachable in production.** The
+holdings-api defect was real in the source and had never run. The
+"double-write" was real in the logic and forbidden by a constraint. Both
+were one query away, and in both cases I wrote the conclusion up first.
+
+The thing that caught both was the same: asking production a direct question
+about the object rather than inferring from the repository. That is already
+written down for migrations, in `project_schema_drift`. It applies to
+deployments and constraints too.
+
+What did NOT need taking back were the things measured before they were
+claimed: the TypeScript counts, the ledger reconciliation, the RLS policies
+read from `pg_policies` before relying on them, and the gates proven by
+injection. The division is not luck. It is whether a number came from the
+system or from me.
