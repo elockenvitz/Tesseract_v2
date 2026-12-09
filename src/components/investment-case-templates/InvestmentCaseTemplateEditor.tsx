@@ -160,7 +160,12 @@ export function InvestmentCaseTemplateEditor({ template, isCreateMode = false, o
   const [draftLogoFile, setDraftLogoFile] = useState<File | null>(null)
   const [draftLogoPreview, setDraftLogoPreview] = useState<string | null>(null)
   const [highlightBranding, setHighlightBranding] = useState(false)
-  const highlightTimerRef = useRef<ReturnType<typeof setTimeout>>(null)
+  // `| null` in the type, not only in the initial value: `useRef<T>(null)` is
+  // React's DOM-ref overload and hands back a read-only `current`. This timer
+  // handle is written by the component, so it needs the mutable overload, and
+  // including null is what selects it. `moreMenuRef` below is a genuine DOM
+  // ref and correctly stays as it is.
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const moreMenuRef = useRef<HTMLDivElement>(null)
 
   const handleStyleHighlight = (area: string | null) => {
