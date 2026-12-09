@@ -1,8 +1,8 @@
 {
   "note": "Known TypeScript diagnostics, keyed by file+code+message and counted. Regenerate ONLY with `npm run guard:types:accept`, and expect the diff to be reviewed: a growing baseline is new debt, not a formality. Runtime-critical codes (TS2304, TS2552, TS2448, TS2454, TS2663, TS2693) are refused and can never appear here.",
   "project": "tsconfig.app.json",
-  "capturedAt": "2026-12-09T13:49:28.609Z",
-  "total": 8418,
+  "capturedAt": "2026-12-09T14:48:18.800Z",
+  "total": 8416,
   "diagnostics": {
     "src/App.tsx\u0000TS6133\u0000'supabase' is declared but its value is never read.": 1,
     "src/components/ProtectedRoute.tsx\u0000TS6133\u0000'supabase' is declared but its value is never read.": 1,
@@ -145,7 +145,6 @@
     "src/components/communication/DirectMessaging.tsx\u0000TS2345\u0000Argument of type '{ last_message_at: string; }' is not assignable to parameter of type 'never'.": 1,
     "src/components/communication/DirectMessaging.tsx\u0000TS2345\u0000Argument of type '{ other_user_id: string; }' is not assignable to parameter of type 'undefined'.": 1,
     "src/components/communication/DirectMessaging.tsx\u0000TS2345\u0000Argument of type '{ p_conversation_id: string; p_user_id: string; }' is not assignable to parameter of type 'undefined'.": 1,
-    "src/components/communication/DirectMessaging.tsx\u0000TS2540\u0000Cannot assign to 'current' because it is a read-only property.": 1,
     "src/components/communication/DirectMessaging.tsx\u0000TS2769\u0000No overload matches this call.": 4,
     "src/components/communication/DirectMessaging.tsx\u0000TS6133\u0000'Card' is declared but its value is never read.": 1,
     "src/components/communication/DirectMessaging.tsx\u0000TS6133\u0000'conversationsFetching' is declared but its value is never read.": 1,
@@ -497,7 +496,6 @@
     "src/components/ideas/widgets/RelatedAssets.tsx\u0000TS6133\u0000'TrendingUp' is declared but its value is never read.": 1,
     "src/components/investment-case-templates/InvestmentCaseTemplateEditor.tsx\u0000TS2339\u0000Property 'logo_url' does not exist on type 'never'.": 1,
     "src/components/investment-case-templates/InvestmentCaseTemplateEditor.tsx\u0000TS2339\u0000Property 'settings' does not exist on type 'never'.": 1,
-    "src/components/investment-case-templates/InvestmentCaseTemplateEditor.tsx\u0000TS2540\u0000Cannot assign to 'current' because it is a read-only property.": 1,
     "src/components/investment-case-templates/InvestmentCaseTemplateEditor.tsx\u0000TS6133\u0000'SectionConfigEditor' is declared but its value is never read.": 1,
     "src/components/investment-case-templates/InvestmentCaseTemplateEditor.tsx\u0000TS6133\u0000'brandingConfig' is declared but its value is never read.": 1,
     "src/components/investment-case-templates/InvestmentCaseTemplateEditor.tsx\u0000TS6133\u0000'inputRef' is declared but its value is never read.": 1,

@@ -408,7 +408,14 @@ const MAX_ERRORS = 0
 // the hole `guard:types:new` exists to close, by comparing against a
 // per-diagnostic baseline and refusing to baseline a runtime-critical code
 // at all. Now that the count is zero, that refusal costs nothing.
-const MAX_REPO_ERRORS = 8418
+// 2026-12-09, later: 8418 -> 8416. The last two TS2540s, both the same root
+// cause -- `useRef<T>(null)` is React's DOM-ref overload and returns a
+// read-only `current`. Fixed at the declaration by including null in the type
+// parameter, which selects the mutable overload. No cast, no suppression.
+//
+// Readonly-assignment diagnostics are now ZERO repo-wide, and none of them
+// were ever in the test clock shim: that concern is closed by measurement.
+const MAX_REPO_ERRORS = 8416
 
 /**
  * A floor on real source files, now that they are counted as source files.

@@ -146,7 +146,21 @@ export function DirectMessaging({ isOpen, onClose }: DirectMessagingProps) {
 
   // Create a stable, memoized version of conversations to prevent flashing
   // Use a ref to store the last valid conversations
-  const lastValidConversationsRef = useRef<typeof rawConversations>(null)
+  /*
+   * `| null` in the TYPE, not only in the initial value.
+   *
+   * `useRef<T>(null)` is React's DOM-ref overload: it returns a
+   * `RefObject<T>` whose `current` is READ-ONLY, because React is the one
+   * that assigns it. This ref is a cache the component writes itself, so it
+   * needs the mutable overload, and the only thing that selects it is
+   * including null in the type parameter.
+   *
+   * Fixed at the declaration rather than cast at the assignment. The
+   * assignment was right all along -- a ref object is mutable at runtime,
+   * which is why this never threw and why it sat here as type-only noise.
+   * The declaration was the part that was wrong.
+   */
+  const lastValidConversationsRef = useRef<typeof rawConversations | null>(null)
 
   const conversations = useMemo(() => {
     // Wait for user to be available before showing conversations
