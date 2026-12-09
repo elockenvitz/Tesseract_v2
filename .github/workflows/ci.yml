@@ -375,7 +375,10 @@ jobs:
             2>&1 | tee /tmp/edge-check.log
           set -e
 
-          CEILING=54
+          # 54 on the first run, 53 after the holdings-api fix removed the
+          # one that was a real bug. Lowered to lock the gain in, which is the
+          # notice this step prints when the count falls.
+          CEILING=53
           # Deno prints "Found N errors." or "Found 1 error." Both shapes.
           found=$(grep -oE 'Found [0-9]+ error' /tmp/edge-check.log | tail -1 | grep -oE '[0-9]+' || true)
           if [ -z "$found" ]; then
