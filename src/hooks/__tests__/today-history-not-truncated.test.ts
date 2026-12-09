@@ -33,6 +33,26 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+/*
+ * ONE clock reading, and fixture dates expressed as ages against it.
+ *
+ * These rows used to carry literal `2026-01-NN` dates. The hook filters by
+ * `HISTORY_DAYS` relative to now, so once real time moved far enough past
+ * January 2026 every fixture row fell outside the window, the mock returned
+ * rows the code then discarded, and the assertion saw `[]` instead of 14.
+ *
+ * It had not fired yet. `npm run guard:dates` found it by running the suite
+ * 400 days ahead -- a latent bomb with the same shape as the two that went
+ * off on 2026-12-09 and blocked every open PR.
+ *
+ * One reading rather than a `Date.now()` per row, because two readings a few
+ * milliseconds apart can straddle a day boundary and produce a 1ms race that
+ * only ever reds CI.
+ */
+const CLOCK = Date.now()
+const dayString = (daysBack: number) =>
+  new Date(CLOCK - daysBack * 86_400_000).toISOString().slice(0, 10)
+
 /** Every `.in('symbol', [...])` group this hook asked for, in order. */
 let asked: string[][]
 /** How many rows the mocked table returns per request. */
@@ -55,7 +75,7 @@ vi.mock('../../lib/supabase', () => ({
         order: () => Promise.resolve({
           data: Array.from({ length: rowsPerRequest }, (_, i) => ({
             symbol: asked[asked.length - 1][0],
-            date: `2026-01-${String((i % 28) + 1).padStart(2, '0')}`,
+            date: dayString(i % 28),
             close: 100 + i,
           })),
           error: null,

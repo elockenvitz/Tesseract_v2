@@ -200,6 +200,62 @@ same bucket for the same reason, and I am not proposing otherwise.
 
 ---
 
+## Step 9 — The staging credentials (highest value of anything here)
+
+**Added 2026-12-08.** The staging project you referred to does exist. Its ref
+is `pdajkwtrrjcqnjsyvyqt`, documented in `docs/CONTRIBUTING.md` along with two
+idempotent scripts, `scripts/apply-migrations-to-staging.mjs` and
+`scripts/seed-staging.mjs`. The ref is not a secret and is already tracked in
+the repo.
+
+**I have the ref and cannot get a credential.** `supabase projects list` fails
+with `missing_permissions: projects_read`, so the CLI token cannot even
+enumerate the project, and the keys live in Bitwarden or `.env.local`, which I
+do not open. A secret read is a secret disclosed.
+
+So this is one request, and the credentials go **directly into GitHub and a
+local file — never pasted into a chat, an issue, or a commit**:
+
+| where | name | value |
+|---|---|---|
+| GitHub repo **variable** | `SECURITY_SUPABASE_REF` | `pdajkwtrrjcqnjsyvyqt` (not a secret) |
+| GitHub repo **secret** | `SECURITY_SUPABASE_SERVICE_KEY` | staging service-role key |
+| GitHub repo **secret** | `SECURITY_SUPABASE_TOKEN` | a Supabase access token |
+| local env file, yours | `VITE_SUPABASE_URL` | the staging project URL |
+| local env file, yours | `VITE_SUPABASE_ANON_KEY` | the staging publishable key |
+
+**What each group buys, concretely.**
+
+The three GitHub entries turn `security:check` tiers 2 and 3 from
+`UNVERIFIED — not a pass` into actual verification. Those two tiers have been
+dark for weeks: the tenant-boundary structural lint and the tenant-isolation
+suites are the only things that prove cross-org and anon denial, and right now
+nothing proves them. Tier 1 is static predicate analysis and says so itself.
+
+The two local entries let a dev server write to staging instead of
+production. That matters more than it sounds: `localhost` currently resolves
+to the **production** project (see `CONTRIBUTING.md` step 1, corrected in
+#449), so there is today no way to click through a flow without writing
+production.
+
+**And it unblocks filming without any deploy.** The frontend build and the
+database are independent. A dev server built from `main` — which now carries
+the sizing correction — pointed at staging gives corrected numbers *and*
+writable data, with production untouched and still locked at `1dc7d8e5`. That
+removes the deploy from the critical path for the commercial work entirely.
+
+**What I still cannot promise.** Whether staging's schema matches production
+is unknown and I will not guess: our migrations do not describe production, so
+if staging was built from migration history it may differ from both. The first
+thing I will do with access is produce a written divergence list rather than a
+reassurance. Treat that as a real risk until it is measured.
+
+**Not proposed:** a second project, Docker, a synthetic org inside production,
+or a mandatory staging deploy on every PR. None of those is needed and all
+were ruled out.
+
+---
+
 ## What this does not fix
 
 Three things, so the checklist is not read as doing more than it does.
