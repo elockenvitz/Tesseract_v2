@@ -1182,7 +1182,3 @@ serve(async (req) => {
     )
   }
 })
-
-// INJECTED PROOF: remove before merge.
-const __injected_proof: number = "not a number"
-console.log(__injected_proof)
