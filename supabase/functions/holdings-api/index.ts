@@ -227,8 +227,42 @@ serve(async (req: Request) => {
       })
     }
 
-    // 8. Log the upload
-    await supabase.from('holdings_upload_log').insert({
+    /*
+     * 8. Log the upload. NON-BLOCKING, and now actually non-blocking.
+     *
+     * ── What this was, and why it reported a false failure ────────────────
+     *
+     * This read `.insert({ ... }).catch(() => {}) // Non-blocking`.
+     *
+     * `.insert()` returns a `PostgrestFilterBuilder`. That object implements
+     * `then`, so it is awaitable -- but it is NOT a Promise and has no
+     * `catch`. So `.catch(...)` was `undefined`, and calling it threw
+     * `TypeError: ....catch is not a function`.
+     *
+     * The throw happens at step 8, AFTER step 7 has already committed the
+     * positions. The whole handler is inside one `try` whose `catch` returns
+     * HTTP 500. So the actual behaviour of a SUCCESSFUL upload was:
+     *
+     *   1. positions written to the snapshot        committed
+     *   2. the "non-blocking" log call throws       TypeError
+     *   3. the outer catch returns 500              "catch is not a function"
+     *   4. the client is told the upload FAILED     while the data is in
+     *
+     * A client that retries on 500 -- which is the correct thing for a client
+     * to do -- double-writes holdings. That is the part that makes this a
+     * data-integrity defect rather than a crash.
+     *
+     * ── The fix, and why there is no catch at all now ─────────────────────
+     *
+     * The Supabase client does not throw on a failed insert; it RESOLVES with
+     * `{ error }`. So the original `catch` was both broken and unnecessary --
+     * there was never an exception for it to catch. Reading the error and
+     * logging it is the whole of what "non-blocking" needs to mean here.
+     *
+     * Found by `deno check`, on the first run of a gate that did not exist
+     * this morning. Nothing had ever typechecked this file.
+     */
+    const { error: uploadLogError } = await supabase.from('holdings_upload_log').insert({
       organization_id: keyRecord.organization_id,
       portfolio_id: portfolioId,
       snapshot_id: snapshot.id,
@@ -238,7 +272,17 @@ serve(async (req: Request) => {
       warnings,
       status: warnings.length > 0 ? 'partial' : 'success',
       uploaded_by: keyRecord.created_by || keyRecord.id, // API key creator
-    }).catch(() => {}) // Non-blocking
+    })
+    if (uploadLogError) {
+      // Deliberately not returned to the caller and deliberately not thrown.
+      // The positions are already committed and the upload genuinely
+      // succeeded; a missing audit-log row must not turn that into a failure
+      // report, which is the exact mistake being corrected here.
+      console.error(
+        'holdings_upload_log insert failed (non-blocking):',
+        uploadLogError.message,
+      )
+    }
 
     return new Response(JSON.stringify({
       success: true,
