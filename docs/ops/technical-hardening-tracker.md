@@ -29,13 +29,67 @@ which was true of the code and misleading about impact.
 **Evidence.** #432 (`c5b865d8`). `guard:types` 8494/8494 PASS, zero `TS2304`
 remaining; 220 `src/lib/trade-lab` tests pass. Ceiling lowered to 8494 as the
 regression gate; proven non-vacuous — restoring either reference fails at 8495.
-**Runtime evidence.** NONE. Establishing it by typechecker and scope reading
-only. The video session's refilm will be the first runtime proof.
+**Runtime evidence — now PASS, measured by the video session on `f503b514`.**
+Global Equity Core went 0 → 1 simulations, org-wide 29 → 30:
+
+    id                   3743f3db-917b-4cd3-9cf5-3d92acffdde0
+    name                 Workbench
+    baseline_total_value 294496409.40144956
+    baseline_holdings    59 entries, weights sum to 100.0000000000000038
+    status               draft   created_by  the PM   view_id  NULL
+
+The row's identity and contents, not just an aggregate count change. The fix
+works.
+
+**And it produced a finding that reverses a conclusion I reported.**
+I had predicted `baseline_total_value` would be 250,001,554.45 and proposed
+asserting it. It is 294,496,409.40 — **neither** that nor a double count.
+Trade Lab does not price from `portfolio_holdings`:
+
+    symbol    holdings.price   baseline price
+    AAPL          276.49          345.87
+    MSFT          385.20          450.00
+    NVDA          178.60          138.81   (DOWN, so not a staleness offset)
+    CASH_USD        1.00            1.00   (`isCashLine`, par, as designed)
+
+So when I verified 7,749,838.80 / 250,001,554.45 = 3.099916% against the
+recorded `current_weight` and called it cross-surface agreement, I had
+**confirmed a number against itself** — both sides were book marks. The two
+surfaces do NOT share a basis:
+
+    Trade Lab        MSFT 20,119 @ 450.00 = 3.074248% of 294,496,409.40
+    Decision Inbox   recorded               3.099916% of 250,001,554.45
+
+A 17.8% difference in the denominator. The two weights land close only because
+MSFT's price moved nearly in step with the book; for a name that diverged the
+gap would be large. **This is the cross-surface valuation property, not a
+Trade Lab bug** — the resolver IS the price authority and
+`portfolio_holdings.price` is a book mark, so Trade Lab is the more defensible
+of the two. Recorded, not fixed.
 **Limitation.** 1937/1944 populate the same column from a naive
-`sum(shares × price)` while `baseline.totalValue` counts only priced
-positions — same column, two bases. Real, pre-existing, unfixed.
-**Next action.** Switch :5190 to main after renders; get the video session's
-before/after `count(*)` and record a runtime PASS or a FAIL.
+`sum(shares × price)`, a third basis. Real, pre-existing, unfixed.
+**Next action.** None for the fix. The basis mismatch belongs to the
+cross-surface valuation work, with these numbers as its freshest evidence.
+
+### H1a. Why MSFT cannot be filmed in Trade Lab — `RESOLVED`, no defect
+The Ideas rail shows META and not MSFT, though both are `status=idea`,
+`visibility_tier=active`, `priority=0`, same portfolio, differing only in
+stage. **Cause found, and it is not the graduation gate:** both ideas carry
+`origin_metadata = {}`, so `isPilotSeedRow` is false for both and
+`operationalAfterPilot` returns true for both. The hypothesis is falsified.
+
+The suppression is `committedTradeItemIds` at `SimulationPage.tsx:4366`.
+MSFT's queue item `8979ad55` **has an `accepted_trades` row**
+(`c743234e`, `execution_status: in_progress`, `decision_request_id: NULL`,
+created in the same second as the idea). META has none. Trade Lab correctly
+hides an idea already in the Trade Book — you cannot simulate a trade you have
+already committed.
+
+**So both surfaces are behaving correctly and the DATA is contradictory.**
+MSFT is simultaneously committed to the book and awaiting a decision. That is
+a seeding artifact, so R7 is genuinely unfilmable for a defensible reason, and
+the commercial has to say so rather than the record being edited to suit it.
+Neither session advanced MSFT's stage or status. No production write was made.
 
 ### H2. Today never asked whether a decision was pending — `OPEN` #435
 **Original issue.** The real pending MSFT request appeared in the Decision
@@ -51,11 +105,28 @@ transition.
 21 at `ready_for_decision`, 7 at `deciding` (6 of those terminal), 3 at
 `ready_to_recommend`, 2 at `deep_research`. **Today surfaced at most one of
 33.** 26 unresolved recommendations were invisible to the PM who owed them.
-**Evidence.** #435. 22 tests across pending/accepted/rejected/deferred/
-withdrawn and the six legacy terminal statuses.
-**Limitation.** Non-vacuity by injection NOT yet run — local vitest held for
-the render window.
-**Next action.** Run the injection, then merge when checks pass.
+**Evidence.** #435, **merged**. 19 tests across pending/accepted/rejected/
+deferred/withdrawn and the six legacy terminal statuses. The PR said 22; the
+real figure is 19, corrected from a run rather than from describe blocks.
+**Non-vacuity PROVEN.** Reverting the gate to `idea.stage === 'deciding'`
+fails **7 of 19**; restored, 19 pass, `git diff` empty. The 12 that still pass
+under the revert cover behaviour this change deliberately leaves alone.
+Neighbours: 142 tests pass across `src/engine`, 0 fail. One test *file* fails
+to collect (`trade-review-wiring.test.ts`, missing env vars) — the known
+worktree artifact, environmental, green in CI.
+**A consequence of this fix that is NOT a defect in it, flagged because the
+founder should decide it.** Measured after merge: **4 of the 33 active
+requests also have an `accepted_trades` row** — already committed to the Trade
+Book — and **2 of those 4 have `decision_request_id` NULL**, so the book row
+is not even linked to the request. Today will now show those 4 as awaiting a
+decision. Both readings are defensible: the request IS pending and something
+must resolve it, versus asking a PM to re-decide a trade already executing,
+which is the "an assumed execution cannot be re-confirmed" problem.
+The fix **inherits** this inconsistency, it does not create it — the 2
+unlinked rows are a seeding artifact, created in the same second as their
+ideas. Not patched unilaterally: the correct behaviour depends on what a
+pending request on a committed trade is supposed to mean, and that is a
+decision-ontology question, not an implementation detail.
 
 ### H3. Consolidated frontend release — `BLOCKED` on filming
 **Verified state.** main `f503b514`; published deploy
@@ -85,17 +156,61 @@ they actually cover.
 
 ## P1 — engineering reliability
 
-### H6. New-diagnostic guard — `OPEN` #436, `PARTIAL`
+### H6. New-diagnostic guard — `MERGED` #436, `PARTIAL`
 **Original issue.** The aggregate ceiling let two `TS2304`s ship under a green
 required check for six days, because a total says nothing about its contents.
 **What landed.** Fingerprint (file + code + message, never position) and count
 baseline; move detection that is not forgiveness; runtime-critical codes that
-can never be baselined; exit status handled without a pipe. 24 tests covering
-the six required behaviours.
-**What has NOT landed.** The baseline file and the CI wiring — both need a
-full `tsc` run, which needs the machine free.
-**Next action.** Generate the baseline, confirm the runtime-critical list is
-empty, wire into CI, prove non-vacuous.
+can never be baselined; exit status handled without a pipe. 21 tests (the PR
+said 24; corrected from a run).
+**Two bugs of mine that the mechanism caught, worth recording:**
+- CI found the refusal message reporting *fingerprints* where occurrences were
+  meant, so "1 diagnostic" where two existed — the same class of error the
+  guard exists to prevent. Fixed in `74e5d1a5`.
+- The first real run refused to write a baseline, claiming tsc had checked
+  nothing. tsc had checked everything; my `Found N errors` discriminator does
+  not exist when `--pretty` is off, which is always in CI. #439 replaces it
+  with `assessTscCompletion`, the authority the repo already had.
+**What the first real run then found — the significant item.**
+`FAIL: refusing to baseline 49 runtime-critical diagnostic(s) across 23
+distinct fingerprint(s).` 49 unbound identifiers, the same class as the Trade
+Lab defect, inside the backlog the ceiling carries. Triaged below.
+**So the baseline is deliberately still absent and `guard:types:new` CANNOT be
+a required check yet.** It refuses runtime-critical entries by design, and
+weakening that to get a file written would remove the only property that makes
+it worth having. Order: fix the 23, then generate, then wire in.
+**Next action.** Work the reachable sites in H6a.
+
+### H6a. The 23 runtime-critical sites — `PARTIAL`, 1 of 23 fixed
+Reachability established per site, because file reachability is not line
+reachability — the Trade Lab lesson.
+
+| site | path | live? |
+|---|---|---|
+| `QuickThoughtDetailPanel.tsx:263` (`X`) | **render**, inside `if (!thought)` | **YES — FIXED in #438** |
+| `CoverageManager.tsx:2535/2545/2555` (`setMatrixShowOverlapsOnly`) | three `onClick` handlers: list / gaps / workload | yes, on click |
+| `CoverageManager.tsx:1623/1624` | handler | yes, on click |
+| `ProjectsPage.tsx:272/273` | handler | yes, on click |
+| `AssignmentSelector.tsx:454` (`setSelectedUserId`) | handler | yes, on click |
+| `TradeIdeaDetailModal.tsx` x3 | not yet located | unknown |
+| `useUserAssetPagePreferences.ts` (`S`) | not yet located; line 246 *defines* `S` | unknown |
+| `AssetTab.tsx:3529/3713` | `typeof` **type position** | **NO — erased at compile** |
+| `SimulationPage.tsx` x5 (`newSimIsCollab`) | the unreachable `showCreatePanel` panel | no — latent |
+| `src/test/utils.tsx` x20 (`vi`), 2 test files (`afterEach`) | test-only | not shipped |
+| `src/lib/financial-data/` x5 | `ProviderManager` has zero callers | no |
+
+**One correction to the guard's own wording that this triage forces.**
+`AssetTab`'s two diagnostics are in a `typeof` type position, so they are
+erased and cannot throw. The guard prints *"These mean the program is already
+broken"* for every runtime-critical code, which is **overstated for a type
+position**. The refusal is still right — they are real errors and must not be
+baselined — but the message overclaims. Not yet fixed.
+
+**Severity note.** The fixed one was the worst of the set, and not because of
+frequency: the unbound reference sat inside the `if (!thought)` not-found
+branch, so the one path whose job is to fail gracefully was the path that
+threw. A user opening a deleted Quick Thought, or one RLS hides, got a React
+crash instead of the words "Quick thought not found".
 
 ### H7. Deno Edge Function validation — `BLOCKED`, not started
 **Verified state.** 16 ACTIVE functions. **Deno is not installed on this
