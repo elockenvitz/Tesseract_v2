@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import * as jose from "npm:jose@5";
+import { authorizeOrgIdentity, type OrgIdentityReads } from "./authorize.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -35,6 +36,35 @@ async function logSsoAudit(
   } catch (e) {
     console.error('Failed to write SSO audit log:', e);
   }
+}
+
+/**
+ * The two database reads the org-identity decision needs, bound to the
+ * service-role client. The decision itself lives in ./authorize.ts so it can
+ * be driven by a test; this is only the wiring.
+ *
+ * Both are scoped to the organization whose provider signed the token and,
+ * for membership, to the resolved user. Neither takes a value from a token
+ * claim beyond the email domain, which authorize.ts compares in JavaScript
+ * rather than in SQL for exactly that reason.
+ */
+function orgIdentityReads(supabase: any): OrgIdentityReads {
+  return {
+    activeMemberships: (orgId, userId) =>
+      supabase
+        .from('organization_memberships')
+        .select('id')
+        .eq('organization_id', orgId)
+        .eq('user_id', userId)
+        .eq('status', 'active')
+        .limit(1),
+    verifiedDomains: (orgId) =>
+      supabase
+        .from('organization_domains')
+        .select('domain')
+        .eq('organization_id', orgId)
+        .eq('status', 'verified'),
+  };
 }
 
 Deno.serve(async (req: Request) => {
@@ -160,7 +190,24 @@ Deno.serve(async (req: Request) => {
     }
 
     // ── 5. Validate nonce (anti-replay) ──
-    if (nonce && payload.nonce !== nonce) {
+    //
+    // Was `if (nonce && payload.nonce !== nonce)`, which skipped the check
+    // entirely whenever the caller omitted `nonce` -- and the caller is
+    // whoever is posting to this endpoint, so an attacker replaying a
+    // captured id_token simply left the field out. A replay guard that the
+    // replayer can switch off is not a guard.
+    //
+    // Unconditional is safe for the real client: LoginForm mints a nonce,
+    // stores it in sessionStorage AND puts it in the authorize URL, and OIDC
+    // requires a provider to echo it into the id_token. SsoCallbackPage
+    // reads it back and sends it here.
+    if (!nonce) {
+      await logSsoAudit(supabase, org_id, 'sso.login_failed', null, {
+        reason: 'nonce_missing',
+      });
+      return jsonResponse({ error: 'Missing required parameter: nonce' }, 400);
+    }
+    if (payload.nonce !== nonce) {
       await logSsoAudit(supabase, org_id, 'sso.login_failed', null, {
         reason: 'nonce_mismatch',
       });
@@ -204,8 +251,44 @@ Deno.serve(async (req: Request) => {
 
     let userId: string;
     const isNewUser = !existingUser;
+    /**
+     * Which trusted fact authorized this sign-in, recorded in the audit log.
+     * null for a brand-new account, where there is no prior relationship to
+     * check -- see the note on the else branch below.
+     */
+    let boundVia: string | null = null;
 
     if (existingUser) {
+      // ── 8b. AUTHORIZE before issuing anybody a session ──
+      //
+      // The token proves the provider signed it. It does not prove the
+      // account it names belongs to this organization. See ./authorize.ts.
+      // Nothing below this point runs for an identity that fails the check:
+      // no metadata write, no magic link, no session.
+      //
+      // The refusal is deliberately indistinguishable from "no such user"
+      // from the caller's point of view -- one 403 with one message -- so
+      // this endpoint cannot be used to enumerate which email addresses
+      // have Tesseract accounts. The audit log records the detail.
+      const binding = await authorizeOrgIdentity(orgIdentityReads(supabase), {
+        orgId: org_id,
+        userId: existingUser.id,
+        email,
+      });
+      if (!binding.ok) {
+        await logSsoAudit(supabase, org_id, 'sso.login_failed', existingUser.id, {
+          reason: 'identity_not_bound_to_org',
+          detail: binding.reason,
+          error: binding.error,
+          email,
+        });
+        return jsonResponse(
+          { error: 'This account is not associated with the organization that signed in' },
+          403,
+        );
+      }
+
+      boundVia = binding.via;
       userId = existingUser.id;
       // Update SSO metadata on existing auth user (link account).
       //
@@ -245,6 +328,21 @@ Deno.serve(async (req: Request) => {
       // The on_auth_user_created trigger will create a public.users row.
       // We do NOT create org memberships here — routeOrgByEmail handles that
       // after sign-in, respecting the org's onboarding_policy.
+      //
+      // DELIBERATELY NOT GATED by identityBelongsToOrg, and the reason is
+      // worth writing down rather than leaving as an omission. There is no
+      // prior relationship to check: the account does not exist yet, so it
+      // holds no data to take over, and membership is decided afterwards by
+      // routeOrgByEmail under the organization's own onboarding policy.
+      //
+      // The residual risk, named rather than fixed here: an org with an IdP
+      // can cause an EMPTY account to be created for an address it does not
+      // own, and hold a session on it until the real owner tries to sign up.
+      // That is account pre-emption, not takeover -- no data is exposed --
+      // and closing it means requiring a verified domain for new users,
+      // which would stop SSO onboarding working at all while
+      // organization_domains holds zero verified rows. It belongs with the
+      // decision to sell SSO, not with this fix.
       const { data: newUser, error: createError } =
         await supabase.auth.admin.createUser({
           email,
@@ -299,6 +397,9 @@ Deno.serve(async (req: Request) => {
       provider_type: config.provider_type,
       sso_sub: sub,
       is_new_user: isNewUser,
+      // Which trusted fact authorized this, so an auditor can tell a
+      // membership-based sign-in from a domain-based one without guessing.
+      bound_via: boundVia,
     });
 
     // Return sign-in token to the client
