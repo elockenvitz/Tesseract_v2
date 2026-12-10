@@ -861,3 +861,81 @@ screen, whatever wrote it. Fixing the data is production DML.
 **Cost.** $0 for option 3. Options 1 and 2 add database rows, not a
 subscription. The full measurement is in
 `docs/ops/release-verification-split-2026-12-10.md`.
+
+---
+
+## 17. The capture feature's "workflow item" branch has never worked, and fixing it needs one domain answer — `NEEDS YOUR CALL`
+
+### What is broken
+
+`useCapture.ts` resolves a captured entity by type. The `workflow_item` branch
+asks for:
+
+```js
+.from('asset_workflow_checklist')
+.select('id, title, description, is_completed')
+```
+
+`asset_workflow_checklist` does not exist in production. The hook IS reachable
+-- eleven hops from `App.tsx` through `RichTextEditor` -> `CaptureExtension`
+-> `CaptureView` -> `EntityCaptureCard` -- so capturing a workflow item gets a
+PostgREST 404, caught by the `try` around it, logged to the console, and
+returns null. The card renders empty. No error reaches the person.
+
+### This is not a rename that drifted
+
+That was my first assumption and it is wrong. I checked all four plausible
+tables, and **none of them has `title`, `description` or `is_completed`**:
+
+| table | id | title | description | is_completed |
+|--|--|--|--|--|
+| `asset_checklist_items` | yes | **no** | **no** | **no** |
+| `general_checklist_items` | yes | **no** | **no** | **no** |
+| `portfolio_checklist_items` | yes | **no** | **no** | **no** |
+| `workflow_checklist_templates` | yes | **no** | **no** | **no** |
+
+So it is not just the table name. The whole shape is wrong, which means this
+query has **never** matched this database. The branch was written against a
+schema that was planned and not built, or copied from somewhere else.
+
+### The answer is almost certainly `asset_checklist_items`
+
+It is the only candidate that is per-asset, and the only one carrying
+`organization_id` -- which matters, because everything else in this capture
+path is org-scoped.
+
+The mapping, with one genuine ambiguity:
+
+| the query wants | `asset_checklist_items` has | confidence |
+|--|--|--|
+| `title` | `item_text` | **certain** -- it is the only text naming the item |
+| `is_completed` | `completed` | **certain** |
+| `description` | `comment` **or** `notes` **or** `takeaway` | **this is your call** |
+
+### The one question
+
+**When someone captures a workflow checklist item into a note, which text
+should appear under its name?**
+
+1. `comment` — a remark left on the item.
+2. `notes` — working notes on the item.
+3. `takeaway` — the analytical conclusion drawn from it. This is the one with
+   real decision-ontology weight; `takeaway` carries
+   `takeaway_updated_at`, `takeaway_revision_count` and
+   `takeaway_update_source`, so the product already treats it as a
+   first-class typed field rather than a scratch column.
+4. None — show only the name, and drop `description` from the select.
+
+I would take **3**, `takeaway`, precisely because of that revision tracking:
+it is the field the product already treats as the item's substance. But this
+is a product judgement about what a captured item means, not a technical one,
+so I am not guessing at it.
+
+### What happens when you answer
+
+One four-line change in `useCapture.ts`, a test asserting the branch returns a
+row rather than null, and the last-but-one entry leaves the relation register.
+No migration, no production write, no new table. `ai_artifacts` (item 3 above)
+would then be the only known-missing relation left.
+
+**Cost.** $0.
