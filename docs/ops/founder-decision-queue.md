@@ -970,3 +970,83 @@ No migration, no production write, no new table. `ai_artifacts` (item 3 above)
 would then be the only known-missing relation left.
 
 **Cost.** $0.
+
+---
+
+## 18. The pilot seeder writes legacy stage labels, and fixing it is a content choice — `NEEDS YOUR CALL`
+
+### What is broken
+
+`seed-pilot-data/index.ts` seeds five sample trade ideas and writes each
+one's `stage` into `trade_queue_items.stage`. Three of the values it writes
+are **legacy** labels, not canonical ones:
+
+| seeded idea | writes | canonical? |
+|--|--|--|
+| NVDA add | `idea` | **no** |
+| AAPL trim | `discussing` | **no** |
+| MSFT add | `deep_research` | **no** |
+| AMZN buy | `idea` | **no** |
+| META add | `discussing` | **no** |
+
+The canonical set is `exploring`, `researching`, `developing`,
+`ready_to_recommend`. Every one of the five is wrong.
+
+This is not cosmetic. From `canonical-writers.test.ts`'s own header: these
+*"throw the moment the contract migration removes the legacy labels from the
+enum"*. Until then they are silently accepted, so nothing surfaces the
+problem until the irreversible step. **Every pilot org seeded between now and
+that migration gets a board built on labels that are scheduled for
+deletion.**
+
+### Why nobody caught it
+
+The only test asserting canonical stages was reading
+`ClientOnboardingWizard.tsx` -- a file the application cannot reach. It
+passed for a long time about code nobody could execute. Re-pointing it at the
+live seeder failed on the first run. That is in the deletion PR, with the
+canonical clause left failing-and-documented rather than quietly dropped.
+
+### Why I have not just fixed it
+
+Because a mechanical fix makes the demo board worse. `LEGACY_STAGE_MAP` sends
+**both** `discussing` and `deep_research` to `developing`, so translating the
+five by rote gives:
+
+> exploring, developing, developing, exploring, developing
+
+-- three distinct stages collapsed into two, and the `researching` and
+`ready_to_recommend` columns left empty. The seeded board is meant to show a
+pipeline in use; that version shows a pile.
+
+Choosing the replacements is a judgement about what a new pilot customer
+should see on their first screen, which is yours, not mine.
+
+### What I recommend
+
+Spread the five across all four canonical stages, which is the most a
+five-idea board can show:
+
+| idea | from | to | why |
+|--|--|--|--|
+| NVDA add | `idea` | `exploring` | newest, just raised |
+| AMZN buy | `idea` | `exploring` | analyst idea entering the funnel |
+| META add | `discussing` | `researching` | work started, no thesis yet |
+| AAPL trim | `discussing` | `developing` | thesis forming, valuation case made |
+| MSFT add | `deep_research` | `ready_to_recommend` | the one ready for a PM decision |
+
+That populates **every** column, which today's board does not, so it reads
+better as a demo as well as being correct.
+
+### What happens when you answer
+
+A five-line change in the Edge Function source. **It needs a deploy to take
+effect** -- `seed-pilot-data` is an Edge Function, so correcting the source
+changes nothing for a real pilot org until it ships, and deploying is on your
+side of the line. Add it to the same deploy batch as the other pending
+function changes.
+
+Then the canonical assertion in `canonical-writers.test.ts` goes back to
+strict, and the comment explaining why it was relaxed comes out.
+
+**Cost.** $0.
