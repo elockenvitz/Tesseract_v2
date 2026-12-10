@@ -69,14 +69,14 @@ function safeOauthError(raw: string | null) {
   return /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : 'invalid_error_code';
 }
 
+/** Canonical lowercase uuid. Nothing else is worth a database round trip. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
   const error = url.searchParams.get('error');
-
-  // Get the app URL for redirecting back
-  const appUrl = Deno.env.get('APP_URL') || 'http://localhost:5173';
 
   // Error from OAuth provider
   if (error) {
@@ -87,19 +87,81 @@ Deno.serve(async (req) => {
     return popupReply({ type: 'calendar-oauth-error', error: 'Missing code or state' });
   }
 
-  try {
-    // Decode state
-    const { userId, provider } = JSON.parse(atob(state));
+  if (!UUID.test(state)) {
+    return popupReply({ type: 'calendar-oauth-error', error: 'invalid_state' });
+  }
 
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!serviceRoleKey) {
+    // Fail closed rather than build a client with an empty key and discover
+    // it at the first write.
+    console.error('SUPABASE_SERVICE_ROLE_KEY is not configured');
+    return popupReply({ type: 'calendar-oauth-error', error: 'server_misconfigured' });
+  }
+
+  try {
     const supabaseClient = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+      serviceRoleKey
     );
+
+    // ── Whose flow is this? ──────────────────────────────────────────────
+    //
+    // It used to be whoever the URL said:
+    //
+    //   const { userId, provider } = JSON.parse(atob(state));
+    //
+    // which this endpoint then trusted to pick the row it wrote under
+    // service_role, at verify_jwt false, with no caller authorization. See
+    // supabase/migrations/20261210120000_calendar_oauth_state.sql.
+    //
+    // Now the URL carries only an opaque id. The answer comes from a row
+    // written by an authenticated browser under an RLS policy that forces
+    // `user_id = auth.uid()`, and the same statement that reads it marks it
+    // consumed, so it works exactly once and only inside its expiry window.
+    // Zero rows back means unknown, expired or replayed -- all three are the
+    // same refusal, deliberately, because telling them apart tells an
+    // attacker which ids exist.
+    //
+    // This is the first and only privileged call made before the state is
+    // established. The RPC is granted to service_role alone and can touch no
+    // other table, so a request that fails here causes no database or Auth
+    // side effect whatsoever.
+    const { data: claimed, error: claimError } = await supabaseClient
+      .rpc('consume_calendar_oauth_state', { p_state: state });
+
+    if (claimError) {
+      console.error('Failed to claim OAuth state:', claimError);
+      return popupReply({ type: 'calendar-oauth-error', error: 'invalid_state' });
+    }
+
+    const claim = Array.isArray(claimed) ? claimed[0] : claimed;
+    if (!claim?.state_user_id || !claim?.state_provider) {
+      return popupReply({ type: 'calendar-oauth-error', error: 'invalid_state' });
+    }
+
+    const userId: string = claim.state_user_id;
+    const provider: string = claim.state_provider;
 
     const redirectUri = `${Deno.env.get('SUPABASE_URL')}/functions/v1/calendar-oauth-callback`;
     let tokens: { access_token: string; refresh_token?: string; expires_in?: number } | null = null;
     let userEmail: string | null = null;
     let accountId: string | null = null;
+
+    // Fail closed on missing OAuth client credentials. `|| ''` used to send
+    // empty strings to the provider, which answers with an opaque 400 that
+    // reads as a user error; "not configured" is a server fault and should
+    // say so in the log.
+    const clientId = Deno.env.get(
+      provider === 'google' ? 'GOOGLE_CLIENT_ID' : 'MICROSOFT_CLIENT_ID',
+    );
+    const clientSecret = Deno.env.get(
+      provider === 'google' ? 'GOOGLE_CLIENT_SECRET' : 'MICROSOFT_CLIENT_SECRET',
+    );
+    if (!clientId || !clientSecret) {
+      console.error(`OAuth client credentials are not configured for ${provider}`);
+      return popupReply({ type: 'calendar-oauth-error', error: 'server_misconfigured' });
+    }
 
     if (provider === 'google') {
       // Exchange code for tokens
@@ -107,8 +169,8 @@ Deno.serve(async (req) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
-          client_id: Deno.env.get('GOOGLE_CLIENT_ID') || '',
-          client_secret: Deno.env.get('GOOGLE_CLIENT_SECRET') || '',
+          client_id: clientId,
+          client_secret: clientSecret,
           code,
           grant_type: 'authorization_code',
           redirect_uri: redirectUri,
@@ -188,8 +250,8 @@ Deno.serve(async (req) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
-          client_id: Deno.env.get('MICROSOFT_CLIENT_ID') || '',
-          client_secret: Deno.env.get('MICROSOFT_CLIENT_SECRET') || '',
+          client_id: clientId,
+          client_secret: clientSecret,
           code,
           grant_type: 'authorization_code',
           redirect_uri: redirectUri,
@@ -262,6 +324,13 @@ Deno.serve(async (req) => {
             onConflict: 'connection_id,external_calendar_id',
           });
       }
+    } else {
+      // Unreachable: `provider` comes from a column constrained to
+      // ('google','microsoft'). It is here so that a future provider added to
+      // the constraint and not to this function reports a server fault rather
+      // than returning success having written nothing.
+      console.error(`Unhandled calendar provider: ${provider}`);
+      return popupReply({ type: 'calendar-oauth-error', error: 'unsupported_provider' });
     }
 
     // Success - close popup and notify parent

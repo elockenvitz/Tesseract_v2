@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
+import { isOauthReply, oauthReplyOrigin } from '../../lib/security/oauth-reply-origin'
 import {
   Settings, X, Plus, Trash2, RefreshCw, Check, AlertCircle,
   Calendar, ExternalLink, ChevronRight, ToggleLeft, ToggleRight
@@ -184,7 +185,12 @@ export function CalendarSettings({ isOpen, onClose }: CalendarSettingsProps) {
         )
 
         // Listen for OAuth callback
+        const expectedOrigin = oauthReplyOrigin(import.meta.env.VITE_SUPABASE_URL)
         const handleMessage = (event: MessageEvent) => {
+          // Anything that did not come from our own callback origin is
+          // ignored outright, before its `type` is even looked at.
+          if (!isOauthReply(event, expectedOrigin)) return
+
           if (event.data?.type === 'calendar-oauth-success') {
             queryClient.invalidateQueries({ queryKey: ['calendar-connections'] })
             popup?.close()
