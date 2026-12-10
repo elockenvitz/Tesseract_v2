@@ -118,11 +118,15 @@ const KNOWN_MISSING = {
     reachable: false,
     why: 'Production has `themes`, not `investment_themes`. Almost certainly a rename this query did not follow. CORRECTED 2026-12-10, was `true`: being exported through the workflow hooks barrel is not reachability. `useWorkflowQueries` appears nowhere outside src/hooks/workflow/, so the barrel re-exports a symbol nobody imports, and there is no path to a routed entry.',
   },
-  profiles: {
-    site: 'src/components/projects/CreateCollectionModal.tsx',
-    reachable: true,
-    why: 'Production has `users` and `user_profile_extended`; there is no `profiles`. The Supabase starter convention is `profiles`, so this looks like boilerplate that was never adapted. Reached from ProjectCollectionsSidebar, so the member picker in that modal returns an error.',
-  },
+  // `profiles` was here, for CreateCollectionModal's people filter. Fixed in
+  // #492: the query now asks for `users`, which exists and carries the same
+  // three columns.
+  //
+  // This entry is the first thing the new failure caught. It went stale the
+  // moment #492 merged, and under the old report-and-exit-0 behaviour main
+  // would have carried a register claiming a violation that no longer existed
+  // until somebody happened to read a passing job's output. Which is the
+  // whole argument for the change, arriving unprompted.
   theme_asset_links: {
     site: 'src/components/ideas/widgets/RelatedAssets.tsx',
     reachable: false,
@@ -272,11 +276,35 @@ if (stillOpen.length > 0) {
 }
 
 if (fixed.length > 0) {
-  // Not a failure, but it must be said: an allowlist entry for a reference
-  // that no longer exists is dead weight that makes the next reader trust the
-  // register less.
-  console.log(`\n  ${fixed.length} allowlist entr(ies) no longer needed -- DELETE them from KNOWN_MISSING:`)
-  for (const n of fixed) console.log(`    ${n}`)
+  /*
+   * This USED to print and exit 0, on the reasoning that a stale entry is
+   * dead weight rather than a defect. That was wrong for one reason: nobody
+   * reads the output of a passing check.
+   *
+   * The register's whole value is that a reader can trust it -- every entry
+   * is a real, live, deliberately-accepted violation. An entry whose call
+   * site no longer exists quietly breaks that, and it breaks it in the
+   * direction that matters: the next person sees nine entries, assumes nine
+   * problems, and either wastes time on four that are already gone or stops
+   * believing the list. I made both of those mistakes on this file in one
+   * day -- the PR description I wrote listed relations the register did not
+   * contain.
+   *
+   * So a stale entry fails now. The cost of that is exactly one line deleted
+   * by whoever removed the query, and the message below names which lines.
+   * It cannot be mistaken for a finding about the frontend, which is the
+   * other failure mode this guard already learned.
+   */
+  fail(
+    `\nFAIL: ${fixed.length} allowlist entr(ies) in KNOWN_MISSING no longer have a\n` +
+    '      call site. This is NOT a finding about the frontend -- the queries\n' +
+    '      are gone, which is good. The register is just out of date.\n\n' +
+    '      DELETE these from KNOWN_MISSING in this file:\n' +
+    fixed.map((n) => `        ${n}  (was: ${KNOWN_MISSING[n].site})`).join('\n') +
+    '\n\n      A register that lists violations which no longer exist is worse than\n' +
+    '      no register, because the next reader cannot tell which entries are\n' +
+    '      real. One deleted line each.'
+  )
 }
 
 if (unexpected.length > 0) {
