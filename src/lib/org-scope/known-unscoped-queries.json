@@ -15,7 +15,6 @@
   "src/components/modals/UniversePreviewModal.tsx",
   "src/components/notes/NotesModelsSection.tsx",
   "src/components/notes/UniversalNoteEditor.tsx",
-  "src/components/onboarding/ClientOnboardingWizard.tsx",
   "src/components/onboarding/SetupWizard.tsx",
   "src/components/organization/OrgPeopleTab.tsx",
   "src/components/outcomes/OutcomesContainer.tsx",

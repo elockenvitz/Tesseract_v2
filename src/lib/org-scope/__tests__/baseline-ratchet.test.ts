@@ -49,7 +49,12 @@ import baseline from '../known-unscoped-queries.json'
 // exist in production), so its entry went with it. The shrink test below now
 // FAILS rather than warns when this number lags the list, which is how the
 // one free slot that deletion created was found at all.
-const MAX_KNOWN_UNSCOPED = 94
+// 94 -> 93 on 2026-12-10: ClientOnboardingWizard.tsx deleted -- unreachable,
+// and carrying an unconfirmed bulk delete of every active portfolio's holdings
+// history. Worth recording that the shrink test above caught this slot the
+// FIRST time it mattered, hours after it was written, with no injection
+// needed: the ratchet reported 93 vs 94 before anybody had to think about it.
+const MAX_KNOWN_UNSCOPED = 93
 
 /**
  * `org-scope-exempt` is the scanner's escape hatch: a comment within three

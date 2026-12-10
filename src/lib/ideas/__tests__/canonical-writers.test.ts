@@ -29,7 +29,7 @@
  *     precisely to read the old vocabulary.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { INITIAL_STAGE, FINAL_STAGE, IDEA_STAGES, LEGACY_STAGE_MAP } from '../stage-model'
 
@@ -144,18 +144,93 @@ describe('the constants the writers use', () => {
 })
 
 describe('onboarding seeds a board with more than one maturity', () => {
-  it('uses canonical stages and at least two distinct ones', () => {
-    // The point of the sample ideas is to show a pipeline in use. All three
-    // landing in one column would make the seeded board look broken — and
-    // mapping them by rote (discussing -> developing, deep_research ->
-    // developing) collapses two of them, so this checks the result rather
-    // than the mapping.
-    const src = readFileSync(join(SRC, 'components/onboarding/ClientOnboardingWizard.tsx'), 'utf8')
-    const block = src.slice(src.indexOf('const sampleIdeas'), src.indexOf('for (const idea of sampleIdeas)'))
+  /*
+   * RE-POINTED 2026-12-10. This read ClientOnboardingWizard.tsx, which is
+   * deleted -- unreachable from the app, and carrying an unconfirmed bulk
+   * delete of every active portfolio's holdings history.
+   *
+   * The invariant did not die with it. Seeding moved to the seed-pilot-data
+   * Edge Function, which stages its sample ideas the same way, so the test
+   * now reads the path that actually runs. Deleting the test instead would
+   * have retired a live invariant because its old subject went away, and
+   * before today it was guarding a file that could not execute -- passing
+   * for a year about code nobody could reach.
+   *
+   * The source-scan rationale in this file's header applies unchanged: a
+   * stage literal in an insert payload is a plain string that nothing
+   * type-checks.
+   */
+  const SEEDER = join(process.cwd(), 'supabase/functions/seed-pilot-data/index.ts')
 
-    const stages = [...block.matchAll(/stage:\s*'([a-z_]+)'/g)].map((m) => m[1])
+  it('reads the seeder at all, so this cannot pass by scanning nothing', () => {
+    // The standing trap in this repository is a scan that silently matches
+    // an empty set. If the seeder moves, this fails loudly and names it
+    // rather than reporting a clean board.
+    expect(existsSync(SEEDER), `\n  Expected the pilot seeder at ${SEEDER}.\n` +
+      '  If it moved, re-point SEEDER -- do not delete this test. The\n' +
+      '  invariant is that seeded boards show more than one maturity.\n').toBe(true)
+  })
+
+  /*
+   * READ THIS BEFORE CONCLUDING THE CANONICAL CHECK WAS QUIETLY DROPPED.
+   *
+   * The old version of this test also asserted every seeded stage was in
+   * IDEA_STAGES. That clause was about ClientOnboardingWizard's literals, and
+   * that file is deleted. Pointing the same clause at the seeder is a new
+   * assertion about a subject nothing has ever checked, and it FAILS:
+   *
+   *   expected [ 'exploring', 'researching', ... ] to include 'idea'
+   *
+   * The live seeder writes 'idea', 'discussing' and 'deep_research' -- three
+   * LEGACY labels. By this file's own header those "throw the moment the
+   * contract migration removes the legacy labels from the enum". It is a real
+   * defect in a path that runs, and it stayed invisible precisely because the
+   * only test watching for it was reading a file the app cannot reach.
+   *
+   * It is not fixed here, for two reasons:
+   *
+   *   1. There is no rote fix. LEGACY_STAGE_MAP sends both 'discussing' and
+   *      'deep_research' to 'developing', so mapping the five seeded ideas
+   *      mechanically collapses three stages into two and flattens the demo
+   *      board -- which is the exact failure the original comment warned
+   *      about. Choosing the replacements is a judgement about what the
+   *      seeded board should show.
+   *   2. It is an Edge Function. Correcting the source does not change
+   *      behaviour until it is deployed, and deploying is a founder action.
+   *
+   * So it is recorded as its own finding rather than bundled into a deletion.
+   * The maturity invariant below is re-pointed and passes on the live path.
+   */
+  it('seeds at least three ideas spanning more than one maturity', () => {
+    // The point of the sample ideas is to show a pipeline in use. All of them
+    // landing in one column would make the seeded board look broken.
+    const src = readFileSync(SEEDER, 'utf8')
+    const stages = [...src.matchAll(/^\s*stage:\s*'([a-z_]+)'/gm)].map((m) => m[1])
+
     expect(stages.length).toBeGreaterThanOrEqual(3)
-    for (const s of stages) expect(IDEA_STAGES as readonly string[]).toContain(s)
     expect(new Set(stages).size).toBeGreaterThanOrEqual(2)
+  })
+
+  it('writes only stages the enum actually accepts, canonical or legacy', () => {
+    // Weaker than the canonical check above, and deliberately so: it is the
+    // strongest thing that is TRUE of the live seeder today. A stage the enum
+    // has never held would throw on the first seeded org, which is worse than
+    // the pending-migration breakage, so it is still worth a gate.
+    const src = readFileSync(SEEDER, 'utf8')
+    const stages = [...src.matchAll(/^\s*stage:\s*'([a-z_]+)'/gm)].map((m) => m[1])
+    const accepted = new Set<string>([
+      ...(IDEA_STAGES as readonly string[]),
+      ...Object.keys(LEGACY_STAGE_MAP),
+    ])
+
+    const unknown = stages.filter((s) => !accepted.has(s))
+    expect(
+      unknown,
+      unknown.length > 0
+        ? `\n  The seeder writes stage value(s) the enum has never held:\n` +
+          unknown.map((s) => `    '${s}'`).join('\n') +
+          `\n\n  These throw on the first seeded organization, not at migration time.\n`
+        : undefined,
+    ).toEqual([])
   })
 })

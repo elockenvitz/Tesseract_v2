@@ -6,14 +6,16 @@ import { supabase } from '../supabase'
  * ── Why this exists ──────────────────────────────────────────────────────
  *
  * `portfolio_holdings_snapshots.total_positions` is a CACHED count, written
- * once when the snapshot is created and never maintained afterwards. Five
+ * once when the snapshot is created and never maintained afterwards. Four
  * places write it:
  *
- *   ClientOnboardingWizard (x2)   positions.length at creation
  *   holdings-snapshot-write.ts    positions.length at upload
  *   holdings-api                  validPositions.length  (never deployed)
  *   holdings-sftp-sync            positions.length       (never deployed)
  *   carry_forward (migration)     copies the previous snapshot's value
+ *
+ * (ClientOnboardingWizard wrote it twice more and was deleted on 2026-12-10 --
+ * unreachable from the app. That removes two writers, not the defect below.)
  *
  * and exactly one place changes the positions WITHOUT touching it:
  * `accepted-trade-service.ts` applies an executed trade to the latest
