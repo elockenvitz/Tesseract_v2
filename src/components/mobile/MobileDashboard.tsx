@@ -11,7 +11,7 @@ import { rotateForRound } from '../../lib/mobile/feed-rounds'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 import { useAttention } from '../../hooks/useAttention'
-import { attentionPool } from '../../lib/signals/attention-pool'
+import { attentionPool, attentionAssetIds } from '../../lib/signals/attention-pool'
 import { attentionTarget } from '../../lib/mobile/attention-navigation'
 import { clearFeedSession, loadFeedSession, saveFeedSession } from '../../lib/mobile/feed-session'
 import {
@@ -1260,22 +1260,29 @@ export function MobileDashboard({ onNavigate }: MobileDashboardProps) {
 
   // One query for every asset referenced by an attention item, rather than a
   // lookup inside each card.
-  const attentionAssetIds = useMemo(
-    () => Array.from(new Set(attentionItems.map(a => a.context?.asset_id).filter(Boolean) as string[])),
+  //
+  // The derivation moved to lib/signals/attention-pool.ts, which drops any
+  // context.asset_id that is not a uuid. It was dropping only falsy values,
+  // and production was serving a row whose context.asset_id is the string
+  // `a1` -- so Postgres rejected the batch and NO asset name on this feed
+  // resolved, every five minutes, indefinitely. See that function's comment
+  // for the measurement.
+  const attentionAssetIdList = useMemo(
+    () => attentionAssetIds(attentionItems),
     [attentionItems]
   )
   const { data: attentionAssets } = useQuery({
-    queryKey: ['attention-feed-assets', attentionAssetIds],
+    queryKey: ['attention-feed-assets', attentionAssetIdList],
     queryFn: async () => {
-      if (!attentionAssetIds.length) return {} as Record<string, { symbol: string; company_name: string | null }>
+      if (!attentionAssetIdList.length) return {} as Record<string, { symbol: string; company_name: string | null }>
       const { data, error } = await supabase
         .from('assets')
         .select('id, symbol, company_name')
-        .in('id', attentionAssetIds)
+        .in('id', attentionAssetIdList)
       if (error) throw error
       return Object.fromEntries((data ?? []).map((a: any) => [a.id, a]))
     },
-    enabled: attentionAssetIds.length > 0,
+    enabled: attentionAssetIdList.length > 0,
     staleTime: 5 * 60 * 1000,
   })
 
