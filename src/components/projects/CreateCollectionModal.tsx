@@ -38,12 +38,41 @@ export function CreateCollectionModal({ isOpen, onClose, editingCollection }: Cr
   })
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([])
 
-  // Fetch all users for the user filter
-  const { data: allUsers } = useQuery({
-    queryKey: ['users'],
+  /*
+   * `profiles` does not exist in this database, and never has.
+   *
+   * It is the Supabase starter-template convention, so this query was
+   * boilerplate nobody adapted. PostgREST answers a missing relation with
+   * 404 / PGRST205, `throw error` sends the query to its error state, and
+   * `allUsers` stayed undefined -- so the people filter in this modal has
+   * always rendered empty. Silently: nothing here surfaces the error.
+   *
+   * The real table is `users`, and it carries exactly the three columns this
+   * query already selects.
+   *
+   * TENANT SCOPE -- unchanged, and already correct. `public.users` has RLS
+   * enabled and its SELECT policy is
+   *
+   *     auth.uid() = id
+   *     OR EXISTS (SELECT 1 FROM organization_memberships om
+   *                 WHERE om.user_id = users.id
+   *                   AND om.organization_id = current_org_id()
+   *                   AND om.status = 'active')
+   *
+   * so this returns the caller plus the ACTIVE members of their current org,
+   * never another tenant's people. The old "Fetch all users" comment
+   * described an intent the database would have refused anyway; the name
+   * below says what actually comes back.
+   */
+  const {
+    data: orgMembers = [],
+    isLoading: membersLoading,
+    isError: membersFailed,
+  } = useQuery({
+    queryKey: ['collection-user-picker', 'org-members'],
     queryFn: async () => {
       const { data, error } = await supabase
-        .from('profiles')
+        .from('users')
         .select('id, full_name, email')
         .order('full_name')
 
@@ -250,9 +279,9 @@ export function CreateCollectionModal({ isOpen, onClose, editingCollection }: Cr
               Team Members (show projects with these users)
             </label>
             <div className="border border-gray-300 dark:border-gray-600 rounded-lg p-3 max-h-40 overflow-y-auto">
-              {allUsers && allUsers.length > 0 ? (
+              {orgMembers.length > 0 ? (
                 <div className="space-y-2">
-                  {allUsers.map((user) => (
+                  {orgMembers.map((user) => (
                     <label
                       key={user.id}
                       className="flex items-center gap-2 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 p-2 rounded"
@@ -270,7 +299,19 @@ export function CreateCollectionModal({ isOpen, onClose, editingCollection }: Cr
                   ))}
                 </div>
               ) : (
-                <p className="text-sm text-gray-500 dark:text-gray-400">No users found</p>
+                /*
+                 * Three states, not one. "No users found" was shown for all
+                 * of them, which is how a query against a nonexistent table
+                 * stayed invisible: a broken query and an empty org read
+                 * identically. If this breaks again it should say so.
+                 */
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  {membersLoading
+                    ? 'Loading team members...'
+                    : membersFailed
+                      ? 'Could not load team members. Close this and try again.'
+                      : 'No other team members in this organization yet.'}
+                </p>
               )}
             </div>
           </div>
