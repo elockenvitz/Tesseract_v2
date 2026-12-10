@@ -144,7 +144,7 @@
       "recovered_at": "2026-12-09",
       "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
-      "note": "verify_jwt false. Trusts an unsigned base64 `state` blob carrying userId and writes calendar tokens for that user with service_role. Also reflects the `error` query parameter unescaped into a <script> block. calendar_connections holds 0 rows."
+      "note": "verify_jwt false. Trusts an unsigned base64 `state` blob carrying userId and writes calendar tokens for that user with service_role. calendar_connections holds 0 rows. THE REFLECTED XSS IS FIXED IN THE REPOSITORY AND STILL LIVE IN PRODUCTION: the `error` query parameter was interpolated unescaped into a <script> block, reached before any authentication or database lookup, so it was exploitable by anyone with a crafted link from 2026-01-24. Repository source now JSON-encodes the payload and escapes `<` as \\u003c, closing both the quote breakout and the </script> breakout, and clamps the value to the shape of an OAuth error code. Proven by a test that EXECUTES the generated script: the old construction runs injected code, the new one does not. NOT DEPLOYED, so production is still vulnerable -- deploying is a founder decision. The unsigned `state` blob is a separate remediation and is still outstanding."
     },
     {
       "slug": "org-deletion-runner",
