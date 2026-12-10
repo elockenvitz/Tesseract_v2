@@ -108,21 +108,11 @@ const KNOWN_MISSING = {
     reachable: true,
     why: 'Reached through RichTextEditor and EntityCaptureCard. Production has asset_checklist_items and general_checklist_items; this name matches neither, so the query is probably meant to be one of them. Needs somebody who knows which.',
   },
-  chart_configurations: {
-    site: 'src/hooks/useChartData.ts',
-    reachable: false,
-    why: 'useChartData has ZERO non-test importers. Dead with the hook.',
-  },
-  chart_templates: {
-    site: 'src/hooks/useChartData.ts',
-    reachable: false,
-    why: 'Dead with useChartData. Also carries an invalid write: .update({ use_count }) on a table that does not exist.',
-  },
-  custom_data_series: {
-    site: 'src/hooks/useChartData.ts',
-    reachable: false,
-    why: 'Dead with useChartData.',
-  },
+  // chart_configurations, chart_templates, custom_data_series and
+  // shared_charts were all here, all pointing at src/hooks/useChartData.ts.
+  // That file is deleted, so the queries are gone and the entries with them.
+  // The guard itself named all four as no longer needed, which is how I knew
+  // the list was complete rather than guessing at it.
   investment_themes: {
     site: 'src/hooks/workflow/useWorkflowQueries.ts',
     reachable: false,
@@ -132,11 +122,6 @@ const KNOWN_MISSING = {
     site: 'src/components/projects/CreateCollectionModal.tsx',
     reachable: true,
     why: 'Production has `users` and `user_profile_extended`; there is no `profiles`. The Supabase starter convention is `profiles`, so this looks like boilerplate that was never adapted. Reached from ProjectCollectionsSidebar, so the member picker in that modal returns an error.',
-  },
-  shared_charts: {
-    site: 'src/hooks/useChartData.ts',
-    reachable: false,
-    why: 'Dead with useChartData. Also carries an invalid write: .update({ view_count }) on a table that does not exist.',
   },
   theme_asset_links: {
     site: 'src/components/ideas/widgets/RelatedAssets.tsx',
