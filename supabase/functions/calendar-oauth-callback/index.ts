@@ -1,6 +1,74 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
+/**
+ * The popup's reply to the app, as HTML.
+ *
+ * ── Why this is a function and not a template string ─────────────────────
+ *
+ * The deployed version built this inline and interpolated the OAuth `error`
+ * query parameter straight into the <script> block:
+ *
+ *   `...postMessage({ type: 'calendar-oauth-error', error: '${error}' }...`
+ *
+ * This endpoint runs with verify_jwt false, and that branch is reached
+ * BEFORE any authentication, any database lookup and any secret -- the
+ * `error` parameter is read and reflected within the first dozen lines. So
+ * anybody could execute script on the project's own Supabase origin with a
+ * crafted link:
+ *
+ *   /calendar-oauth-callback?error='%3B<payload>//
+ *
+ * A reflected XSS, live and unauthenticated, since 2026-01-24. It was
+ * invisible because the function was deployed with no source in the
+ * repository.
+ *
+ * What it is worth to an attacker is narrower than "XSS" sounds, and worth
+ * stating accurately rather than inflating: the origin is the project's
+ * supabase.co subdomain, not the app's own domain, so it cannot read the
+ * app's session -- Supabase keeps those under the app origin. What it CAN do
+ * is run script on a domain the user has reason to trust, and reach
+ * `window.opener`, which is the real application window because the app opens
+ * this as a popup. Navigating the opener to a credential-phishing page is the
+ * obvious use. That is a genuine attack, not a theoretical one.
+ *
+ * Two escapes, because one is not enough:
+ *   JSON.stringify   produces a correctly quoted and escaped JS string
+ *                    literal, closing the quote breakout.
+ *   < for `<`   closes the `</script>` breakout, which JSON.stringify
+ *                    does NOT handle: the HTML parser ends a script block at
+ *                    a literal `</script>` even inside a JS string.
+ *
+ * `window.opener?` rather than `window.opener`: opened directly rather than
+ * as a popup, the old code threw a TypeError and left a blank page instead
+ * of closing.
+ *
+ * NOT changed: the `'*'` target origin. It is wider than it needs to be, but
+ * the payload carries no secret -- a message type and an error code -- and
+ * narrowing it to APP_URL would mean a misconfigured APP_URL silently breaks
+ * the handshake instead of visibly failing. Recorded as a follow-up rather
+ * than changed quietly here.
+ */
+function popupReply(payload: Record<string, string>) {
+  const json = JSON.stringify(payload).replace(/</g, '\\u003c');
+  return new Response(
+    `<html><body><script>window.opener?.postMessage(${json}, '*'); window.close();</script></body></html>`,
+    { headers: { 'Content-Type': 'text/html' } },
+  );
+}
+
+/**
+ * An OAuth error code, or a generic stand-in when it is not one.
+ *
+ * Belt and braces over the escaping above. Google sends codes like
+ * `access_denied`; anything outside that shape is not a provider error, so
+ * reflecting it serves nobody.
+ */
+function safeOauthError(raw: string | null) {
+  if (!raw) return 'unknown_error';
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : 'invalid_error_code';
+}
+
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   const code = url.searchParams.get('code');
@@ -12,17 +80,11 @@ Deno.serve(async (req) => {
 
   // Error from OAuth provider
   if (error) {
-    return new Response(
-      `<html><body><script>window.opener.postMessage({ type: 'calendar-oauth-error', error: '${error}' }, '*'); window.close();</script></body></html>`,
-      { headers: { 'Content-Type': 'text/html' } }
-    );
+    return popupReply({ type: 'calendar-oauth-error', error: safeOauthError(error) });
   }
 
   if (!code || !state) {
-    return new Response(
-      `<html><body><script>window.opener.postMessage({ type: 'calendar-oauth-error', error: 'Missing code or state' }, '*'); window.close();</script></body></html>`,
-      { headers: { 'Content-Type': 'text/html' } }
-    );
+    return popupReply({ type: 'calendar-oauth-error', error: 'Missing code or state' });
   }
 
   try {
@@ -203,16 +265,10 @@ Deno.serve(async (req) => {
     }
 
     // Success - close popup and notify parent
-    return new Response(
-      `<html><body><script>window.opener.postMessage({ type: 'calendar-oauth-success' }, '*'); window.close();</script></body></html>`,
-      { headers: { 'Content-Type': 'text/html' } }
-    );
+    return popupReply({ type: 'calendar-oauth-success' });
 
   } catch (error) {
     console.error('OAuth callback error:', error);
-    return new Response(
-      `<html><body><script>window.opener.postMessage({ type: 'calendar-oauth-error', error: 'Failed to complete authorization' }, '*'); window.close();</script></body></html>`,
-      { headers: { 'Content-Type': 'text/html' } }
-    );
+    return popupReply({ type: 'calendar-oauth-error', error: 'Failed to complete authorization' });
   }
 });
