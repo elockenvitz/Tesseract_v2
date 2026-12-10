@@ -37,6 +37,53 @@ export function attentionPool(
   return byPriority.filter(a => a.status !== 'resolved' && a.status !== 'dismissed')
 }
 
+/*
+ * `assets.id` is a uuid. A value that is not one makes Postgres reject the
+ * whole statement, so ONE bad id in a batch costs every name in it.
+ */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The asset ids an attention feed needs to look up, deduplicated, with
+ * anything that is not a uuid dropped.
+ *
+ * ── Why the filter, measured ──────────────────────────────────────────────
+ *
+ * `item.context` is JSONB. Nothing type-checks what is inside it, so
+ * `context.asset_id` is whatever a writer put there, and on 2026-12-10
+ * production was serving at least one attention row whose `context.asset_id`
+ * is the string `a1` -- a test-fixture id. `'a1'` appears nowhere in
+ * non-test source, so it was written into a payload rather than computed.
+ *
+ * The consequence was not a missing name. `MobileDashboard` batched the ids
+ * into one `in('id', ids)` and threw on error, so Postgres rejecting `a1`
+ * discarded the ENTIRE batch: every asset symbol on the mobile attention
+ * feed failed to resolve, not just the bad row's. With a five-minute
+ * `staleTime` it retried forever. Measured in the production edge logs:
+ *
+ *   GET /rest/v1/assets?select=id,symbol,company_name&id=in.(a1)  ->  400
+ *   35 occurrences in 20 hours, one every 5 to 10 minutes
+ *
+ * ── Why here rather than in the component ─────────────────────────────────
+ *
+ * Same argument as this file's header. The derivation was three lines inside
+ * a 7,000-line component, which is both untested and invisible to the
+ * desktop path that uses the same pool. A malformed-id rule that lives in
+ * one surface is a rule the other surface does not have.
+ *
+ * This does NOT fix the bad data. It stops one bad row from costing the
+ * whole batch, which is the difference between a feed with one unnamed card
+ * and a feed with no names at all.
+ */
+export function attentionAssetIds(items: AttentionItem[]): string[] {
+  const out = new Set<string>()
+  for (const item of items) {
+    const id = (item.context as { asset_id?: unknown } | null | undefined)?.asset_id
+    if (typeof id === 'string' && UUID_RE.test(id)) out.add(id)
+  }
+  return [...out]
+}
+
 /**
  * The attention rows that are WORK, as opposed to a trade awaiting a decision.
  *

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { attentionPool, workAttention } from '../attention-pool'
+import { attentionPool, workAttention, attentionAssetIds } from '../attention-pool'
 import { attentionToExplore } from '../../mobile/explore-adapters'
 import { categoryForType } from '../content-registry'
 import type { AttentionItem, AttentionResponse } from '../../../types/attention'
@@ -159,5 +159,88 @@ describe('both shells read the one rule', () => {
     expect(src('hooks/useDesktopCandidates.ts')).toContain('useAttention')
     expect(src('hooks/useDesktopCandidates.ts')).toContain('workAttention(attentionPool(')
     expect(src('hooks/useDesktopExplore.ts')).toContain('attentionToExplore(pool.attention')
+  })
+})
+
+/**
+ * A malformed asset id in a JSONB context must not cost the whole batch.
+ *
+ * ── What happened on production ───────────────────────────────────────────
+ *
+ * `MobileDashboard` collected `context.asset_id` from every attention item,
+ * dropped only the falsy ones, and sent the rest as one `in('id', ids)`.
+ * `context` is JSONB, so nothing type-checks it, and production was serving
+ * at least one row whose `context.asset_id` is the string `a1` -- a
+ * test-fixture id that appears nowhere in non-test source.
+ *
+ * `assets.id` is a uuid. Postgres rejects the statement, not the row, so the
+ * query threw and NO asset name on the feed resolved -- including the ones
+ * whose ids were perfectly good. With `staleTime: 5 * 60 * 1000` it retried
+ * every five minutes. Edge logs, 2026-12-10:
+ *
+ *   GET /rest/v1/assets?select=id,symbol,company_name&id=in.(a1)  ->  400
+ *   35 in 20 hours
+ *
+ * These assert the degradation is now partial rather than total. They do not
+ * assert the bad data is gone -- it is not, and finding who writes it is a
+ * separate question.
+ */
+describe('attentionAssetIds', () => {
+  const GOOD = '3f2504e0-4f89-11d3-9a0c-0305e82c3301'
+  const GOOD2 = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
+
+  it('drops the exact value production was choking on', () => {
+    expect(attentionAssetIds([row({ context: { asset_id: 'a1' } })])).toEqual([])
+  })
+
+  it('KEEPS the good ids in a batch that also contains a bad one', () => {
+    // This is the whole point. Before, one bad id returned nothing for
+    // everybody; the feed showed no names at all rather than one fewer.
+    const ids = attentionAssetIds([
+      row({ context: { asset_id: GOOD } }),
+      row({ context: { asset_id: 'a1' } }),
+      row({ context: { asset_id: GOOD2 } }),
+    ])
+    expect(ids).toEqual([GOOD, GOOD2])
+  })
+
+  it('deduplicates, so a four-leg pair does not ask for the same asset four times', () => {
+    const ids = attentionAssetIds([
+      row({ context: { asset_id: GOOD } }),
+      row({ context: { asset_id: GOOD } }),
+    ])
+    expect(ids).toEqual([GOOD])
+  })
+
+  it('survives every shape JSONB can actually hold', () => {
+    // No type guards this field, so each of these is reachable from the
+    // database rather than hypothetical.
+    const ids = attentionAssetIds([
+      row({ context: {} }),
+      row({ context: null as never }),
+      row({ context: { asset_id: null } as never }),
+      row({ context: { asset_id: 42 } as never }),
+      row({ context: { asset_id: '' } }),
+      row({ context: { asset_id: { nested: GOOD } } as never }),
+      row({ context: { asset_id: [GOOD] } as never }),
+      row({ context: { asset_id: GOOD } }),
+    ])
+    expect(ids).toEqual([GOOD])
+  })
+
+  it('rejects a uuid with surrounding whitespace rather than sending it', () => {
+    // PostgREST would pass it through and Postgres would reject the batch,
+    // which is the failure this function exists to prevent.
+    expect(attentionAssetIds([row({ context: { asset_id: ` ${GOOD} ` } })])).toEqual([])
+  })
+
+  it('accepts upper case, because a uuid is case-insensitive', () => {
+    const upper = GOOD.toUpperCase()
+    expect(attentionAssetIds([row({ context: { asset_id: upper } })])).toEqual([upper])
+  })
+
+  it('returns an empty array, never undefined, for no items', () => {
+    // The caller branches on `.length`, so undefined would throw.
+    expect(attentionAssetIds([])).toEqual([])
   })
 })
