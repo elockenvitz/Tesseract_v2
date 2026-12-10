@@ -72,7 +72,6 @@
   "src/hooks/usePromoteToTradeIdea.ts",
   "src/hooks/useScorecards.ts",
   "src/hooks/useUserAssetPriority.ts",
-  "src/hooks/workflow/useWorkflowQueries.ts",
   "src/lib/object-links/backfill-links.ts",
   "src/lib/object-links/sync-note-links.ts",
   "src/lib/services/accepted-trade-service.ts",

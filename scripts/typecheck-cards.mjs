@@ -435,7 +435,9 @@ const MAX_ERRORS = 0
 // lines with zero importers, removed exactly its 17 baseline diagnostics.
 // Same argument as above, and the arithmetic is the check: the drop matching
 // the file's own fingerprint count is what shows nothing ELSE moved.
-const MAX_REPO_ERRORS = 8389
+// Lowered 8389 -> 8366 on 2026-12-10: deleting RelatedAssets.tsx and
+// useWorkflowQueries.ts, both also zero-importer, paid down 23 more.
+const MAX_REPO_ERRORS = 8366
 
 /**
  * A floor on real source files, now that they are counted as source files.

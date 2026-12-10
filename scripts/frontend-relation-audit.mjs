@@ -113,25 +113,25 @@ const KNOWN_MISSING = {
   // That file is deleted, so the queries are gone and the entries with them.
   // The guard itself named all four as no longer needed, which is how I knew
   // the list was complete rather than guessing at it.
-  investment_themes: {
-    site: 'src/hooks/workflow/useWorkflowQueries.ts',
-    reachable: false,
-    why: 'Production has `themes`, not `investment_themes`. Almost certainly a rename this query did not follow. CORRECTED 2026-12-10, was `true`: being exported through the workflow hooks barrel is not reachability. `useWorkflowQueries` appears nowhere outside src/hooks/workflow/, so the barrel re-exports a symbol nobody imports, and there is no path to a routed entry.',
-  },
+  //
   // `profiles` was here, for CreateCollectionModal's people filter. Fixed in
   // #492: the query now asks for `users`, which exists and carries the same
   // three columns.
   //
-  // This entry is the first thing the new failure caught. It went stale the
-  // moment #492 merged, and under the old report-and-exit-0 behaviour main
-  // would have carried a register claiming a violation that no longer existed
-  // until somebody happened to read a passing job's output. Which is the
-  // whole argument for the change, arriving unprompted.
-  theme_asset_links: {
-    site: 'src/components/ideas/widgets/RelatedAssets.tsx',
-    reachable: false,
-    why: 'Production has `theme_assets`, with exactly the theme_id and asset_id this query selects, so the fix is a one-word rename. CORRECTED 2026-12-10, was `true`: the ideas widgets barrel exports RelatedAssets, but nothing imports it from there. AssetTableView reaches into ./widgets/MiniChart directly and names no other widget, and nobody imports components/ideas at all. The component is dead, so fixing the name would change nothing a user sees.',
-  },
+  // That entry is the first thing the stale-entry FAILURE caught. It went
+  // stale the moment #492 merged, and under the old report-and-exit-0
+  // behaviour main would have carried a register claiming a violation that no
+  // longer existed until somebody happened to read a passing job's output.
+  // Which is the whole argument for #495, arriving unprompted.
+  //
+  // `investment_themes` and `theme_asset_links` were here too, pointing at
+  // useWorkflowQueries.ts and RelatedAssets.tsx. Both files are deleted, so
+  // both entries go. Production has `themes` and `theme_assets` respectively
+  // -- renames neither query had followed -- which is academic now that
+  // nothing asks.
+  //
+  // Two entries left. Both are REACHABLE and both need a decision rather
+  // than a deletion, which is the point of the register narrowing to them.
 }
 
 let failed = false
