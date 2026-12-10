@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { authorizeAutomationRequest } from "./authorize.ts";
+import { errorMessage } from "../_shared/error-message.ts";
 
 // Not a browser endpoint: no CORS headers, so no page on any origin can read
 // a response, and no preflight is answered.
@@ -125,7 +126,12 @@ Deno.serve(async (req: Request) => {
     return new Response(
       JSON.stringify({
         success: false,
-        error: error.message || "Unknown error occurred",
+        // Was `error.message || "Unknown error occurred"`. The fallback looks
+        // like it covers the bad cases and does not: reading `.message` off a
+        // null or undefined throw throws TypeError BEFORE `||` is evaluated,
+        // inside the catch block, so the request dies as an unhandled
+        // rejection and the fallback string is never reached.
+        error: errorMessage(error),
       }),
       {
         headers: { "Content-Type": "application/json" },

@@ -44,12 +44,29 @@ export interface OrgMembershipQuery {
   is: (col: string, val: unknown) => OrgMembershipQuery
   order: (col: string, opts: { ascending: boolean; nullsFirst: boolean }) => OrgMembershipQuery
   limit: (n: number) => OrgMembershipQuery
-  maybeSingle: () => Promise<{ data: unknown; error: unknown }>
+  maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }>
 }
 
-/** The minimum surface this needs; the real client satisfies it structurally. */
+/**
+ * The minimum surface this needs; the real client satisfies it structurally.
+ *
+ * ── Why `PromiseLike` and not `Promise` ──────────────────────────────────
+ *
+ * Both of these said `Promise`, and the real client's `rpc()` and
+ * `maybeSingle()` return PostgREST builders -- THENABLES, with `.then` and no
+ * `.catch` or `.finally`. So "the real client satisfies it structurally" was
+ * not true, and `deno check` said so: three TS2345s at the `ai-chat` call
+ * site, reporting that `SupabaseClient` is not assignable to this interface.
+ *
+ * The declaration was the thing that was wrong, not the call site.
+ * `PromiseLike` declares `.then` and nothing more, so `await` is unaffected,
+ * the real client now genuinely does satisfy this, and a `.catch()` written on
+ * one of these becomes a compile error rather than a runtime "catch is not a
+ * function" -- a mistake that already cost a false 500 on holdings ingestion
+ * in this codebase.
+ */
 export interface OrgScopedClient {
-  rpc: (fn: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>
+  rpc: (fn: string, args?: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }>
   from: (table: string) => OrgMembershipQuery
 }
 

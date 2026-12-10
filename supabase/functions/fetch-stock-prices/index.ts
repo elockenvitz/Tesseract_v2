@@ -1,5 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
+import { errorMessage } from "../_shared/error-message.ts";
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -68,8 +70,13 @@ Deno.serve(async (req: Request) => {
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   } catch (error) {
+    // `error.message` on an `unknown` throws TypeError when the thrown value
+    // is null or undefined -- inside the catch block, so nothing catches it
+    // and the caller gets a bodiless 500. Logged as well as returned, because
+    // a 500 the client sees and the server does not record is undiagnosable.
+    console.error('[fetch-stock-prices] unexpected error:', error);
     return new Response(
-      JSON.stringify({ error: error.message }),
+      JSON.stringify({ error: errorMessage(error) }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }

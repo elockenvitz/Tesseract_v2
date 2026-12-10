@@ -14,11 +14,35 @@
  * (handler-level, not source-text).
  */
 
-/** Runs the connection query scoped to (connectionId, userId); mirrors .eq('id').eq('user_id').single(). */
+/**
+ * Runs the connection query scoped to (connectionId, userId); mirrors
+ * `.eq('id').eq('user_id').single()`.
+ *
+ * ── Why `PromiseLike` and not `Promise` ──────────────────────────────────
+ *
+ * This said `Promise<...>`, and the real call site passes a PostgREST query
+ * builder, which is a THENABLE and not a Promise: it implements `.then` and
+ * has no `.catch` or `.finally`. The Deno check said so --
+ *
+ *   TS2739  Type 'PostgrestBuilder<any, any, false>' is missing the following
+ *           properties from type 'Promise<...>': catch, finally
+ *
+ * -- and the declaration was simply wrong about its own argument.
+ *
+ * This is a documented defect class in this codebase, not a pedantic point: a
+ * `.catch()` written on a PostgREST builder throws "catch is not a function"
+ * at runtime, and one already cost a false 500 on holdings ingestion.
+ *
+ * `PromiseLike` declares `.then` and nothing else. So `await` keeps working
+ * exactly as before, the type now describes what is actually passed, AND any
+ * future `.catch()` added inside this module becomes a compile error instead
+ * of a 500. Widening the type is the stricter choice here, which is unusual
+ * enough to be worth the paragraph.
+ */
 export type OwnedConnectionFetcher = (
   connectionId: string,
   userId: string,
-) => Promise<{ data: unknown | null; error: unknown }>
+) => PromiseLike<{ data: unknown | null; error: unknown }>
 
 export type ConnectionAuthzResult =
   | { ok: true; connection: unknown }

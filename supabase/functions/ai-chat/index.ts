@@ -4450,9 +4450,23 @@ async function settleBudget(
   // and it would stop a future edit quietly reaching for .from() on a
   // service_role client inside a function that runs after the
   // response is already decided.
+  // `PromiseLike`, not `Promise`. The real client's `rpc()` returns a
+  // PostgREST filter builder, which is a THENABLE: `.then` and no `.catch`
+  // or `.finally`. Declaring `Promise` made this parameter something the real
+  // client does not satisfy, and `deno check` said so at all three call sites
+  // (759, 831, 861):
+  //
+  //   TS2345  Argument of type 'SupabaseClient<any, "public", "public", any,
+  //           any>' is not assignable to parameter of type '{ rpc: ... }'
+  //
+  // `PromiseLike` keeps `await` working, makes the declaration true, and turns
+  // a future `.catch()` on this into a compile error rather than a runtime
+  // "catch is not a function" -- which already cost a false 500 on holdings
+  // ingestion in this codebase. The narrowness of the parameter, which the
+  // comment above is about, is unchanged.
   adminClient: {
     rpc: (fn: string, args: Record<string, unknown>) =>
-      Promise<{ error: { message: string } | null }>
+      PromiseLike<{ error: { message: string } | null }>
   },
   reservation: { orgId: string; estimate: number } | null,
   actualCost: number,

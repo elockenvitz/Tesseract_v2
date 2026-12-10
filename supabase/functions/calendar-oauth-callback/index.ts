@@ -1,6 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
+import { parseOAuthTokens } from "./tokens.ts";
+
 /**
  * The popup's reply to the app, as HTML.
  *
@@ -71,6 +73,7 @@ function safeOauthError(raw: string | null) {
 
 /** Canonical lowercase uuid. Nothing else is worth a database round trip. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 
 Deno.serve(async (req) => {
   const url = new URL(req.url);
@@ -144,9 +147,12 @@ Deno.serve(async (req) => {
     const provider: string = claim.state_provider;
 
     const redirectUri = `${Deno.env.get('SUPABASE_URL')}/functions/v1/calendar-oauth-callback`;
-    let tokens: { access_token: string; refresh_token?: string; expires_in?: number } | null = null;
-    let userEmail: string | null = null;
-    let accountId: string | null = null;
+
+    // `tokens`, `userEmail` and `accountId` used to be declared here, outside
+    // the provider branches, as `let ... | null`. Nothing after the branches
+    // reads them -- each branch writes its own connection row and the function
+    // then returns -- so the only thing the wider scope bought was twelve
+    // null-possibility diagnostics. They are block-local below.
 
     // Fail closed on missing OAuth client credentials. `|| ''` used to send
     // empty strings to the provider, which answers with an opaque 400 that
@@ -183,15 +189,22 @@ Deno.serve(async (req) => {
         throw new Error('Failed to exchange code for tokens');
       }
 
-      tokens = await tokenResponse.json();
+      const tokens = parseOAuthTokens(await tokenResponse.json());
+      if (!tokens) {
+        // A 200 with an unusable body. Refusing here is the difference between
+        // "connect failed, try again" and a stored connection holding an
+        // undefined access token that can never sync.
+        console.error('Google token exchange returned 200 with no usable access_token');
+        return popupReply({ type: 'calendar-oauth-error', error: 'token_exchange_failed' });
+      }
 
       // Get user email
       const userInfoResponse = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
         headers: { Authorization: `Bearer ${tokens.access_token}` },
       });
       const userInfo = await userInfoResponse.json();
-      userEmail = userInfo.email;
-      accountId = userInfo.id;
+      const userEmail: string | null = userInfo?.email ?? null;
+      const accountId: string | null = userInfo?.id ?? null;
 
       // Get calendars list
       const calendarsResponse = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList', {
@@ -264,15 +277,19 @@ Deno.serve(async (req) => {
         throw new Error('Failed to exchange code for tokens');
       }
 
-      tokens = await tokenResponse.json();
+      const tokens = parseOAuthTokens(await tokenResponse.json());
+      if (!tokens) {
+        console.error('Microsoft token exchange returned 200 with no usable access_token');
+        return popupReply({ type: 'calendar-oauth-error', error: 'token_exchange_failed' });
+      }
 
       // Get user info
       const userInfoResponse = await fetch('https://graph.microsoft.com/v1.0/me', {
         headers: { Authorization: `Bearer ${tokens.access_token}` },
       });
       const userInfo = await userInfoResponse.json();
-      userEmail = userInfo.mail || userInfo.userPrincipalName;
-      accountId = userInfo.id;
+      const userEmail: string | null = userInfo?.mail ?? userInfo?.userPrincipalName ?? null;
+      const accountId: string | null = userInfo?.id ?? null;
 
       // Get calendars
       const calendarsResponse = await fetch('https://graph.microsoft.com/v1.0/me/calendars', {
