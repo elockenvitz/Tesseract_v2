@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-11-29T17:38:19.052Z",
+  "captured_at": "2026-12-10T03:48:40.918Z",
   "project_ref": "wfcebeagznzgeuyysbnt",
   "captured_by": "scripts/capture-security-posture.mjs",
   "edgeFunctions": [
     {
       "slug": "ai-chat",
       "status": "ACTIVE",
-      "version": 35,
+      "version": 44,
       "verify_jwt": true,
-      "updated_at": 1794844243813,
-      "updated_at_iso": "2026-11-16T15:50:43.813Z",
+      "updated_at": 1796691643183,
+      "updated_at_iso": "2026-12-08T01:00:43.183Z",
       "provenance": "ci",
-      "ezbr_sha256": "be687e84fa00fbc21ea2de21a8c1ae0e609b2915f8cb1606411b8c642d25afbb"
+      "ezbr_sha256": "7465cc471af03b9038bbdf3c8c1ac89bba5651f4d1c4354a2762cda708100169"
     },
     {
       "slug": "article-extract",
       "status": "ACTIVE",
-      "version": 9,
+      "version": 14,
       "verify_jwt": true,
       "updated_at": 1786730617331,
       "updated_at_iso": "2026-08-14T18:03:37.331Z",
@@ -27,7 +27,7 @@
     {
       "slug": "calendar-oauth-callback",
       "status": "ACTIVE",
-      "version": 12,
+      "version": 17,
       "verify_jwt": false,
       "updated_at": 1769284155083,
       "updated_at_iso": "2026-01-24T19:49:15.083Z",
@@ -37,7 +37,7 @@
     {
       "slug": "calendar-oauth-start",
       "status": "ACTIVE",
-      "version": 13,
+      "version": 18,
       "verify_jwt": true,
       "updated_at": 1790986348859,
       "updated_at_iso": "2026-10-03T00:12:28.859Z",
@@ -47,7 +47,7 @@
     {
       "slug": "calendar-sync",
       "status": "ACTIVE",
-      "version": 14,
+      "version": 19,
       "verify_jwt": true,
       "updated_at": 1792430174591,
       "updated_at_iso": "2026-10-19T17:16:14.591Z",
@@ -57,7 +57,7 @@
     {
       "slug": "eodhd-market-data",
       "status": "ACTIVE",
-      "version": 5,
+      "version": 10,
       "verify_jwt": true,
       "updated_at": 1795091525501,
       "updated_at_iso": "2026-11-19T12:32:05.501Z",
@@ -67,7 +67,7 @@
     {
       "slug": "export-jobs-runner",
       "status": "ACTIVE",
-      "version": 13,
+      "version": 18,
       "verify_jwt": true,
       "updated_at": 1771899570481,
       "updated_at_iso": "2026-02-24T02:19:30.481Z",
@@ -77,7 +77,7 @@
     {
       "slug": "fetch-stock-prices",
       "status": "ACTIVE",
-      "version": 12,
+      "version": 17,
       "verify_jwt": true,
       "updated_at": 1770255139056,
       "updated_at_iso": "2026-02-05T01:32:19.056Z",
@@ -87,7 +87,7 @@
     {
       "slug": "fetch-url-metadata",
       "status": "ACTIVE",
-      "version": 14,
+      "version": 19,
       "verify_jwt": true,
       "updated_at": 1795973824016,
       "updated_at_iso": "2026-11-29T17:37:04.016Z",
@@ -97,7 +97,7 @@
     {
       "slug": "market-events",
       "status": "ACTIVE",
-      "version": 15,
+      "version": 20,
       "verify_jwt": true,
       "updated_at": 1794242759692,
       "updated_at_iso": "2026-11-09T16:45:59.692Z",
@@ -107,7 +107,7 @@
     {
       "slug": "market-news",
       "status": "ACTIVE",
-      "version": 18,
+      "version": 23,
       "verify_jwt": true,
       "updated_at": 1794242751767,
       "updated_at_iso": "2026-11-09T16:45:51.767Z",
@@ -117,7 +117,7 @@
     {
       "slug": "org-deletion-runner",
       "status": "ACTIVE",
-      "version": 12,
+      "version": 17,
       "verify_jwt": true,
       "updated_at": 1771897932641,
       "updated_at_iso": "2026-02-24T01:52:12.641Z",
@@ -127,17 +127,17 @@
     {
       "slug": "seed-pilot-data",
       "status": "ACTIVE",
-      "version": 13,
+      "version": 20,
       "verify_jwt": true,
-      "updated_at": 1792421225274,
-      "updated_at_iso": "2026-10-19T14:47:05.274Z",
-      "provenance": "cli",
-      "ezbr_sha256": "695ee7e386f350ca249bd931148d426b8d7437e6a5b92515a1f0c57512b83e4c"
+      "updated_at": 1795987835359,
+      "updated_at_iso": "2026-11-29T21:30:35.359Z",
+      "provenance": "ci",
+      "ezbr_sha256": "f95e0ae10374ae611b14573b35c47890569a717107f69ad6ff5af129ad7f7710"
     },
     {
       "slug": "sso-token-exchange",
       "status": "ACTIVE",
-      "version": 13,
+      "version": 18,
       "verify_jwt": false,
       "updated_at": 1771897037302,
       "updated_at_iso": "2026-02-24T01:37:17.302Z",
@@ -147,7 +147,7 @@
     {
       "slug": "workflow-automation",
       "status": "ACTIVE",
-      "version": 13,
+      "version": 18,
       "verify_jwt": true,
       "updated_at": 1789334497367,
       "updated_at_iso": "2026-09-13T21:21:37.367Z",
@@ -157,7 +157,7 @@
     {
       "slug": "yahoo-chart-proxy",
       "status": "ACTIVE",
-      "version": 14,
+      "version": 19,
       "verify_jwt": true,
       "updated_at": 1794160919658,
       "updated_at_iso": "2026-11-08T18:01:59.658Z",

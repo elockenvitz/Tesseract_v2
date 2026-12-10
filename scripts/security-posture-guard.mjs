@@ -96,6 +96,60 @@ const isReviewed = (e) => e?.status === 'reviewed'
  * @param {(p: string) => {exists: boolean, executable: boolean}} input.testEvidence
  * @param {number} input.nowMs
  */
+/**
+ * Does this acknowledgement still cover what is actually deployed?
+ *
+ * ── Why this is not `ack.version === fn.version` any more ────────────────
+ *
+ * It was, and the idea behind it was right: an acknowledgement is a review of
+ * a specific artifact, so a redeploy should expire it. The field was wrong.
+ *
+ * MEASURED, 2026-12-10, by diffing the 2026-11-29 capture against a fresh one:
+ *
+ *   16 of 16 functions had their `version` increase, 14 of them by exactly 5
+ *   14 of 16 had an IDENTICAL `updated_at`, to the millisecond
+ *   14 of 16 had an IDENTICAL `ezbr_sha256`
+ *
+ * So the deployed bundle did not change for those 14, and their deploy
+ * timestamps did not move, but the version number advanced anyway. `version`
+ * is not an identifier of the deployed artifact; it counts something else.
+ *
+ * The consequence was not theoretical. Refreshing the capture turned 11
+ * acknowledgements stale at once and the guard reported 11 A3 ERRORs claiming
+ * functions had been deployed outside the gated workflow with no
+ * acknowledgement -- none of which had been deployed at all. A check that
+ * cries wolf on eleven untouched functions teaches its reader to skip the
+ * section, which costs more than the check was ever worth.
+ *
+ * `ezbr_sha256` is the content hash of the deployed bundle. It changes if and
+ * only if the code changes, which is exactly the condition an acknowledgement
+ * should expire on. Pin on that.
+ *
+ * A `version`-only pin still works, so no existing entry silently stops being
+ * honoured, but it is reported so it gets migrated. Returning a reason rather
+ * than a boolean so the caller can say WHICH pin matched.
+ */
+export function ackCovers(ack, fn) {
+  if (!ack) return { covers: false, pin: 'none' }
+  if (!fn) return { covers: false, pin: 'not-deployed' }
+
+  if (typeof ack.bundle_sha256 === 'string' && ack.bundle_sha256.length > 0) {
+    return {
+      covers: ack.bundle_sha256 === fn.ezbr_sha256,
+      pin: 'bundle_sha256',
+    }
+  }
+
+  if (typeof ack.version === 'number') {
+    return { covers: ack.version === fn.version, pin: 'version-only' }
+  }
+
+  // No pin at all is a STANDING decision, e.g. "verify_jwt must be false for
+  // an OAuth redirect target" -- true of the function's nature, not of one
+  // build. Those are deliberate and stay.
+  return { covers: true, pin: 'standing' }
+}
+
 export function evaluatePosture(input) {
   const {
     capture,
@@ -105,6 +159,10 @@ export function evaluatePosture(input) {
     sourceCommitMs,
     testEvidence,
     nowMs,
+    // slug -> ms when its source was RECOVERED from the deployed bundle.
+    // See the A4 block for why this is the one case where a newer source
+    // commit does not mean an undeployed change.
+    recoveredAtMs = {},
     // Checks whose INPUT was unusable, so they did not run. They make the
     // result UNVERIFIED, never PASS: "nothing was found" and "nothing could
     // look" must not print the same way.
@@ -118,6 +176,11 @@ export function evaluatePosture(input) {
   const edgeEx = ex.edge ?? {}
   const bySlug = (list, slug) => (list ?? []).filter((e) => e.slug === slug)
 
+  // Acknowledgements used to be pinned to `version`, so that a redeploy would
+  // expire the review and force a fresh look. Pinning on the right idea, wrong
+  // field. See ackCovers for what the measurement showed.
+  const pinnedOnVersionOnly = []
+
   // ── A. EDGE DEPLOYMENT DRIFT ───────────────────────────────────────────
   const deployed = capture.edgeFunctions ?? []
   const deployedSlugs = new Set(deployed.map((f) => f.slug))
@@ -127,8 +190,11 @@ export function evaluatePosture(input) {
 
     // A1 — deployed with no reviewed authorization model at all.
     if (!entry) {
-      const ack = bySlug(edgeEx.deployedNotInRepo, fn.slug)
-        .find((e) => e.version === fn.version)
+      const ack = bySlug(edgeEx.deployedNotInRepo, fn.slug).find((e) => {
+        const r = ackCovers(e, fn)
+        if (r.covers && r.pin === 'version-only') pinnedOnVersionOnly.push(`deployedNotInRepo:${e.slug}`)
+        return r.covers
+      })
       if (ack) {
         acknowledged.push(`[A1] ${fn.slug} v${fn.version}: deployed, no source in supabase/functions/ and no registry entry — ${ack.status}`)
       } else {
@@ -156,10 +222,15 @@ export function evaluatePosture(input) {
       }
     }
 
-    // A3 — provenance. Pinned to the version, so a redeploy expires the
-    // acknowledgement and forces a fresh look.
+    // A3 — provenance. Pinned to the deployed BUNDLE HASH, so a redeploy
+    // expires the acknowledgement and forces a fresh look, while a version
+    // number that moves on its own does not. See ackCovers.
     if (fn.provenance !== 'ci') {
-      const ack = bySlug(edgeEx.cliProvenance, fn.slug).find((e) => e.version === fn.version)
+      const ack = bySlug(edgeEx.cliProvenance, fn.slug).find((e) => {
+        const r = ackCovers(e, fn)
+        if (r.covers && r.pin === 'version-only') pinnedOnVersionOnly.push(`cliProvenance:${e.slug}`)
+        return r.covers
+      })
       if (ack) {
         acknowledged.push(`[A3] ${fn.slug} v${fn.version}: built outside the gated workflow (${fn.provenance}) — ${ack.status}`)
       } else if (deployAllowlist.has(fn.slug)) {
@@ -187,7 +258,33 @@ export function evaluatePosture(input) {
     // is what this check is for. The margin is reported, so a reader can judge
     // a borderline case instead of trusting the threshold.
     const srcMs = sourceCommitMs[fn.slug]
-    if (typeof srcMs === 'number' && srcMs - fn.updated_at > UNDEPLOYED_GRACE_MS) {
+
+    // RECOVERED SOURCE is the one case where a newer commit does NOT mean an
+    // undeployed change. On 2026-12-09 six functions were found live with no
+    // repository source at all, and were recovered FROM the deployed bundle.
+    // Their commit date is the day of recovery while their deployed build is
+    // months old, so A4 reported a 289-day drift on source that is, by
+    // construction, exactly what production is running. That finding is
+    // false, and a check that sits permanently and wrongly red stops being
+    // read — which costs more than the check is worth.
+    //
+    // The exemption is narrow and expires by itself: it holds only while the
+    // newest source commit IS the recovery. Commit any edit to a recovered
+    // function and srcMs moves past recovered_at, so A4 fires again — and
+    // correctly, because an edit to a deployed function that has not been
+    // redeployed is exactly an undeployed change.
+    const recoveredMs = recoveredAtMs[fn.slug]
+    if (
+      typeof srcMs === 'number' &&
+      typeof recoveredMs === 'number' &&
+      srcMs <= recoveredMs + UNDEPLOYED_GRACE_MS
+    ) {
+      acknowledged.push(
+        `[A4] ${fn.slug}: source was RECOVERED from the deployed bundle on ` +
+        `${new Date(recoveredMs).toISOString().slice(0, 10)}, so the newer commit date is the ` +
+        `recovery itself, not an undeployed change. Any later edit re-arms this check.`,
+      )
+    } else if (typeof srcMs === 'number' && srcMs - fn.updated_at > UNDEPLOYED_GRACE_MS) {
       const days = Math.floor((srcMs - fn.updated_at) / 86_400_000)
       findings.push(
         `[A4] ${fn.slug}: committed source is NEWER than the deployed build by ~${days} day(s) ` +
@@ -224,8 +321,26 @@ export function evaluatePosture(input) {
       else if (section === 'cliProvenance' && fn.provenance === 'ci') why = 'it now has ci provenance'
       else if (section === 'gatewayPublic' && fn.verify_jwt === true) why = 'verify_jwt is now true'
       else if (section === 'deployedNotInRepo' && registry[e.slug]) why = 'it is now in the registry'
-      else if (typeof e.version === 'number' && fn && e.version !== fn.version) {
-        why = `the deployed version moved ${e.version} -> ${fn.version}, so the acknowledgement has expired`
+      else if (
+        typeof e.bundle_sha256 === 'string' &&
+        fn &&
+        e.bundle_sha256 !== fn.ezbr_sha256
+      ) {
+        why =
+          `the deployed BUNDLE changed (${e.bundle_sha256.slice(0, 12)} -> ` +
+          `${String(fn.ezbr_sha256).slice(0, 12)}), so the acknowledgement has expired`
+      } else if (
+        typeof e.version === 'number' &&
+        typeof e.bundle_sha256 !== 'string' &&
+        fn &&
+        e.version !== fn.version
+      ) {
+        // Still reported, but no longer stated as an expiry: a moved version
+        // number does not mean the code changed. See ackCovers.
+        why =
+          `it is pinned to version ${e.version} and the deployed version now reads ${fn.version}. ` +
+          `A version number moves on its own, so this may not be a redeploy -- repin on ` +
+          `bundle_sha256 (${String(fn.ezbr_sha256).slice(0, 12)}) and re-review only if the hash differs`
       }
       if (why) {
         warnings.push(
@@ -382,6 +497,17 @@ export function evaluatePosture(input) {
   }
   const stale = reasons.length > 0 ? reasons.join('; ') : null
 
+  // Surfaced, not silently honoured. A version-only pin still works, so
+  // migrating is not urgent, but it is the pin that produced 11 false A3
+  // errors from a capture refresh, so it should not sit unnoticed either.
+  if (pinnedOnVersionOnly.length > 0) {
+    warnings.push(
+      `[A7] ${pinnedOnVersionOnly.length} acknowledgement(s) are pinned to \`version\`, which moves ` +
+        `WITHOUT a redeploy (measured: 14 of 16 functions kept an identical bundle hash while every ` +
+        `version advanced). Repin on \`bundle_sha256\`: ${[...new Set(pinnedOnVersionOnly)].join(', ')}`,
+    )
+  }
+
   return {
     findings,
     warnings,
@@ -529,6 +655,26 @@ function main() {
     }
   }
 
+  // Which functions had their source recovered from the deployed bundle, and
+  // when. Read from the deployed inventory rather than kept as a second list
+  // here, because two lists that must agree eventually do not.
+  const recoveredAtMs = {}
+  const INVENTORY = join(FUNCTIONS_DIR, 'deployed-inventory.json')
+  if (existsSync(INVENTORY)) {
+    try {
+      const inv = JSON.parse(readFileSync(INVENTORY, 'utf8'))
+      for (const fn of inv.functions ?? []) {
+        if (fn.status !== 'deployed_source_recovered' || !fn.recovered_at) continue
+        const ms = Date.parse(fn.recovered_at)
+        if (Number.isFinite(ms)) recoveredAtMs[fn.slug] = ms
+      }
+    } catch {
+      // A malformed inventory must not turn A4 off for everything; leaving
+      // the map empty means every function is judged normally, which is the
+      // stricter of the two outcomes.
+    }
+  }
+
   const testEvidence = (p) => {
     const abs = join(ROOT, p)
     if (!existsSync(abs) || !statSync(abs).isFile()) return { exists: false, executable: false }
@@ -548,6 +694,7 @@ function main() {
     registry,
     deployAllowlist,
     sourceCommitMs,
+    recoveredAtMs,
     testEvidence,
     nowMs: Date.now(),
     unavailable: [

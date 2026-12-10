@@ -49,30 +49,38 @@
       {
         "slug": "sso-token-exchange",
         "status": "needs-review",
-        "reason": "verify_jwt false and by its nature pre-authentication, so false is probably correct -- but there is no source for it in supabase/functions/ and therefore no reviewed auth model and no test. Tracked as a backlog item, not accepted as safe."
+        "reason": "verify_jwt false and by its nature pre-authentication, so false is probably correct. UPDATED 2026-12-09: the clause that used to sit here -- 'there is no source for it in supabase/functions/' -- is no longer true. The source was recovered from the deployed bundle and the function is registered as authClass `oidc-id-token` with a written remediation. Status stays needs-review because the auth model is now KNOWN DEFICIENT rather than merely unknown: it trusts a caller-supplied organization_id alongside an unverified id_token, which is a cross-org takeover shape. Exposure is nil today (organization_identity_providers holds 0 rows and RLS forbids all client writes to it), and the slug is absent from the deploy allowlist so no new version can ship until the remediation lands."
       }
     ],
-    "deployedNotInRepo": [
-      { "slug": "article-extract", "status": "needs-review", "version": 9, "reason": "Deployed 2026-08-14 with no source in supabase/functions/ and no authz-registry.json entry. docs/audit/platform-readiness-2026-08.md P1-7 records a Netlify article-extract with an isPublicHttpUrl SSRF guard; whether this Supabase function is the same code is unverified." },
-      { "slug": "calendar-oauth-callback", "status": "needs-review", "version": 12, "reason": "Deployed 2026-01-24; no source in the repository. Pairs with calendar-oauth-start, which IS in the repo and registered." },
-      { "slug": "export-jobs-runner", "status": "needs-review", "version": 13, "reason": "Deployed 2026-02-24; no source in the repository. Name implies org export jobs, i.e. tenant data. Unreviewed." },
-      { "slug": "fetch-stock-prices", "status": "needs-review", "version": 12, "reason": "Deployed 2026-02-05; no source in the repository. Superseded in the product by yahoo-chart-proxy and eodhd-market-data; a candidate for deletion rather than review." },
-      { "slug": "org-deletion-runner", "status": "needs-review", "version": 12, "reason": "Deployed 2026-02-24; no source in the repository. Name implies a destructive privileged operation across organizations. Highest priority of this group." },
-      { "slug": "sso-token-exchange", "status": "needs-review", "version": 13, "reason": "Deployed 2026-02-24; no source in the repository." }
+    "$deployedNotInRepo_comment": [
+      "EMPTIED 2026-12-09. All six entries here existed because the function was",
+      "deployed with no source in supabase/functions/ and no authz-registry.json",
+      "entry, so there was nothing to review. The source for all six was recovered",
+      "from the deployed bundles on 2026-12-09 and each is now registered in",
+      "authz-registry.json with an auth class, a stated exposure and a written",
+      "remediation, so A1 no longer fires and these acknowledgements are obsolete.",
+      "",
+      "They are DELETED rather than kept as history: the guard warned that each one",
+      "was stale, and an exemptions file that accumulates entries nobody can act on",
+      "is the suppression list this file is written not to become. The history is in",
+      "git and in docs/ops/technical-hardening-tracker.md.",
+      "",
+      "$ratchet.maxNonReviewedEdgeEntries lowered 19 -> 12 to match, which is the",
+      "only direction it may move."
     ],
+    "deployedNotInRepo": [],
     "cliProvenance": [
-      { "slug": "article-extract", "version": 9, "status": "needs-review", "reason": "Laptop-deployed. Not on the deploy-edge-function.yml allowlist, so there is no gated route to redeploy it." },
-      { "slug": "calendar-oauth-callback", "version": 12, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
-      { "slug": "calendar-oauth-start", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; in the repo and registered (user-jwt) but not on the allowlist, so the only route to ship a fix is a laptop." },
-      { "slug": "eodhd-market-data", "version": 5, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist. Not wired to a consumer and returns 503 with no allowlist configured." },
-      { "slug": "export-jobs-runner", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
-      { "slug": "fetch-stock-prices", "version": 12, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
-      { "slug": "market-events", "version": 15, "status": "needs-review", "reason": "Laptop-deployed on 2026-11-09 even though it IS on the allowlist. A gated route existed and was not used." },
-      { "slug": "market-news", "version": 18, "status": "needs-review", "reason": "Laptop-deployed on 2026-11-09 even though it IS on the allowlist." },
-      { "slug": "org-deletion-runner", "version": 12, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
-      { "slug": "seed-pilot-data", "version": 13, "status": "needs-review", "reason": "Laptop-deployed on 2026-10-19, before it was added to the allowlist on 2026-11-28. The next deploy must go through the gate, which this entry's version pin forces: a redeploy bumps the version and the acknowledgement stops applying." },
-      { "slug": "sso-token-exchange", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
-      { "slug": "workflow-automation", "version": 13, "status": "needs-review", "reason": "Laptop-deployed; deliberately NOT on the allowlist (scheduler-only, cron-secret)." }
+      { "slug": "article-extract", "version": 9, "bundle_sha256": "4edbb9a517da2c38e49cf578fdd001ed6d17bd7dd723dacd4628bc6d55169a31", "status": "needs-review", "reason": "Laptop-deployed. Not on the deploy-edge-function.yml allowlist, so there is no gated route to redeploy it." },
+      { "slug": "calendar-oauth-callback", "version": 12, "bundle_sha256": "9b906e778aab4df3a771e914e43dc4b765daf643355da73ea37b18afda1a21e9", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "calendar-oauth-start", "version": 13, "bundle_sha256": "5c929c27bc12fbfb86db0d863adbea472315db429db70f136941f36f9e934246", "status": "needs-review", "reason": "Laptop-deployed; in the repo and registered (user-jwt) but not on the allowlist, so the only route to ship a fix is a laptop." },
+      { "slug": "eodhd-market-data", "version": 5, "bundle_sha256": "c647ff2145bd72db16499633692f99a64346975e0e82df9162ae80367e29b321", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist. Not wired to a consumer and returns 503 with no allowlist configured." },
+      { "slug": "export-jobs-runner", "version": 13, "bundle_sha256": "a1130c1e74e320da15baaebf61f81806d12348bc562bd6e706bf0cc3ede7738b", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "fetch-stock-prices", "version": 12, "bundle_sha256": "0880aed52ca0de51cad347800914c49be393fbe11fa42eec795775870ea36199", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "market-events", "version": 15, "bundle_sha256": "54e6e1eefb601275735b655000b259d2b9199fbf3c8ebe4091b713349e2fd051", "status": "needs-review", "reason": "Laptop-deployed on 2026-11-09 even though it IS on the allowlist. A gated route existed and was not used." },
+      { "slug": "market-news", "version": 18, "bundle_sha256": "fbca9aa2cd4f284bcd1196edad18fbf4be210842b022b4893c79ca4e0067b8b7", "status": "needs-review", "reason": "Laptop-deployed on 2026-11-09 even though it IS on the allowlist." },
+      { "slug": "org-deletion-runner", "version": 12, "bundle_sha256": "6a091f5a8bae6d40b865ed7ca925601c241c9f5707172d8eef1666476fd27072", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "sso-token-exchange", "version": 13, "bundle_sha256": "7a1b7b21c844cc709fe4b678b499fa53f6474ffeb1ae103a944481d148bd44a9", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
+      { "slug": "workflow-automation", "version": 13, "bundle_sha256": "2983bccbe90e03eff08cceed5d1d9e2ad2008504d0ab46a3cc9d65ae2385be15", "status": "needs-review", "reason": "Laptop-deployed; deliberately NOT on the allowlist (scheduler-only, cron-secret)." }
     ]
   },
 
@@ -108,7 +116,7 @@
   "$ratchet": {
     "$comment": "One-way counters. The guard fails if a measured count EXCEEDS the number here. Lower it when an item is actually closed; never raise it.",
     "maxNonReviewedViewExemptions": 0,
-    "maxNonReviewedEdgeEntries": 19,
+    "maxNonReviewedEdgeEntries": 12,
     "maxNonReviewedAnonCallableFunctions": 16
   }
 }

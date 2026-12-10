@@ -35,6 +35,7 @@ import { describe, it, expect } from 'vitest'
 import {
   captureRefreshUnavailability,
   evaluatePosture,
+  ackCovers,
   parseDeployAllowlist,
   sharedImportsOf,
   UNDEPLOYED_GRACE_MS,
@@ -178,6 +179,133 @@ describe('check A — Edge Function deployment drift', () => {
     expect(text(run(input))).toMatch(/\[A4\] gated-fn/)
   })
 
+  it('an acknowledgement pinned to the BUNDLE HASH survives a version bump', () => {
+    // MEASURED 2026-12-10: refreshing the capture moved every function's
+    // `version` (14 of 16 by exactly 5) while 14 of 16 kept an IDENTICAL
+    // ezbr_sha256 and an identical updated_at to the millisecond. The code had
+    // not changed. Every version-pinned acknowledgement went stale at once and
+    // the guard reported 11 A3 ERRORs about functions never deployed at all.
+    const input = clean()
+    const fn = input.capture.edgeFunctions[0]
+    fn.provenance = 'cli'
+    fn.version = 17
+    fn.ezbr_sha256 = 'abc123'
+    input.exemptions.edge = {
+      cliProvenance: [
+        { slug: fn.slug, version: 12, bundle_sha256: 'abc123', status: 'needs-review', reason: 'r' },
+      ],
+    }
+    expect(run(input).findings.filter((f) => /\[A3\]/.test(f))).toEqual([])
+  })
+
+  it('the same acknowledgement EXPIRES when the bundle hash changes', () => {
+    // A real redeploy -- the condition the pin exists for.
+    const input = clean()
+    const fn = input.capture.edgeFunctions[0]
+    fn.provenance = 'cli'
+    fn.version = 17
+    fn.ezbr_sha256 = 'NEW-hash'
+    input.exemptions.edge = {
+      cliProvenance: [
+        { slug: fn.slug, version: 17, bundle_sha256: 'abc123', status: 'needs-review', reason: 'r' },
+      ],
+    }
+    expect(text(run(input))).toMatch(/\[A3\]/)
+  })
+
+  it('a version-only pin still works, but is reported for migration', () => {
+    // Not broken outright: an existing entry must not silently stop being
+    // honoured. But it must not sit unnoticed either, since this is the pin
+    // that produced the eleven false errors.
+    const input = clean()
+    const fn = input.capture.edgeFunctions[0]
+    fn.provenance = 'cli'
+    fn.version = 17
+    input.exemptions.edge = {
+      cliProvenance: [{ slug: fn.slug, version: 17, status: 'needs-review', reason: 'r' }],
+    }
+    const r = run(input)
+    expect(r.findings.filter((f) => /\[A3\]/.test(f))).toEqual([])
+    expect(r.warnings.join('\n')).toMatch(/\[A7\][\s\S]*pinned to `version`/)
+  })
+
+  it('ackCovers prefers the hash over the version when both are present', () => {
+    const fn = { slug: 'x', version: 17, ezbr_sha256: 'aaa' }
+    // Version agrees, hash does not. The hash must decide.
+    expect(ackCovers({ bundle_sha256: 'bbb', version: 17 }, fn)).toEqual({
+      covers: false,
+      pin: 'bundle_sha256',
+    })
+  })
+
+  it('ackCovers treats an unpinned entry as a STANDING decision', () => {
+    // e.g. "verify_jwt must be false for an OAuth redirect target" -- true of
+    // the function's nature, not of one build.
+    const fn = { slug: 'x', version: 17, ezbr_sha256: 'aaa' }
+    expect(ackCovers({}, fn)).toEqual({ covers: true, pin: 'standing' })
+  })
+
+  it('ackCovers covers nothing when the function is not deployed', () => {
+    expect(ackCovers({ bundle_sha256: 'aaa' }, null)).toEqual({
+      covers: false,
+      pin: 'not-deployed',
+    })
+  })
+
+  it('A4 does NOT fire on source recovered from the deployed bundle', () => {
+    // The 2026-12-09 case: six functions were live with no repository source
+    // and were recovered FROM the deployed bundle. The commit date is the day
+    // of recovery and the deployed build is months old, so A4 reported ~289
+    // days of drift against source that IS what production runs. False, and a
+    // permanently-wrong red check stops being read.
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T00:00:00Z')
+    input.recoveredAtMs = { 'gated-fn': Date.parse('2026-12-09T00:00:00Z') }
+    const r = run(input)
+    expect(r.findings.filter((f) => /\[A4\]/.test(f))).toEqual([])
+    // Not silent: it still says why it declined, on the acknowledged channel.
+    // A skipped check that prints nothing is indistinguishable from a check
+    // that looked and found nothing.
+    expect(r.acknowledged.join('\n')).toMatch(/\[A4\] gated-fn: source was RECOVERED/)
+  })
+
+  it('the recovery exemption EXPIRES: a later edit re-arms A4', () => {
+    // This is the part that makes the exemption safe. An edit to a recovered
+    // function that has not been redeployed is exactly an undeployed change,
+    // so the exemption must not become a permanent hole.
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
+    input.recoveredAtMs = { 'gated-fn': Date.parse('2026-12-09T00:00:00Z') }
+
+    // The recovery commit itself: exempt.
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T00:00:00Z')
+    expect(run(input).findings.filter((f) => /\[A4\]/.test(f))).toEqual([])
+
+    // An edit a week later: the exemption is gone.
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-16T00:00:00Z')
+    expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('the exemption is per function, not global', () => {
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T00:00:00Z')
+    // A DIFFERENT slug is recovered; this one is not exempt.
+    input.recoveredAtMs = { 'some-other-fn': Date.parse('2026-12-09T00:00:00Z') }
+    expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('an absent recoveredAtMs leaves A4 behaving exactly as before', () => {
+    // The stricter default: no inventory, or a malformed one, must not switch
+    // the check off for everything.
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-01-01T00:00:00Z')
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-11-09T00:00:00Z')
+    delete input.recoveredAtMs
+    expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
   it('A4 counts a change to an imported _shared module as an undeployed change', () => {
     // The guard resolves this in main(); here the contract is that a caller
     // passing the shared module's newer commit time gets the finding, which is
@@ -235,10 +363,31 @@ describe('A6 — an edge acknowledgement that has outlived its subject', () => {
     expect(r.warnings.filter((w) => w.includes('[A6]'))).toEqual([])
   })
 
-  it('warns when the deployed version moved past a pinned acknowledgement', () => {
+  it('warns when the deployed version moved past a version-only pin, WITHOUT calling it an expiry', () => {
+    // This assertion used to require the words "so the acknowledgement has
+    // expired". That claim was wrong, and this test was holding it in place:
+    // measurement on 2026-12-10 showed `version` advances with no redeploy at
+    // all (14 of 16 functions kept an identical bundle hash while every
+    // version rose). A moved version number is now reported as something to
+    // repin and re-check, not as proof the code changed.
+    //
+    // Changed because the belief was false, not to get a green run -- the
+    // guard still warns on exactly the same input, and says something true.
     const input = ackCli(clean(), { version: 6 })
     input.capture.edgeFunctions[0].provenance = 'cli'
-    expect(run(input).warnings.join('\n')).toMatch(/\[A6\].*version moved 6 -> 7, so the acknowledgement has expired/)
+    const w = run(input).warnings.join('\n')
+    expect(w).toMatch(/\[A6\][\s\S]*pinned to version 6 and the deployed version now reads 7/)
+    expect(w).toMatch(/repin on bundle_sha256/)
+    expect(w).not.toMatch(/version moved 6 -> 7, so the acknowledgement has expired/)
+  })
+
+  it('A6 DOES call it an expiry when the bundle hash moved, because then it is one', () => {
+    const input = ackCli(clean(), { version: 7, bundle_sha256: 'reviewed-hash' })
+    input.capture.edgeFunctions[0].provenance = 'cli'
+    input.capture.edgeFunctions[0].ezbr_sha256 = 'different-hash'
+    expect(run(input).warnings.join('\n')).toMatch(
+      /\[A6\][\s\S]*deployed BUNDLE changed[\s\S]*so the acknowledgement has expired/,
+    )
   })
 
   it('warns when an acknowledged function is no longer deployed at all', () => {

@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error — plain .mjs guard, no type decls
-import { evaluateAuthz, sourceUsesServiceRole, sourceHasUnrecognizedClient, testIsExecutable, pathInCiScope } from '../../../../scripts/edge-authz-guard.mjs'
+import { evaluateAuthz, parseDeployAllowlist, sourceUsesServiceRole, sourceHasUnrecognizedClient, testIsExecutable, pathInCiScope } from '../../../../scripts/edge-authz-guard.mjs'
 
 // A real, runnable test file under src/**/*.test.ts.
 const good = () => ({ exists: true, executable: true, inCiScope: true })
@@ -129,5 +129,174 @@ describe('edge-authz guard — decision core', () => {
     expect(sourceHasUnrecognizedClient("createClient(url, someMysteryKey)")).toBe(true)
     expect(sourceHasUnrecognizedClient("createClient(url, requirePublishableKey(req))")).toBe(false)
     expect(sourceHasUnrecognizedClient("const x = 1")).toBe(false)
+  })
+})
+
+/**
+ * The deficient classes, added 2026-12-09.
+ *
+ * Six Edge Functions were found live in production with no source in this
+ * repository. That inverted an assumption this guard had baked in — that
+ * merge comes before deploy — because for those six, deploy had come first by
+ * months and the guard had never seen them.
+ *
+ * Blocking the merge would have left them running AND unreviewed AND
+ * invisible, so a deficient recovered function is allowed to land. What is
+ * enforced instead is the pair of things that actually constrain the risk: a
+ * written remediation, and absence from the deploy allowlist, so no new
+ * version can ship while the authorization is still broken.
+ *
+ * These tests exist because that is a LOOSENING of the gate, and a loosening
+ * with no teeth is how `public-proxy` let an open fetch proxy sit behind a
+ * reassuring label for ten months.
+ */
+describe('edge-authz guard — deficient recovered functions', () => {
+  const deficient = (over: Record<string, unknown> = {}) => ({
+    serviceRole: true,
+    reviewed: true,
+    authClass: 'none',
+    test: null,
+    remediation: 'Add the cron-secret gate before the service_role client.',
+    ...over,
+  })
+
+  it('lets a deficient function land when it has a remediation and is off the allowlist', () => {
+    const r = evaluateAuthz(
+      [{ name: 'runner', usesServiceRole: true }],
+      { runner: deficient() },
+      missing,
+      ['ai-chat'],
+    )
+    expect(r.errors).toEqual([])
+  })
+
+  it('still reports it as outstanding, so it cannot go quiet', () => {
+    const r = evaluateAuthz(
+      [{ name: 'runner', usesServiceRole: true }],
+      { runner: deficient() },
+      missing,
+      ['ai-chat'],
+    )
+    expect(
+      r.warnings.some((w: string) => /runner/.test(w) && /OUTSTANDING REMEDIATION/.test(w)),
+    ).toBe(true)
+  })
+
+  it('FAILS when a deficient function is on the deploy allowlist', () => {
+    // The one thing this class exists to prevent: shipping a new version of a
+    // function that has no caller authorization.
+    const r = evaluateAuthz(
+      [{ name: 'runner', usesServiceRole: true }],
+      { runner: deficient() },
+      missing,
+      ['ai-chat', 'runner'],
+    )
+    expect(r.errors).toHaveLength(1)
+    expect(r.errors[0]).toMatch(/deploy allowlist/)
+  })
+
+  it('FAILS when remediation is absent', () => {
+    const r = evaluateAuthz(
+      [{ name: 'runner', usesServiceRole: true }],
+      { runner: deficient({ remediation: undefined }) },
+      missing,
+      [],
+    )
+    expect(r.errors.some((e: string) => /remediation/.test(e))).toBe(true)
+  })
+
+  it('FAILS when remediation is only whitespace', () => {
+    const r = evaluateAuthz(
+      [{ name: 'runner', usesServiceRole: true }],
+      { runner: deficient({ remediation: '   \n  ' }) },
+      missing,
+      [],
+    )
+    expect(r.errors.some((e: string) => /remediation/.test(e))).toBe(true)
+  })
+
+  it('applies to a NON service_role deficient function too', () => {
+    // fetch-stock-prices is why this is a separate pass. It is
+    // serviceRole:false, so while the check lived inside the privileged
+    // branch it sailed through with authClass 'none' and neither its
+    // remediation nor its allowlist absence was ever looked at.
+    const r = evaluateAuthz(
+      [{ name: 'prices', usesServiceRole: false }],
+      { prices: deficient({ serviceRole: false, remediation: undefined }) },
+      missing,
+      [],
+    )
+    expect(r.errors.some((e: string) => /prices/.test(e) && /remediation/.test(e))).toBe(true)
+  })
+
+  it('FAILS a non service_role deficient function that is on the allowlist', () => {
+    const r = evaluateAuthz(
+      [{ name: 'prices', usesServiceRole: false }],
+      { prices: deficient({ serviceRole: false }) },
+      missing,
+      ['prices'],
+    )
+    expect(r.errors.some((e: string) => /deploy allowlist/.test(e))).toBe(true)
+  })
+
+  it('does not demand a runtime test of a deficient class', () => {
+    // A test asserting that a function with no authorization correctly denies
+    // nobody would be theatre. The remediation is the deliverable.
+    const r = evaluateAuthz(
+      [{ name: 'runner', usesServiceRole: true }],
+      { runner: deficient({ test: null }) },
+      missing,
+      [],
+    )
+    expect(r.errors).toEqual([])
+  })
+
+  it('skips the allowlist check, rather than passing it, when the allowlist is null', () => {
+    // A parser that stops matching the workflow must not silently turn the
+    // check off; readDeployAllowlist warns and the core declines to judge.
+    const r = evaluateAuthz(
+      [{ name: 'runner', usesServiceRole: true }],
+      { runner: deficient() },
+      missing,
+      null,
+    )
+    expect(r.errors).toEqual([])
+  })
+
+  it('leaves the normal classes behaving exactly as before', () => {
+    const r = evaluateAuthz(
+      [{ name: 'seed', usesServiceRole: true }],
+      { seed: { serviceRole: true, reviewed: true, authClass: 'platform-admin', test: null } },
+      missing,
+      [],
+    )
+    expect(r.errors.some((e: string) => /requires a runtime authorization test/.test(e))).toBe(true)
+  })
+})
+
+describe('the deploy allowlist parser reads the real workflow shape', () => {
+  it('extracts the slugs from a workflow_dispatch choice block', () => {
+    const yaml = [
+      'on:',
+      '  workflow_dispatch:',
+      '    inputs:',
+      '      function:',
+      '        type: choice',
+      '        options:',
+      '          - ai-chat',
+      '          - calendar-sync',
+      '          - yahoo-chart-proxy',
+      '      sha:',
+      '        required: true',
+    ].join('\n')
+    expect(parseDeployAllowlist(yaml)).toEqual(['ai-chat', 'calendar-sync', 'yahoo-chart-proxy'])
+  })
+
+  it('returns null rather than an empty allowlist when the shape is unrecognised', () => {
+    // null means "do not judge"; [] would mean "nothing may deploy", and the
+    // two must not be confused — the second would make every deficient
+    // function pass the allowlist check for entirely the wrong reason.
+    expect(parseDeployAllowlist('on:\n  push:\n    branches: [main]\n')).toBeNull()
+    expect(parseDeployAllowlist('')).toBeNull()
   })
 })

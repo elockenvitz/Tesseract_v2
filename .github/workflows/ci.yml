@@ -357,6 +357,21 @@ jobs:
       - name: Check every function entrypoint and shared module
         run: npm run guard:edge
 
+      # Typechecking every function in the repo says nothing about functions
+      # that are RUNNING and not in the repo. On 2026-12-09 there were six of
+      # those, two reachable unauthenticated, and `guard:edge` above was
+      # blind to all of them by construction: it reads the repo tree.
+      #
+      # This validates supabase/functions/deployed-inventory.json against the
+      # tree, so a function that is deployed without reviewable source is a
+      # build failure instead of a thing nobody knows about. It needs no
+      # credentials, which is exactly why it can run here — the capture step
+      # that refreshes the manifest needs the management token and is
+      # deliberately manual. See the script's header for why that split is
+      # the honest one.
+      - name: Reconcile deployed functions against repository source
+        run: npm run guard:edge-inventory
+
   policy-guard:
     name: Tenant policy guard
     runs-on: ubuntu-latest
