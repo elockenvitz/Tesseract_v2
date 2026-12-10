@@ -408,12 +408,13 @@ authorized to do.
 
 **Exact action.** Two options, and I would take the second.
 
-1. Merge #475, then say "deploy calendar-oauth-callback" and I will raise the
-   `deploy-edge-function` workflow dispatch. Note the slug is **not currently
-   on that workflow's allowlist** and would need adding — which is the gate
-   working, since it is held off the allowlist until its *other* defect is
-   fixed too: an unsigned base64 `state` blob that causes calendar tokens to
-   be written for any claimed userId with `service_role`.
+1. Say "deploy calendar-oauth-callback" and I will raise the
+   `deploy-edge-function` workflow dispatch. #475 is already merged, so the
+   fixed source is on `main` — **merging it did not deploy it.** Note the slug
+   is **not currently on that workflow's allowlist** and would need adding,
+   which is the gate working: it is held off the allowlist until its *other*
+   defect is fixed too, an unsigned base64 `state` blob that causes calendar
+   tokens to be written for any claimed userId with `service_role`.
 2. Say "delete the calendar-oauth-callback deployment". `calendar_connections`
    holds **0 rows**, so nothing in the product uses it. Deleting closes the
    exposure immediately, costs nothing in function, and does not require

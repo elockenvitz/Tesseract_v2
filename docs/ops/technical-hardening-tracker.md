@@ -15,7 +15,7 @@ See `docs/ops/handoff-2026-12-09.md` for the preceding day's summary.
 
 ## 2026-12-10 overnight — recovery, and three gates that were lying
 
-**Merged: #471, #472, #473. Open: #474, #475.** Main `2c415961`.
+**Merged: #471, #472, #473, #475. Open: #474.** Main `1538eac4`.
 
 ### What is now TRUE that was not
 
@@ -103,7 +103,7 @@ this very commit: it compared `recovered_at` with a ~2-day grace, so an edit
 to recovered source within two days of recovery was excused as if it WERE the
 recovery. Now pinned to the recovery commit SHA.
 
-### #475 OPEN — the only LIVE exposure found tonight
+### #475 MERGED, NOT DEPLOYED — the only LIVE exposure found tonight
 
 `calendar-oauth-callback` interpolates the `error` query parameter straight
 into a `<script>` block in a `text/html` response, at `verify_jwt: false`,

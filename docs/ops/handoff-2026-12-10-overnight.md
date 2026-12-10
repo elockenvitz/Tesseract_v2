@@ -1,6 +1,6 @@
 # Overnight handoff, 2026-12-10
 
-Main `2c415961`. Merged: **#471, #472, #473**. Open: **#474, #475**.
+Main `1538eac4`. Merged: **#471, #472, #473, #475**. Open: **#474** (this document).
 Nothing was deployed. Nothing was published. No production record was written.
 
 ---
@@ -29,9 +29,10 @@ window because the app opens this as a popup. Navigating the opener to a
 credential-phishing page is the obvious use, and it works.
 
 **Unlike everything else on this page, its exposure is not gated behind zero
-configured rows.** Fixed in **#475**, open, **not deployed — so production is
-still vulnerable.** This is the one item here where the gap between "fixed"
-and "deployed" matters today.
+configured rows.** Fixed and **merged** in #475, **but not deployed — so
+production is still vulnerable right now.** This is the one item on this page
+where the gap between "fixed" and "deployed" matters today, and merging it
+did not close it. Founder queue item 9a has the two options.
 
 **The second finding is a defect that has been running since 2026-02-24**,
 and I only found it because the source finally entered the repository.
@@ -195,7 +196,48 @@ test that the regeneration worked.
 **The ceiling moved down for the first time: 8412 → 8406.** Proven to bite —
 set to 8405, one below actual, it exits 1.
 
----
+### The authoritative schema, generated and measured
+
+Late in the night I generated the real schema from production (a read; the
+session was `transaction_read_only = on` throughout) and put it on a
+candidate branch, `types/authoritative-candidate`, which is **not merged**.
+
+The size of the gap was worse than I had described it above:
+
+| | in the repo | authoritative |
+|---|---|---|
+| file size | 40 KB | 702 KB |
+| tables and views | **30** | **316** |
+| `Relationships` keys | 3 | 314 |
+| `Views` / `Functions` / `Enums` blocks | absent | present |
+
+So I had the cause only half right. I had been saying the file "omits
+`Relationships`". It does, but the larger fact is that **it describes 30 of
+316 relations** — under 10% of the database. Nearly every query in the
+application is typed against a schema that does not contain its table, which
+is why adding `Relationships` to the existing file made things *worse*
+(8,412 → 9,952): it switched on strict checking against a schema that was
+mostly missing.
+
+**I have no diagnostic count for it, and the reason is a mistake of mine.**
+`tsc` against the 702 KB schema was still running after ten minutes, so I
+went off to do other work — and while it was running I stashed the candidate
+`database.ts` and switched branches to update these documents. `tsc` reads
+files progressively, so I pulled its input out from under it mid-run. I
+stopped it rather than report whatever it would have printed, because that
+number would have described a tree that no longer existed.
+
+So: **no measurement, and I am not going to estimate one.** A long-running
+check is not a background process you can safely walk away from if your other
+work touches the same working tree. The candidate branch exists and the run
+can be repeated cleanly in a worktree nothing else is using.
+
+One thing the aborted run does establish, because it was true for its whole
+ten minutes: typechecking a 702 KB schema is **slow**, possibly too slow for
+CI. If that holds, the answer is generating types for the tables the app
+actually queries rather than all 316, which is a design decision rather than
+a regeneration — and it is the question to settle before anyone spends a day
+on this.
 
 ## F. Holdings and financial integrity
 
@@ -326,6 +368,18 @@ material, did not render anything, and made no paid AI calls.
 - **I claimed an `org-scope-exempt` marker was needed** for the new query. It
   was not — the query applies its org filter and the scanner follows a
   deferred builder. The ratchet caught me.
+- **"`database.ts` omits `Relationships`."** Half right, and the half I had
+  wrong was the bigger half. It does omit the key, but it also describes only
+  **30 of the database's 316** tables and views. I had been explaining the
+  8,406 diagnostics with a missing key when the real story is a type file
+  that does not contain most of the tables being queried. Measured by
+  generating the authoritative schema, not by reading the file harder.
+- **My first XSS test asserted that the payload text was absent** from the
+  escaped output. It is not absent: a single quote needs no escaping in JSON,
+  so the payload appears verbatim and inert inside a double-quoted string.
+  The assertion failed on safe output — and the same style of assertion would
+  have passed on dangerous output. Rewritten to execute the script and watch
+  a canary.
 
 ### Tests found to be misleading
 
@@ -339,14 +393,24 @@ gates get described, and that is not what happened.
 
 ### Work attempted but not completed
 
-- **Database typing (§6).** Not attempted. Reason measured and stated in E.
+- **Database typing (§6).** Started, not measured. The authoritative schema
+  is generated and on `types/authoritative-candidate`, and the gap it reveals
+  is bigger than I had been describing (30 of 316 relations, not just a
+  missing key). But **I ruined my own measurement** by stashing the candidate
+  file and switching branches while `tsc` was still reading it, so there is
+  no diagnostic count. Section E has the detail and says so plainly.
 - **§9–§25 largely unreached:** market-data reliability, corporate-action
   safeguards, migration reconciliation, broader TypeScript root-cause,
   testing-gap audit, pilot acceptance, backup and recovery, release
   autonomy, obsolete-code removal, staging preparation, commercial work.
 - **The 12 `calendar-oauth-callback` nullability diagnostics** are baselined,
-  not fixed. They belong with that function's security remediation
-  (unsigned OAuth state, reflected XSS), not spread across tonight.
+  not fixed. They belong with that function's remaining security remediation
+  (the unsigned OAuth `state` blob), not spread across tonight. The reflected
+  XSS in the same function **was** fixed, in #475.
+- **The unsigned `state` blob in `calendar-oauth-callback`** is untouched and
+  is the more serious of that function's two defects, in the sense that it
+  writes data. It is unexploited only because `calendar_connections` holds 0
+  rows.
 - **`fetch-stock-prices` `price: 0`** is recorded as its remediation, not
   fixed.
 
@@ -378,11 +442,18 @@ gates get described, and that is not what happened.
 
 ### Remaining operational risks
 
-1. `market-news` is running code ten days older than the repository.
-2. Eleven of sixteen functions were last deployed from a laptop, not CI.
-3. Four functions in the registry are not deployed at all, so their entries
+1. **The `calendar-oauth-callback` XSS is live.** Fixed on `main`, not
+   deployed. This is the only risk here that a stranger can act on today, and
+   it is item 9a in the founder queue with two $0 options.
+2. **The unsigned `state` blob in the same function** lets a crafted request
+   cause calendar tokens to be written for any claimed userId, with
+   `service_role`. Unexploited because `calendar_connections` holds 0 rows.
+   Not fixed, and it is the reason the slug is kept off the deploy allowlist.
+3. `market-news` is running code ten days older than the repository.
+4. Eleven of sixteen functions were last deployed from a laptop, not CI.
+5. Four functions in the registry are not deployed at all, so their entries
    describe nothing running.
-4. Production is locked at `1dc7d8e5` and main is far ahead; the gap keeps
+6. Production is locked at `1dc7d8e5` and main is far ahead; the gap keeps
    growing and every day of it makes the eventual release less reviewed.
 5. The holdings replace path is not atomic. Recoverable by design, but a
    failed insert leaves a snapshot with zero positions until someone retries.
