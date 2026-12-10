@@ -1124,3 +1124,157 @@ No migration, no production write, no deploy. Deletions are frontend-only and
 every one is reversible from git.
 
 **Cost.** $0.
+
+---
+
+## 20. Price writes are failing with a 400, and daily closes are six days stale — `DEPLOY THIS FIRST`
+
+### Measured on production today, 2026-12-10
+
+| | |
+|--|--|
+| newest close in `price_history_cache` | **2026-12-04** (Friday) |
+| last write of any kind | **2026-12-05 03:11 UTC** |
+| rows written in the last 48 hours | **0** |
+
+Trading days with **zero** closes stored:
+
+| date | weekday | closes |
+|--|--|--|
+| 2026-12-05 | Sat | -- weekend, correctly empty |
+| 2026-12-06 | Sun | -- weekend, correctly empty |
+| **2026-12-07** | **Mon** | **none** |
+| **2026-12-08** | **Tue** | **none** |
+| **2026-12-09** | **Wed** | **none** |
+
+Three consecutive trading days missing. This is not the weekend gap -- the
+weekend is visible in the same query and is correctly empty, which is what
+makes the three weekdays conclusive.
+
+### Writes are being attempted, and they are being rejected
+
+This is the part I can prove rather than infer. A write landed today and
+failed:
+
+```
+POST /rest/v1/price_history_cache?on_conflict=symbol,date
+2026-12-10 10:01:09 UTC  ->  400
+```
+
+`on_conflict=symbol,date` requires a unique index on exactly `(symbol,
+date)`. There isn't one. The table's unique indexes are:
+
+| index | columns |
+|--|--|
+| `price_history_cache_pkey` | `(id)` |
+| `price_history_cache_symbol_date_basis_key` | `(symbol, date, COALESCE(price_basis, 'unknown'))` |
+
+The real one has **three** columns and the third is an expression, so the
+two-column conflict target matches nothing and PostgREST rejects the request.
+That is precisely what the undeployed commit against `yahoo-chart-proxy` says
+it fixes:
+
+> *Restore daily-close ingestion: the conflict target no longer matches any
+> index*
+
+Deployed build is **v19, 2026-11-08**; that commit has never shipped.
+
+### Correcting my own framing: it was never a nightly job
+
+I first wrote this up as "ingestion has been dead for three trading days",
+which implied a scheduled job that stopped. **That is wrong, and the
+difference changes what you should do.** Two checks:
+
+1. **`cron.job` holds five jobs and not one of them touches prices.** They
+   are workflow automation, branch-ending rules, ending rules, session
+   expiry and cron-history cleanup. There has never been a scheduled price
+   fetch.
+2. **Writes have always been sporadic.** By `source`, over about seven
+   months: `yahoo_chart_v8` wrote on **61 distinct days**, `yahoo_chart_v8_edge`
+   on **15** since 2026-11-08, legacy `yahoo_finance` on 8 and nothing since
+   August. A nightly job would show ~150 days, not 61.
+
+So ingestion is demand-driven: a close gets stored when someone opens a
+surface that fetches it. The cache is six days stale because the writes that
+*are* being attempted now fail with the 400 above, not because a scheduler
+died.
+
+### Two separate things to decide, therefore
+
+**(a) Deploy `yahoo-chart-proxy`.** This is the one I am confident about. It
+carries the conflict-target fix, and a write failing with 400 today is direct
+evidence the bug is live.
+
+Verify afterwards by re-running the measurement in this item: a stored close
+for 2026-12-10 and `rows_written_48h` above zero. **Do not** treat a clean
+deploy as proof -- the deploy succeeding says nothing about whether the
+conflict target now matches.
+
+**(b) Decide whether daily closes should be scheduled at all.** Today they
+are a side effect of somebody using the app. Three trading days with no
+closes is the predictable result on a quiet week, and it will recur after
+the fix unless something invokes the fetch on a schedule. That is a product
+and cost decision -- it touches provider call volume -- so I have not
+proposed a schedule. It is the same shape as item 16's unscheduled
+`carry_forward_holdings`.
+
+**Cost.** (a) $0. (b) depends on frequency and provider, and is worth pricing
+before choosing.
+
+---
+
+## 21. The full deploy manifest: nine functions, what each one is waiting to ship — `REFERENCE FOR YOUR DEPLOY SESSION`
+
+`npm run sec:posture` reports nine functions whose committed source is newer
+than the deployed build. That is accurate but undifferentiated -- it cannot
+tell a security fix from a typing cleanup. This is the same list, sorted by
+what the pending change actually is.
+
+Three others (`article-extract`, `export-jobs-runner`, `org-deletion-runner`)
+show a newer commit date but are **byte-identical to the deployed bundle** --
+the commit is the source recovery itself, not a change. The guard already
+says so. They are not in this list.
+
+### Deploy for correctness
+
+| function | deployed | behind | the pending change |
+|--|--|--|--|
+| `yahoo-chart-proxy` | v19, 2026-11-08 | 31d | **Fixes the conflict target. Item 20 -- a price write failed with a 400 on production today.** |
+| `market-news` | v23, 2026-11-09 | 10d | See item 13. |
+
+### Deploy for security, or delete instead
+
+| function | deployed | behind | the pending change |
+|--|--|--|--|
+| `calendar-oauth-callback` | v17, 2026-01-24 | 319d | The **live reflected XSS** (item 9a, re-verified in the deployed bundle today) plus the unsigned-`state` replacement. Deleting the function is the recommended option -- see item 10. |
+| `calendar-oauth-start` | v18, 2026-10-03 | 68d | The other half of the unsigned-`state` fix. Pairs with the callback; deploy or delete them together. |
+| `sso-token-exchange` | v18, 2026-02-24 | 289d | Item 11, done in the repository and not deployed. |
+
+### Deploy whenever convenient
+
+These carry only the `errorMessage()` refactor from today's Deno diagnostic
+work -- a typing and error-handling cleanup, no behaviour change intended. The
+drift guard flags them because it cannot read intent, not because anything is
+wrong.
+
+| function | deployed | behind |
+|--|--|--|
+| `fetch-stock-prices` | v17, 2026-02-05 | 308d |
+| `workflow-automation` | v18, 2026-09-13 | 87d |
+| `calendar-sync` | v19, 2026-10-19 | 51d |
+| `ai-chat` | v44, 2026-12-08 | 2d |
+
+The large day counts in this last group are mostly an artifact of when each
+function's source first entered Git, not of a change sitting undeployed for
+308 days. `fetch-stock-prices` had no source in the repository at all until
+2026-12-09.
+
+### Why the guard will stay red until you do this
+
+`Tenant policy guard` fails on `main` right now, with these nine findings. It
+is **not a required check**, so it does not block merges, and it is reporting
+a true condition rather than malfunctioning. It goes green when the manifest
+above is empty. Worth knowing so a red mark on `main` is not mistaken for a
+new regression -- today's own Deno work added four entries to it.
+
+**Cost.** $0 for all nine.
