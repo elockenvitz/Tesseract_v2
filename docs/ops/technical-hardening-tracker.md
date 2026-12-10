@@ -3,13 +3,127 @@
 One file, updated in place. Not a new tracking platform — the detail lives in
 the PRs and in `docs/audit/pilot-acceptance-gate.md`; this is the index.
 
-**Last updated:** 2026-12-09, end of the autonomous day. Main `2a4b3fe3`.
-See `docs/ops/handoff-2026-12-09.md` for the day's summary.
+**Last updated:** 2026-12-10, overnight session. Main `2c415961`.
+See `docs/ops/handoff-2026-12-09.md` for the preceding day's summary.
 
 **Legend.** Status is about what is TRUE, not what is intended.
 `DONE` merged and verified · `MERGED` merged, runtime unverified ·
 `OPEN` PR open · `PARTIAL` a bounded increment landed, scope remains ·
 `BLOCKED` needs something named · `NOT STARTED`
+
+---
+
+## 2026-12-10 overnight — recovery, and three gates that were lying
+
+**Merged: #471, #472, #473, #475. Open: #474.** Main `1538eac4`.
+
+### What is now TRUE that was not
+
+| | before | after |
+|---|---|---|
+| Deployed Edge Functions with source in the repo | 10 of 16 | **16 of 16** |
+| Deployed functions with a reviewed auth class | 10 | **16** |
+| Posture guard findings | 9 | **1** |
+| Repo-wide TypeScript errors (ceiling) | 8412 | **8406** |
+| Deno diagnostics | 52, hiding 6 functions | **65, hiding none** |
+| Ops "Positions" number | a stale cache, summed over history | **counted rows, latest date** |
+
+### #471 — the six missing functions, recovered
+
+All six deployed-but-absent functions are in the repository, byte-faithful to
+the deployed bundles, and registered. `article-extract` was proven
+byte-identical (11,662 bytes) against an independent copy at git `567778f6`.
+
+A new gate, `guard:edge-inventory`, reconciles the deployed manifest against
+the repo and runs in CI. Proven non-vacuous four ways, exit codes read with
+output redirected rather than through a pipe.
+
+Two new auth classes, `none` and `oidc-id-token`, exist because no honest
+class described these. Calling `org-deletion-runner` `cron-secret` would have
+been a lie told to make CI green. Both classes REQUIRE a written remediation
+and require the slug to be absent from the deploy allowlist, parsed out of
+`deploy-edge-function.yml` rather than asserted in prose.
+
+Security review, exposure established first:
+
+| function | finding | exposure today |
+|---|---|---|
+| `sso-token-exchange` | cross-org takeover shape; trusts client `organization_id` + unverified `id_token` | **nil** — 0 provider rows, RLS forbids all client writes |
+| `calendar-oauth-callback` | unsigned OAuth state; reflected XSS branch | 0 connections; the XSS branch needs no secrets |
+| `org-deletion-runner` | privileged, zero authorization | bounded by `service_role`-requiring RPCs; 0 scheduled deletions; **no cron invokes it** |
+| `export-jobs-runner` | privileged, zero authorization | 0 export jobs; no cron invokes it |
+| `fetch-stock-prices` | returns `price: 0` on failure | superseded in the product |
+| `article-extract` | SSRF guard checks only the initial host, then follows redirects | orphaned; superseded by the Netlify function |
+
+### #472 — the Ops position count
+
+One organization displayed 36 positions while holding 37. Both Ops sites now
+count the actual rows. **No production backfill**: `total_positions` is left
+as the ingestion-time value it honestly is, and the display stops reading it
+as a current count.
+
+**Corrected here:** I had recorded the drift as "max +1". One snapshot
+understates by **26** (stored 10, actual 36). I had looked at the trade paths
+and not at the rows.
+
+### Three gates that were reporting falsely, all now fixed
+
+1. **A crash in my own #468 code.** `edge-new-diagnostics` called
+   `describeFingerprint` on a `verdict.critical` entry — those are diagnostic
+   OBJECTS, only `verdict.added` holds fingerprint STRINGS. `fp.split is not
+   a function` took the whole Deno gate down the first time a
+   runtime-critical diagnostic actually appeared. The gate shipped with four
+   non-vacuity proofs and none reached that line, because the branch only
+   runs on failure. **"Proven non-vacuous" meant proven for the branches a
+   test had entered.**
+
+2. **`version` is not a deployment identifier.** Refreshing the posture
+   capture produced 11 A3 ERRORs claiming functions were deployed outside the
+   gate. Measured: 16 of 16 versions rose, 14 by exactly 5, while 14 of 16
+   kept an **identical bundle hash and an identical `updated_at` to the
+   millisecond**. The code had not changed. Acknowledgements now pin
+   `bundle_sha256`. Only `ai-chat` and `seed-pilot-data` really moved.
+
+3. **A two-day hole in yesterday's A4 recovery exemption.** It compared
+   `recovered_at` with the same ~2-day grace A4 uses for deploy noise, so an
+   edit to recovered source within two days of recovery was excused as if it
+   WERE the recovery. The very next edit landed inside that window. Now
+   pinned to the recovery commit SHA.
+
+### #473 DONE — a real defect in deployed code
+
+`sso-token-exchange` called `supabase.auth.admin.updateUser`, which **does not
+exist** (`updateUserById` does). A TypeError on the branch every RETURNING
+SSO user takes, live since 2026-02-24 and invisible because the source was
+not in the repository. Unreachable today (0 provider rows). Its result was
+also discarded, so a failed account link was invisible.
+
+Also closed a two-day hole in the A4 recovery exemption from #471, found by
+this very commit: it compared `recovered_at` with a ~2-day grace, so an edit
+to recovered source within two days of recovery was excused as if it WERE the
+recovery. Now pinned to the recovery commit SHA.
+
+### #475 MERGED, NOT DEPLOYED — the only LIVE exposure found tonight
+
+`calendar-oauth-callback` interpolates the `error` query parameter straight
+into a `<script>` block in a `text/html` response, at `verify_jwt: false`,
+**before** any authentication, lookup or secret. A reflected XSS reachable by
+anyone with a link, live since 2026-01-24.
+
+Unlike every other recovered-code finding, this one is **not** gated behind
+zero configured rows. The origin is the project's supabase.co subdomain
+rather than the app's, so it cannot read the app's session — but it can run
+script on a trusted domain and reach `window.opener`, which is the real
+application window.
+
+Fixed with two escapes (`JSON.stringify` plus `<` for `<`, because
+`JSON.stringify` alone does not close the `</script>` breakout), proven by a
+test that **executes** the generated script: the old construction runs
+injected code, the new one does not.
+
+**Not deployed. Production is still vulnerable.** Founder queue item 9a, with
+two options — deploy it, or delete the deployment, since
+`calendar_connections` holds 0 rows and nothing uses it.
 
 ---
 

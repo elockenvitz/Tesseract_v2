@@ -306,7 +306,23 @@ which you want and I will prepare that deployment specifically.
 
 ---
 
-## 9. Six Edge Functions are live with no source code in the repository — `NEEDS YOUR CALL`
+## 9. Six Edge Functions are live with no source code in the repository — `RESOLVED 2026-12-10`
+
+> **Done, in #471.** All six sources were recovered from the deployed bundles
+> read-only, committed, and registered with an auth class, a stated exposure
+> and a written remediation. Nothing was deployed, deleted or modified.
+> `guard:edge-inventory` now fails CI if a deployed function has no source,
+> so the blind spot cannot silently reopen.
+>
+> The recovery immediately paid for itself: the Deno typecheck found that
+> `sso-token-exchange` calls a GoTrue method that **does not exist**, which
+> has broken SSO sign-in for returning users since 2026-02-24. Unreachable
+> today (zero identity providers configured). Fixed in #473.
+>
+> **What it turned into** is items 10 to 13 below. The original text is kept
+> for the record.
+
+
 
 **The issue.** Production runs 16 Edge Functions. The repository contains 14.
 They are not the same 14. These six are live in production and their source
@@ -354,3 +370,140 @@ is not already fixed, and it was not on anyone's list.
 
 **Exact action.** Say "pull the six" and I will fetch and commit them without
 changing production. Nothing is deployed, deleted or modified by that.
+
+---
+
+## 9a. A reflected XSS is live in production right now — `NEEDS YOUR CALL FIRST`
+
+**This is the only item in this file where the fix exists and production is
+still exposed.** Everything else here is either latent behind zero configured
+rows, or a cost decision.
+
+**The issue.** `calendar-oauth-callback` interpolates the `error` query
+parameter straight into a `<script>` block, in a `text/html` response, at an
+endpoint with `verify_jwt: false`. That branch runs **before** any
+authentication, any database lookup and any secret, so anyone with a crafted
+link executes script on the project's Supabase origin:
+
+```
+/functions/v1/calendar-oauth-callback?error='}); <payload>; //
+```
+
+Live since 2026-01-24. Invisible until last night because the function was
+deployed with no source in the repository.
+
+**What it is worth, not inflated.** The origin is the project's supabase.co
+subdomain, not the app's own domain, so it cannot read the app's session.
+What it can do is run script on a domain your users have reason to trust and
+reach `window.opener` — the real application window, since the app opens this
+as a popup. Navigating the opener to a credential-phishing page is the obvious
+use, and it works.
+
+**Fixed in #475**, with a test that executes the generated script and proves
+the old construction runs injected code while the new one does not. **Not
+deployed**, because deploying an Edge Function is not something I am
+authorized to do.
+
+**Cost.** $0 either way.
+
+**Exact action.** Two options, and I would take the second.
+
+1. Say "deploy calendar-oauth-callback" and I will raise the
+   `deploy-edge-function` workflow dispatch. #475 is already merged, so the
+   fixed source is on `main` — **merging it did not deploy it.** Note the slug
+   is **not currently on that workflow's allowlist** and would need adding,
+   which is the gate working: it is held off the allowlist until its *other*
+   defect is fixed too, an unsigned base64 `state` blob that causes calendar
+   tokens to be written for any claimed userId with `service_role`.
+2. Say "delete the calendar-oauth-callback deployment". `calendar_connections`
+   holds **0 rows**, so nothing in the product uses it. Deleting closes the
+   exposure immediately, costs nothing in function, and does not require
+   shipping a function whose second defect is still open.
+
+---
+
+## 10. Two deployed Edge Functions should probably just be deleted — `NEEDS YOUR CALL`
+
+Now that the source is readable, two of the six turn out to be dead weight
+that still holds a `service_role` key.
+
+**`article-extract`** (deployed 2026-08-14, v14). Superseded by
+`netlify/functions/article-extract.mjs`, which is what `src/hooks/useArticle.ts`
+actually calls. Nothing in the app calls the Supabase one. Its SSRF guard
+checks only the **initial** host and then follows redirects, so a public host
+can redirect it inward.
+
+**`fetch-stock-prices`** (deployed 2026-02-05, v17). Superseded by
+`yahoo-chart-proxy` and `eodhd-market-data`. On a provider failure it returns
+`price: 0` rather than an error, which is a silent wrong number in a
+financial product — the worst failure mode available.
+
+**Cost.** $0 either way.
+
+**Exact action.** Say "delete those two deployments" and I will raise it as
+the exact Supabase action for you to run, since deleting a deployed function
+is not something I am authorized to do. Or say "keep them" and I will write
+the SSRF and `price: 0` fixes instead.
+
+---
+
+## 11. `sso-token-exchange` needs its authorization redesigned before SSO is sold — `NEEDS YOUR CALL`
+
+**The issue.** The function accepts a **client-supplied `organization_id`**
+next to an `id_token` it does not verify, then links the SSO identity to an
+existing account found by **email**, with no check that the email belongs to
+the organization whose provider signed the token. That is a cross-org account
+takeover shape.
+
+**Exposure today: nil, and I checked rather than assumed.**
+`organization_identity_providers` holds zero rows and its RLS forbids all
+client writes (`INSERT WITH CHECK false`), so no organization can configure a
+provider and the path cannot run. It is latent, not live.
+
+**What is already enforced.** The function is registered as authClass
+`oidc-id-token` with a written remediation, and the gate **requires** its slug
+to be absent from the deploy allowlist — so no new version can ship until the
+remediation lands. That is checked in CI, not just written down.
+
+**Exact action.** This is not a tonight-sized change, and it should not be
+done the week SSO is being demonstrated either. Say "redesign the SSO
+exchange" and it becomes a dedicated change: verify the `id_token` signature
+against the provider's JWKS, derive the organization from the **verified**
+token rather than from the request body, and match the email against that
+organization's verified domains.
+
+---
+
+## 12. Two privileged runners have no authorization at all — `NEEDS YOUR CALL`
+
+**`org-deletion-runner`** and **`export-jobs-runner`** both construct a
+`service_role` client and perform privileged work with **zero** authorization
+check. Rule 6 of CLAUDE.md exists because of exactly this shape.
+
+**Why they have not caused harm.** Both are bounded by RPCs that themselves
+require `service_role`, there are **0 scheduled deletions** and **0 export
+jobs**, and — the part I checked specifically — **no cron job invokes
+either**. They are reachable in principle and idle in practice.
+
+**Exact action.** Say "authorize them" and I will add the internal-secret
+gate with a timing-safe compare that fails closed when unset, matching the
+cron class already used elsewhere. Say "delete them" and I will raise the
+exact Supabase action. Leaving them as they are is also a defensible call
+given nothing invokes them — but it should be a decision, not a drift.
+
+---
+
+## 13. `market-news` is running code ten days older than the repository — `NEEDS YOUR CALL`
+
+**The issue.** Committed source is ~10 days newer than the deployed build
+(source 2026-11-20, deployed v23 2026-11-09). If any of that difference is a
+security fix, production is not running it. This is the only surviving
+finding from the security posture guard, which went from 9 findings to 1
+tonight.
+
+It is also on the deploy allowlist, so a gated route exists and was not used.
+
+**Exact action.** Say "deploy market-news" and I will raise the
+`deploy-edge-function` workflow dispatch for it — deploying is not something I
+am authorized to do unprompted. Or say "revert it" and I will show you the
+diff first so you can see what the ten days contain.
