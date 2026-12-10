@@ -40,13 +40,25 @@
  *   4. The capture is not older than max_age_days.
  *   5. The manifest itself is well-formed: known statuses, no duplicate slugs,
  *      repo_path consistent with slug.
+ *   6. Every function LIVE in the posture capture appears in the manifest.
  *
- * Check 2 is the one that actually closes the loop. A new function deployed
- * and committed passes. A new function deployed and NOT committed is invisible
- * to the repo tree, so only a refreshed capture catches it -- which is why
- * staleness fails. A function committed and not deployed is fine and must be
- * classified repo_only_undeployed, because an undeployed function is not a
- * defect; it may be prepared future work.
+ * Check 6 is the one that actually closes the loop, and it was added after the
+ * fact. Checks 1 to 3 all reason from the manifest's own list -- they verify
+ * that what the manifest CLAIMS is deployed has source. Check 2 reasons from
+ * the repo tree. Neither can see a function that is running in production and
+ * appears in neither place, which is precisely what the six recovered
+ * functions were.
+ *
+ * This header previously argued that staleness covered that case: a new
+ * deployment makes the capture old, the capture fails, and whoever refreshes
+ * it notices the new slug. That is true, but it is indirect, it relies on a
+ * person spotting a slug while editing JSON, and it stays silent for up to
+ * max_age_days (90). A gate that fails later, for a different reason, so that
+ * a human can catch the real thing, is not the gate catching it.
+ *
+ * A function committed and not deployed is fine and must be classified
+ * repo_only_undeployed, because an undeployed function is not a defect; it may
+ * be prepared future work.
  *
  * Usage:  node scripts/edge-deploy-inventory.mjs [--json]
  */
@@ -58,6 +70,8 @@ import { fileURLToPath } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const FUNCTIONS_DIR = join(ROOT, 'supabase', 'functions')
 const MANIFEST = join(FUNCTIONS_DIR, 'deployed-inventory.json')
+/** The same capture security-posture-guard.mjs reads. Not a second source. */
+const CAPTURE = join(ROOT, 'docs', 'audit', 'baselines', 'security-posture-capture.json')
 
 const DEPLOYED_STATUSES = new Set([
   'deployed_in_git',
@@ -84,7 +98,18 @@ export function listRepoFunctions(functionsDir = FUNCTIONS_DIR) {
  * Pure reconciliation, so the tests can drive it without touching the disk.
  * Returns { failures: string[], warnings: string[], counts }.
  */
-export function reconcile({ manifest, repoFunctions, now = Date.now(), sourceExists }) {
+/** How many manifest entries claim to be deployed. */
+function counts_deployed(entries) {
+  return entries.filter((f) => DEPLOYED_STATUSES.has(f.status)).length
+}
+
+export function reconcile({
+  manifest,
+  repoFunctions,
+  now = Date.now(),
+  sourceExists,
+  liveSlugs = null,
+}) {
   const failures = []
   const warnings = []
 
@@ -153,6 +178,74 @@ export function reconcile({ manifest, repoFunctions, now = Date.now(), sourceExi
     }
   }
 
+  // 6. A function that is LIVE but absent from the manifest.
+  //
+  // This is the check the original blind spot actually needed, and until now
+  // it did not exist. Checks 1 to 3 all reason from the manifest's own list:
+  // they verify that what the manifest CLAIMS is deployed has source. Check 2
+  // reasons from the repo tree. Neither can see a function that is running in
+  // production and appears in neither place -- which is exactly what the six
+  // recovered functions were.
+  //
+  // The script's own header used to argue that staleness covered this: a new
+  // deployment makes the capture old, the capture fails, and whoever
+  // refreshes it notices. That is true but it is indirect, it depends on a
+  // person spotting the new slug while updating a JSON file, and it is silent
+  // for up to max_age_days (90). "The gate fails eventually, for a different
+  // reason, and then a human catches it" is not the gate catching it.
+  //
+  // The posture capture at docs/audit/baselines/security-posture-capture.json
+  // already holds the live list from the management API, slug by slug. It is
+  // the same file security-posture-guard.mjs reads. So this uses existing
+  // operational tooling rather than adding any.
+  //
+  // An unreadable capture FAILS, it does not warn.
+  //
+  // I wrote this as a warning first, ran the injection, and it exited 0. A
+  // warning that lets CI pass means a corrupted capture silently disables
+  // check 6 -- the precise vacuity this file is supposed to be closing. The
+  // capture is a committed repository file, present in every checkout, so
+  // there is no legitimate reason for it to be missing or malformed. If it
+  // is, that is a defect in the repository, not a condition to tolerate.
+  if (liveSlugs === null) {
+    failures.push(
+      'the live capture at docs/audit/baselines/security-posture-capture.json ' +
+        'is missing, unreadable, or has no edgeFunctions array. Check 6 ' +
+        '(deployed-but-uninventoried functions) CANNOT RUN without it, and a ' +
+        'check that cannot run must not report a pass.',
+    )
+  } else if (liveSlugs.length === 0 && counts_deployed(entries) > 0) {
+    // An empty capture is only wrong when it CONTRADICTS the manifest.
+    //
+    // My first version failed on any empty capture, which broke four existing
+    // tests whose manifests legitimately list nothing deployed. The rule was
+    // standing in for "the capture looks broken" and catching "there is
+    // genuinely nothing deployed" as well. A project with no deployed
+    // functions has a correctly empty capture.
+    //
+    // The contradiction is the real signal: the manifest says functions are
+    // live, the capture says none are. One of them is wrong and neither can
+    // be trusted until that is resolved. An empty capture that AGREES with an
+    // empty manifest is just an accurate description of nothing.
+    failures.push(
+      'the live capture lists ZERO deployed functions, but the manifest ' +
+        `claims ${counts_deployed(entries)} are deployed. One of the two is ` +
+        'wrong. An empty capture cannot confirm that nothing is ' +
+        'uninventoried, so this is not a pass.',
+    )
+  } else {
+    for (const slug of liveSlugs) {
+      if (!bySlug.has(slug)) {
+        failures.push(
+          `"${slug}" is DEPLOYED in production but absent from ` +
+            `deployed-inventory.json. This is the original blind spot: a ` +
+            `function running with no inventory entry is reviewed by nobody. ` +
+            `Add it, with its source, or remove the deployment.`,
+        )
+      }
+    }
+  }
+
   // 4. Freshness. An old capture is not verification of a new deployment.
   const maxAgeDays = Number(manifest.max_age_days) || 90
   const captured = Date.parse(manifest.captured_at)
@@ -186,6 +279,29 @@ export function reconcile({ manifest, repoFunctions, now = Date.now(), sourceExi
   return { failures, warnings, counts }
 }
 
+/**
+ * The live deployed slugs, from the posture capture.
+ *
+ * Returns null -- distinct from [] -- when the capture cannot be read or has
+ * no edgeFunctions array. Both are failures in reconcile(), for different
+ * reasons: null means check 6 could not run at all, [] means the capture
+ * claims nothing is deployed. Neither may read as a clean result.
+ */
+export function readLiveSlugs(capturePath = CAPTURE) {
+  if (!existsSync(capturePath)) return null
+  let capture
+  try {
+    capture = JSON.parse(readFileSync(capturePath, 'utf8'))
+  } catch {
+    return null
+  }
+  if (!capture || !Array.isArray(capture.edgeFunctions)) return null
+  return capture.edgeFunctions
+    .map((f) => f?.slug)
+    .filter((s) => typeof s === 'string' && s.length > 0)
+    .sort()
+}
+
 function main() {
   const asJson = process.argv.includes('--json')
 
@@ -207,6 +323,7 @@ function main() {
     manifest,
     repoFunctions,
     sourceExists: (slug) => existsSync(join(FUNCTIONS_DIR, slug, 'index.ts')),
+    liveSlugs: readLiveSlugs(),
   })
 
   if (asJson) {
@@ -243,8 +360,13 @@ function main() {
     process.exit(1)
   }
 
-  console.log('\nPASS: every deployed function has reviewable source, and every')
-  console.log('      repository function is classified.')
+  // State what was actually verified, and against which capture. A pass
+  // message that does not say what it checked cannot be distinguished from a
+  // pass message from a run that checked less.
+  const live = readLiveSlugs()
+  console.log('\nPASS: every deployed function has reviewable source, every')
+  console.log('      repository function is classified, and all')
+  console.log(`      ${live ? live.length : '?'} functions live in the capture have an inventory entry.`)
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
