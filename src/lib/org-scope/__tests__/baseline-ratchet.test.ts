@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import baseline from '../known-unscoped-queries.json'
 
@@ -44,7 +44,12 @@ import baseline from '../known-unscoped-queries.json'
 // which was checked. The SNAPSHOT lookup is deliberately left unfiltered --
 // three snapshot rows have a null organization_id, so filtering there would
 // make an occupied date look free.
-const MAX_KNOWN_UNSCOPED = 95
+// 95 -> 94 on 2026-12-10: src/hooks/workflow/useWorkflowQueries.ts was
+// deleted (zero importers, and it queried `investment_themes`, which does not
+// exist in production), so its entry went with it. The shrink test below now
+// FAILS rather than warns when this number lags the list, which is how the
+// one free slot that deletion created was found at all.
+const MAX_KNOWN_UNSCOPED = 94
 
 /**
  * `org-scope-exempt` is the scanner's escape hatch: a comment within three
@@ -146,17 +151,65 @@ describe('unscoped-query allowlist ratchet', () => {
     ).toBeLessThanOrEqual(MAX_KNOWN_UNSCOPED)
   })
 
-  it('tells you to lower the ratchet when the list shrinks', () => {
+  /*
+   * This used to warn and then assert `entries.length >= 0`, which cannot
+   * fail. Two things were wrong with that, and the comment it carried said
+   * the first one out loud:
+   *
+   *   "A list that shrank without MAX following it leaves headroom for a
+   *    future regression to slip in unnoticed."
+   *
+   * That is a description of a defect, not a reason to warn about it. A
+   * console.warn inside a passing test is read by nobody; the whole point of
+   * a ratchet is that it tightens without anyone having to notice.
+   *
+   * And `toBeGreaterThanOrEqual(0)` on a length is the exact pattern CLAUDE.md
+   * names as a recurring defect class here -- "ratchets that assert a
+   * threshold rather than the subject the threshold governs". It asserted
+   * nothing at all.
+   *
+   * Found because a deletion today took the list from 95 to 94 and left MAX
+   * at 95: one free slot for the next unscoped query to occupy silently.
+   */
+  it('FAILS when the list shrinks and the ratchet has not followed it', () => {
     const entries = baseline as string[]
-    // Not a failure — a nudge. A list that shrank without MAX following it
-    // leaves headroom for a future regression to slip in unnoticed.
-    if (entries.length < MAX_KNOWN_UNSCOPED) {
-      console.warn(
-        `\n  Allowlist is down to ${entries.length}. Lower MAX_KNOWN_UNSCOPED in\n` +
-        `  baseline-ratchet.test.ts to ${entries.length} so the gain is locked in.\n`,
-      )
-    }
-    expect(entries.length).toBeGreaterThanOrEqual(0)
+    expect(
+      MAX_KNOWN_UNSCOPED,
+      entries.length < MAX_KNOWN_UNSCOPED
+        ? `\n  The allowlist is down to ${entries.length} but MAX_KNOWN_UNSCOPED is still\n` +
+          `  ${MAX_KNOWN_UNSCOPED}, which leaves ${MAX_KNOWN_UNSCOPED - entries.length} slot(s) a new unscoped query\n` +
+          `  could fill without failing anything.\n\n` +
+          `  Lower MAX_KNOWN_UNSCOPED to ${entries.length} in this file. That is the whole fix.\n`
+        : undefined,
+    ).toBe(entries.length)
+  })
+
+  /*
+   * An entry for a file that no longer exists is dead weight AND a free
+   * slot: it holds a place in the count while exempting nothing.
+   *
+   * Three separate allowlists referenced one hook deleted today -- this one,
+   * the relation register, and scripts/lib/tenant-allowlist.mjs. Only the
+   * third failed loudly. The relation register fails as of #495. This closes
+   * the last of the three.
+   */
+  it('holds no entry for a file that no longer exists', () => {
+    const entries = baseline as string[]
+    // The paths in the register are repo-relative, and this file sits at
+    // src/lib/org-scope/__tests__/, so three levels up is `src` and four is
+    // the repo root. Same derivation the scanner-exemption ratchet below uses.
+    const repoRoot = resolve(__dirname, '../../../..')
+    const gone = entries.filter((p) => !existsSync(resolve(repoRoot, p)))
+    expect(
+      gone,
+      gone.length > 0
+        ? `\n  ${gone.length} allowlist entr(ies) name a file that is not there:\n` +
+          gone.map((p) => `    ${p}`).join('\n') +
+          `\n\n  This is NOT a finding about the frontend -- the queries are gone,\n` +
+          `  which is good. Delete the lines from known-unscoped-queries.json and\n` +
+          `  lower MAX_KNOWN_UNSCOPED to match.\n`
+        : undefined,
+    ).toEqual([])
   })
 
   it('holds no duplicates — a duplicate is a silent slot for a regression', () => {
