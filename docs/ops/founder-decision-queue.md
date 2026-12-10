@@ -970,3 +970,77 @@ No migration, no production write, no new table. `ai_artifacts` (item 3 above)
 would then be the only known-missing relation left.
 
 **Cost.** $0.
+
+---
+
+## 19. 250 dead files: which are parked, and which are superseded? — `NEEDS YOUR CALL`
+
+### The measurement
+
+`npm run audit:unreached` (added today, see
+`docs/audit/unreached-modules-2026-12-10.md`) builds the module graph from
+`src/main.tsx` and follows both static and dynamic imports. After deleting
+`ClientOnboardingWizard` and `WorkflowsPage_backup`:
+
+**250 files, 59,122 lines, 1,135 diagnostics** are unreached by the app, by
+the tests, and by the build scripts. That is **13.8 percent of the repo's
+8,253 type errors sitting in code that never runs.**
+
+### Why I am not just deleting them
+
+The two I deleted today were safe to judge alone: a file with `_backup` in
+its name, and one whose removal was already recorded in a comment. These are
+different. Several clusters are recognisable **product features**, and a dead
+feature can mean either of two things:
+
+- **superseded** -- replaced by something that shipped, safe to delete; or
+- **parked** -- work you stopped and intend to resume.
+
+I cannot tell those apart from the code, and deleting parked work would be
+the worse mistake of the two. So: the clusters, and what I believe each one
+is.
+
+### The clusters
+
+| area | files | lines | diagnostics | what I think it is |
+|--|--|--|--|--|
+| `components/dashboard` | 32 | 7,865 | 19 | **superseded.** `components/dashboard-next` is the Dashboard rebuilt as the Ideas feed, and `desktop/convergence.test.ts` records that the launcher's "Dashboard (new)" door is gone because the new one converged into the default. The old components look like what it replaced. |
+| `components/ideas` | 21 | 3,902 | 31 | mixed -- some widgets, some feed surfaces. Needs your read. |
+| `components/trading` | 14 | 3,996 | 42 | mixed. Includes `CreateSimulationModal`, `AddPairTradeModal`, `ShareSimulationModal` -- plausible parked Trade Lab work. |
+| `components/projects` | 12 | 3,459 | 76 | unclear. Timeline, Kanban and activity views. |
+| `components/ui` | 12 | 2,868 | 71 | leftovers rather than a feature. |
+| `components/charts` | 6 | 3,054 | 50 | `AdvancedChart`, `InteractiveChart`, `FinancialChart` -- superseded by the Charting page? |
+| `components/thoughts` | 6 | 603 | 54 | includes `TradeIdeaDiscussion`. |
+| `hooks/useCommandCenter.ts` | 1 | 791 | **146** | the single heaviest dead file in the repo. |
+| `hooks/ideas` | 4 | 906 | 110 | the content-aggregation / unified-feed chain. |
+| `hooks/feed` | 2 | 529 | 78 | `useInfiniteFeed` plus its barrel. Only `ReelsFeed` imported it, and that is dead too. |
+| `components/communication` | 2 | 1,202 | 83 | `MessagingSection` and one more. |
+
+### What I recommend
+
+Answer at the cluster level, not file by file. Three buckets is enough:
+
+1. **Delete now** -- I will do these in separate commits, one cluster each,
+   with the type ceiling and the three allowlists tightened per commit.
+   `components/dashboard` is my candidate for this bucket.
+2. **Keep, parked** -- I will leave them untouched and stop reporting them.
+   Worth saying which, so a future sweep does not re-raise them.
+3. **Not sure** -- I will investigate the specific cluster and come back with
+   what it was, what replaced it, and when it stopped being reachable.
+
+### Why it is worth your time
+
+The single highest-value answer is the first six by diagnostic weight:
+`useCommandCenter` (146), the `hooks/ideas` chain (110),
+`components/communication` (83), `hooks/feed` (78), `components/projects`
+(76) and `components/ui` (71) -- **564 diagnostics in 33 files**. Clearing
+those halves the dead-code share of the type debt and makes every later
+typing measurement readable, because what remains would be code that
+actually runs.
+
+### What this does not need
+
+No migration, no production write, no deploy. Deletions are frontend-only and
+every one is reversible from git.
+
+**Cost.** $0.
