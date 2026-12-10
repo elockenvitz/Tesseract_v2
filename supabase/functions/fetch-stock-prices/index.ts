@@ -76,7 +76,9 @@ Deno.serve(async (req: Request) => {
     // a 500 the client sees and the server does not record is undiagnosable.
     console.error('[fetch-stock-prices] unexpected error:', error);
     return new Response(
-      JSON.stringify({ error: errorMessage(error) }),
+      // INJECTED, TO BE REVERTED: reintroduces one of the 18 diagnostics the
+      // lowered baseline now holds. CI must FAIL on this commit.
+      JSON.stringify({ error: error.message }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }
