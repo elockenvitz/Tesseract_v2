@@ -1,5 +1,5 @@
 {
-  "total": 66,
+  "total": 65,
   "fingerprints": {
     "supabase/functions/ai-chat/index.ts\u0000TS2345\u0000Argument of type 'SupabaseClient<any, \"public\", \"public\", any, any>' is not assignable to parameter of type '{ rpc: (fn: string, args: Record<string, unknown>) => Promise<{ error: { message: string; } | null; }>; }'.": 3,
     "supabase/functions/auto-archive/index.ts\u0000TS2339\u0000Property 'deleted_at' does not exist on type 'never'.": 2,
@@ -29,7 +29,6 @@
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'portfolio_id' does not exist in type 'never[]'.": 2,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'simulation_id' does not exist in type 'never[]'.": 1,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'trade_queue_item_id' does not exist in type 'never[]'.": 1,
-    "supabase/functions/sso-token-exchange/index.ts\u0000TS2339\u0000Property 'updateUser' does not exist on type 'GoTrueAdminApi'.": 1,
     "supabase/functions/workflow-automation/index.ts\u0000TS18046\u0000'error' is of type 'unknown'.": 1
   }
 }
