@@ -60,6 +60,28 @@ jobs:
       # that the display names branch protection requires still exist.
       - run: npm run guard:ci
       - run: npm run guard:holdings
+      # Every relation the frontend queries must exist in production.
+      #
+      # Added 2026-12-10, after the authoritative-typing measurement showed
+      # NINE `.from()` targets that do not exist in production's public
+      # schema. Each is a PostgREST 42P01 at runtime, for every user, every
+      # time -- and four of them carry writes. The committed
+      # `src/types/database.ts` covers 4 of 314 relations, so the client's
+      # generics degrade and the compiler has nothing to object to; the
+      # authoritative schema DOES catch it but costs 28 minutes of compile
+      # time against 2m20s today. This gets the same finding in 300ms.
+      #
+      # Runs BEFORE guard:types deliberately: it takes under a second and
+      # names a runtime failure, where the step after it takes three minutes
+      # and names type debt.
+      #
+      # The friction, stated: adding a table to production and querying it in
+      # the same change needs the inventory refreshed too, or this job goes
+      # red. That is one read and one JSON edit, documented in the file's own
+      # header. The reverse -- a relation DROPPED from production -- does not
+      # fail here, which is why the inventory records its capture date and the
+      # guard prints its age.
+      - run: npm run guard:relations
       - run: npm run guard:types
       # And the per-diagnostic guard, which catches what the ceiling above
       # structurally cannot: a NEW diagnostic introduced while unrelated ones

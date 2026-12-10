@@ -42,6 +42,8 @@
     "guard:gallery": "node scripts/gallery-purity.mjs",
     "guard:copy": "node scripts/no-em-dash.mjs && node scripts/ai-name-guard.mjs",
     "guard:holdings": "node scripts/holdings-collapse-audit.mjs",
+    "guard:relations": "node scripts/frontend-relation-audit.mjs",
+    "guard:relations:inject": "node scripts/frontend-relation-audit.mjs --inject",
     "test:migration-gates": "node scripts/test-apply-migration-gates.mjs",
     "test:migration-price-basis": "node scripts/test-price-basis-migration.mjs",
     "test:migration-security-master": "node scripts/test-security-master-migration.mjs",
