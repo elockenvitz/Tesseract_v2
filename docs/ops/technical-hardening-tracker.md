@@ -3,7 +3,7 @@
 One file, updated in place. Not a new tracking platform — the detail lives in
 the PRs and in `docs/audit/pilot-acceptance-gate.md`; this is the index.
 
-**Last updated:** 2026-12-10, overnight session. Main `78b61cb4`.
+**Last updated:** 2026-12-10, overnight session. Main `2c415961`.
 See `docs/ops/handoff-2026-12-09.md` for the preceding day's summary.
 
 **Legend.** Status is about what is TRUE, not what is intended.
@@ -15,7 +15,7 @@ See `docs/ops/handoff-2026-12-09.md` for the preceding day's summary.
 
 ## 2026-12-10 overnight — recovery, and three gates that were lying
 
-**Merged: #471, #472. Open: #473.** Main `78b61cb4`.
+**Merged: #471, #472, #473. Open: #474, #475.** Main `2c415961`.
 
 ### What is now TRUE that was not
 
@@ -90,13 +90,40 @@ and not at the rows.
    WERE the recovery. The very next edit landed inside that window. Now
    pinned to the recovery commit SHA.
 
-### #473 OPEN — a real defect in deployed code
+### #473 DONE — a real defect in deployed code
 
 `sso-token-exchange` called `supabase.auth.admin.updateUser`, which **does not
 exist** (`updateUserById` does). A TypeError on the branch every RETURNING
 SSO user takes, live since 2026-02-24 and invisible because the source was
 not in the repository. Unreachable today (0 provider rows). Its result was
 also discarded, so a failed account link was invisible.
+
+Also closed a two-day hole in the A4 recovery exemption from #471, found by
+this very commit: it compared `recovered_at` with a ~2-day grace, so an edit
+to recovered source within two days of recovery was excused as if it WERE the
+recovery. Now pinned to the recovery commit SHA.
+
+### #475 OPEN — the only LIVE exposure found tonight
+
+`calendar-oauth-callback` interpolates the `error` query parameter straight
+into a `<script>` block in a `text/html` response, at `verify_jwt: false`,
+**before** any authentication, lookup or secret. A reflected XSS reachable by
+anyone with a link, live since 2026-01-24.
+
+Unlike every other recovered-code finding, this one is **not** gated behind
+zero configured rows. The origin is the project's supabase.co subdomain
+rather than the app's, so it cannot read the app's session — but it can run
+script on a trusted domain and reach `window.opener`, which is the real
+application window.
+
+Fixed with two escapes (`JSON.stringify` plus `<` for `<`, because
+`JSON.stringify` alone does not close the `</script>` breakout), proven by a
+test that **executes** the generated script: the old construction runs
+injected code, the new one does not.
+
+**Not deployed. Production is still vulnerable.** Founder queue item 9a, with
+two options — deploy it, or delete the deployment, since
+`calendar_connections` holds 0 rows and nothing uses it.
 
 ---
 

@@ -373,6 +373,54 @@ changing production. Nothing is deployed, deleted or modified by that.
 
 ---
 
+## 9a. A reflected XSS is live in production right now — `NEEDS YOUR CALL FIRST`
+
+**This is the only item in this file where the fix exists and production is
+still exposed.** Everything else here is either latent behind zero configured
+rows, or a cost decision.
+
+**The issue.** `calendar-oauth-callback` interpolates the `error` query
+parameter straight into a `<script>` block, in a `text/html` response, at an
+endpoint with `verify_jwt: false`. That branch runs **before** any
+authentication, any database lookup and any secret, so anyone with a crafted
+link executes script on the project's Supabase origin:
+
+```
+/functions/v1/calendar-oauth-callback?error='}); <payload>; //
+```
+
+Live since 2026-01-24. Invisible until last night because the function was
+deployed with no source in the repository.
+
+**What it is worth, not inflated.** The origin is the project's supabase.co
+subdomain, not the app's own domain, so it cannot read the app's session.
+What it can do is run script on a domain your users have reason to trust and
+reach `window.opener` — the real application window, since the app opens this
+as a popup. Navigating the opener to a credential-phishing page is the obvious
+use, and it works.
+
+**Fixed in #475**, with a test that executes the generated script and proves
+the old construction runs injected code while the new one does not. **Not
+deployed**, because deploying an Edge Function is not something I am
+authorized to do.
+
+**Cost.** $0 either way.
+
+**Exact action.** Two options, and I would take the second.
+
+1. Merge #475, then say "deploy calendar-oauth-callback" and I will raise the
+   `deploy-edge-function` workflow dispatch. Note the slug is **not currently
+   on that workflow's allowlist** and would need adding — which is the gate
+   working, since it is held off the allowlist until its *other* defect is
+   fixed too: an unsigned base64 `state` blob that causes calendar tokens to
+   be written for any claimed userId with `service_role`.
+2. Say "delete the calendar-oauth-callback deployment". `calendar_connections`
+   holds **0 rows**, so nothing in the product uses it. Deleting closes the
+   exposure immediately, costs nothing in function, and does not require
+   shipping a function whose second defect is still open.
+
+---
+
 ## 10. Two deployed Edge Functions should probably just be deleted — `NEEDS YOUR CALL`
 
 Now that the source is readable, two of the six turn out to be dead weight

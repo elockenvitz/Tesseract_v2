@@ -1,27 +1,52 @@
 # Overnight handoff, 2026-12-10
 
-Main `78b61cb4`. Merged: **#471, #472**. Open: **#473**.
+Main `2c415961`. Merged: **#471, #472, #473**. Open: **#474, #475**.
 Nothing was deployed. Nothing was published. No production record was written.
 
 ---
 
 ## A. Executive summary
 
-**The worst thing I found is a defect in code that has been running in
-production since 2026-02-24, and I only found it because the source finally
-entered the repository.** `sso-token-exchange` calls
-`supabase.auth.admin.updateUser(...)`. That method does not exist on the
-GoTrue admin API — it is `updateUserById`. At runtime it is a TypeError, and
-it sits on the branch every **returning** SSO user takes. SSO sign-in has
-been broken for repeat users for ten months.
+**Read this first.** There is a **reflected XSS live in production right
+now**, in `calendar-oauth-callback`, and it needs no secrets, no
+configuration and no account to exploit. The `error` query parameter is
+interpolated straight into a `<script>` block in a `text/html` response, at
+an endpoint with `verify_jwt: false`, in a branch reached before any
+authentication, any database lookup and any secret:
+
+```
+/functions/v1/calendar-oauth-callback?error='}); <payload>; //
+```
+
+Live since **2026-01-24**. Invisible because the function was deployed with
+no source in the repository — nobody reviews what they cannot read.
+
+**What it is worth, stated accurately rather than inflated:** the origin is
+the project's `supabase.co` subdomain, not the app's own domain, so it cannot
+read the app's session. What it *can* do is run script on a domain the user
+has reason to trust and reach `window.opener`, which is the real application
+window because the app opens this as a popup. Navigating the opener to a
+credential-phishing page is the obvious use, and it works.
+
+**Unlike everything else on this page, its exposure is not gated behind zero
+configured rows.** Fixed in **#475**, open, **not deployed — so production is
+still vulnerable.** This is the one item here where the gap between "fixed"
+and "deployed" matters today.
+
+**The second finding is a defect that has been running since 2026-02-24**,
+and I only found it because the source finally entered the repository.
+`sso-token-exchange` calls `supabase.auth.admin.updateUser(...)`. That method
+does not exist on the GoTrue admin API — it is `updateUserById`. At runtime
+it is a TypeError, and it sits on the branch every **returning** SSO user
+takes. SSO sign-in has been broken for repeat users for ten months.
 
 It has harmed nobody, and I established that before escalating it:
 `organization_identity_providers` holds **zero rows** and its RLS forbids all
 client writes, so no organization can configure an identity provider and
 nothing reaches that line. It would have become a live incident on the first
-customer SSO sign-in. Fixed in **#473**, open, not deployed.
+customer SSO sign-in. Fixed and **merged** in #473, not deployed.
 
-**The second finding is about the checks rather than the product, and it
+**The third finding is about the checks rather than the product, and it
 matters more than one bug.** Three gates were reporting falsely last night,
 and one of them was code I wrote yesterday:
 
@@ -53,7 +78,9 @@ an organization holding 37.
 |---|---|---|
 | #471 | **merged** | Six recovered Edge Function sources; `guard:edge-inventory` gate; two new auth classes with enforced remediation; Deno gate crash fix; A4 recovery exemption; posture acknowledgements pinned to bundle hash |
 | #472 | **merged** | Ops position counts derived from rows; `OpsSnapshotRow` typed boundary; `MAX_REPO_ERRORS` lowered 8412 → 8406 |
-| #473 | **open** | `updateUserById` fix; unchecked-error fix; A4 exemption pinned to the recovery commit |
+| #473 | **merged** | `updateUserById` fix; unchecked-error fix; A4 exemption pinned to the recovery commit |
+| #474 | **open** | this handoff, the tracker, four new founder decisions |
+| #475 | **open** | the live reflected XSS in `calendar-oauth-callback` |
 
 Using the distinctions the mandate asks for:
 
