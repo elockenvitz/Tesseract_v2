@@ -64,6 +64,38 @@ const NOT_A_RELATION = new Set(['tbl', 'table', 'tableName', 'x', 'name', 'relat
 /**
  * Known violations, each with the reason it is still here and what closing it
  * requires. A new violation is a FAILURE; these are a debt register.
+ *
+ * ── `reachable` means a path to a ROUTED entry, and I got it wrong twice ──
+ *
+ * The first version of this register set `reachable: true` for
+ * `investment_themes` and `theme_asset_links` on the grounds that each
+ * module is exported through a barrel. A barrel export is not reachability:
+ * `export * from './widgets'` carries a component into the barrel whether or
+ * not anything imports it from there. Both were dead. Corrected.
+ *
+ * Two things made the re-check harder than it should have been, and both are
+ * worth knowing before anyone re-measures this:
+ *
+ *  1. The symbol changes at every hop. Walking up from useCapture.ts to
+ *     RichTextEditor.tsx, the name that matters for the next hop is
+ *     `RichTextEditor`, not `useCapture`. Holding the original symbol made
+ *     every chain through a barrel look dead, including useCapture, which is
+ *     eleven hops from App.tsx and plainly live.
+ *
+ *  2. This app routes its pages through React.lazy:
+ *
+ *         const ProjectsPage = lazy(() => import('./ProjectsPage')...)
+ *
+ *     so a reachability pass that matches only `import ... from '...'` misses
+ *     every lazily routed page and everything underneath it. DashboardPage
+ *     lazy-loads most of the app, so that is a systematic under-report, not
+ *     an edge case. It is why `profiles` first looked dead and is in fact
+ *     reachable: CreateCollectionModal <- ProjectCollectionsSidebar <-
+ *     ProjectsPage <-(lazy) DashboardPage <- App.tsx.
+ *
+ * So `reachable: false` here means: no path to App.tsx was found by a pass
+ * that follows BOTH static and dynamic imports and re-derives the symbol at
+ * each hop. It does not mean the file is unused by tests or stories.
  */
 const KNOWN_MISSING = {
   ai_artifacts: {
@@ -93,8 +125,8 @@ const KNOWN_MISSING = {
   },
   investment_themes: {
     site: 'src/hooks/workflow/useWorkflowQueries.ts',
-    reachable: true,
-    why: 'Production has `themes`, not `investment_themes`. Almost certainly a rename that this query did not follow. Exported through the workflow hooks barrel.',
+    reachable: false,
+    why: 'Production has `themes`, not `investment_themes`. Almost certainly a rename this query did not follow. CORRECTED 2026-12-10, was `true`: being exported through the workflow hooks barrel is not reachability. `useWorkflowQueries` appears nowhere outside src/hooks/workflow/, so the barrel re-exports a symbol nobody imports, and there is no path to a routed entry.',
   },
   profiles: {
     site: 'src/components/projects/CreateCollectionModal.tsx',
@@ -108,8 +140,8 @@ const KNOWN_MISSING = {
   },
   theme_asset_links: {
     site: 'src/components/ideas/widgets/RelatedAssets.tsx',
-    reachable: true,
-    why: 'Production has `theme_assets`. Another rename this query did not follow. Exported through the ideas widgets barrel.',
+    reachable: false,
+    why: 'Production has `theme_assets`, with exactly the theme_id and asset_id this query selects, so the fix is a one-word rename. CORRECTED 2026-12-10, was `true`: the ideas widgets barrel exports RelatedAssets, but nothing imports it from there. AssetTableView reaches into ./widgets/MiniChart directly and names no other widget, and nobody imports components/ideas at all. The component is dead, so fixing the name would change nothing a user sees.',
   },
 }
 
