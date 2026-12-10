@@ -769,3 +769,95 @@ cost and you should hear it from me rather than discover it.
 Nothing else right now. But note the shape: **any future change to a CI
 workflow file needs you.** That includes the pending `Edge functions (Deno)`
 and `Tenant policy guard` promotion to required checks, which is item 7 above.
+
+---
+
+## 16. "Current weight" is five months old on average, and the job that would fix it is on no schedule — `NEEDS YOUR CALL`
+
+### The measurement
+
+`weight_pct` is written once when holdings are uploaded, then read back as the
+**current** weight on surfaces people make decisions on: the mobile decision
+context (`currentWeight`), the recommendation cards, the asset carousel's
+weight and its bar scale.
+
+The snapshots behind those numbers:
+
+| | |
+|--|--|
+| portfolios with a snapshot | 32 |
+| newest snapshot older than 30 days | **29** |
+| older than 90 days | 23 |
+| older than 180 days | **19** |
+| mean age of the newest snapshot | **163 days** |
+
+So a card labelled "current weight" shows, on average, a number from five
+months ago. Same shape as the `current_price` fossil recorded under F-013, on
+a different column.
+
+### Why nothing advances it
+
+`carry_forward_holdings(p_target_date date)` exists in production, is
+correctly gated (SECURITY DEFINER, `service_role` only, not `authenticated`),
+and writes position rows. **It is on no schedule.** `cron.job` holds five
+active jobs and none is holdings carry-forward:
+
+```
+* * * * *     execute-workflow-automation-rules
+*/15 * * * *  process-branch-ending-rules
+*/5 * * * *   check-ending-rules
+*/2 * * * *   expire-stale-sessions
+17 3 * * *    cleanup-cron-job-history
+```
+
+It was written and never wired up. That explains the 163 days directly:
+nothing moves a snapshot forward except a person uploading a file.
+
+### What I am NOT doing, and why
+
+Scheduling it is a privileged change outside my authorization. It is also not
+a one-liner even with permission, and the question is genuinely yours:
+
+**Should a day with no upload produce a snapshot row at all?**
+
+Carry-forward would write one row per portfolio per day. For 32 portfolios
+averaging ~40 positions that is roughly 1,280 position rows a day, about
+470,000 a year, and every one of them asserts "these were the holdings on
+this date" when nobody said so. The alternative -- leaving the gap and
+labelling the number by its real date -- is cheaper and more honest, but it
+means the UI must stop calling a five-month-old figure "current".
+
+Three options, and I would take the third:
+
+1. **Schedule carry-forward.** Weights stay fresh. Cost: half a million
+   asserted-but-unobserved rows a year, and a snapshot becomes a claim
+   nobody made.
+2. **Backfill once**, to get today's weights right, and decide the schedule
+   later. Production DML, needs your approval for the statement.
+3. **Label the number by its date** wherever it is shown, and leave the data
+   alone. No new rows, no production write, and it stops the product
+   asserting something false. Then decide 1 or 2 on its merits rather than
+   under pressure from a wrong label.
+
+Option 3 is frontend-only and I can do it as soon as you say so.
+
+### Four portfolios whose stored weights do not sum to 100
+
+Found in the same pass, and separate from the staleness:
+
+| org | portfolio | positions | weighted | weight sum |
+|--|--|--|--|--|
+| Tesseract | Vision Fund 10K | 36 | **10** | **32.90%** |
+| Kappy Capital | Tech & Consumer Growth | 36 | 36 | 56.46% |
+| Fickling Capital | Tech & Consumer Growth | 36 | 36 | 56.46% |
+| Catton Capital | Tech & Consumer Growth | 36 | 36 | 56.46% |
+| Kappy Capital | US Core Equity | 69 | 69 | 76.66% |
+
+Consistent with unpriced positions at upload, which the ingest contract
+already warns about. Known condition in seeded data rather than a new
+calculation bug -- but a portfolio whose weights sum to 56% is still wrong on
+screen, whatever wrote it. Fixing the data is production DML.
+
+**Cost.** $0 for option 3. Options 1 and 2 add database rows, not a
+subscription. The full measurement is in
+`docs/ops/release-verification-split-2026-12-10.md`.
