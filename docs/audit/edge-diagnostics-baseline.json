@@ -1,7 +1,6 @@
 {
-  "total": 65,
+  "total": 47,
   "fingerprints": {
-    "supabase/functions/ai-chat/index.ts\u0000TS2345\u0000Argument of type 'SupabaseClient<any, \"public\", \"public\", any, any>' is not assignable to parameter of type '{ rpc: (fn: string, args: Record<string, unknown>) => Promise<{ error: { message: string; } | null; }>; }'.": 3,
     "supabase/functions/auto-archive/index.ts\u0000TS2339\u0000Property 'deleted_at' does not exist on type 'never'.": 2,
     "supabase/functions/auto-archive/index.ts\u0000TS2339\u0000Property 'length' does not exist on type 'never'.": 4,
     "supabase/functions/auto-archive/index.ts\u0000TS2339\u0000Property 'map' does not exist on type 'never'.": 2,
@@ -11,9 +10,6 @@
     "supabase/functions/auto-archive/index.ts\u0000TS2488\u0000Type 'never' must have a '[Symbol.iterator]()' method that returns an iterator.": 2,
     "supabase/functions/auto-archive/index.ts\u0000TS7006\u0000Parameter 'p' implicitly has an 'any' type.": 1,
     "supabase/functions/auto-archive/index.ts\u0000TS7006\u0000Parameter 't' implicitly has an 'any' type.": 1,
-    "supabase/functions/calendar-oauth-callback/index.ts\u0000TS18047\u0000'tokens' is possibly 'null'.": 12,
-    "supabase/functions/calendar-sync/index.ts\u0000TS2739\u0000Type 'PostgrestBuilder<any, any, false>' is missing the following properties from type 'Promise<{ data: unknown; error: unknown; }>': catch, finally, [Symbol.toStringTag]": 1,
-    "supabase/functions/fetch-stock-prices/index.ts\u0000TS18046\u0000'error' is of type 'unknown'.": 1,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2322\u0000Type '{ organization_id: string; user_id: string; role: string; status: string; is_org_admin: boolean; }' is not assignable to type 'never'.": 1,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2322\u0000Type '{ organization_id: string; user_id: string; role: string; status: string; is_org_admin: false; }' is not assignable to type 'never'.": 2,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2322\u0000Type '{ portfolio_id: string; user_id: string; role: string; }' is not assignable to type 'never'.": 3,
@@ -28,7 +24,6 @@
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'lab_id' does not exist in type 'never[]'.": 1,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'portfolio_id' does not exist in type 'never[]'.": 2,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'simulation_id' does not exist in type 'never[]'.": 1,
-    "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'trade_queue_item_id' does not exist in type 'never[]'.": 1,
-    "supabase/functions/workflow-automation/index.ts\u0000TS18046\u0000'error' is of type 'unknown'.": 1
+    "supabase/functions/seed-pilot-data/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'trade_queue_item_id' does not exist in type 'never[]'.": 1
   }
 }
