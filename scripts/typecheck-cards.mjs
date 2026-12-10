@@ -437,7 +437,11 @@ const MAX_ERRORS = 0
 // the file's own fingerprint count is what shows nothing ELSE moved.
 // Lowered 8389 -> 8366 on 2026-12-10: deleting RelatedAssets.tsx and
 // useWorkflowQueries.ts, both also zero-importer, paid down 23 more.
-const MAX_REPO_ERRORS = 8366
+// Lowered 8366 -> 8318 on 2026-12-10: deleting src/pages/WorkflowsPage_backup.tsx,
+// 753 lines, zero importers, exporting a SECOND `WorkflowsPage` that shadowed
+// the real one sitting next to it. 48 diagnostics, and the measured drop was
+// exactly 48 -- the arithmetic agreeing is what shows nothing else moved.
+const MAX_REPO_ERRORS = 8318
 
 /**
  * A floor on real source files, now that they are counted as source files.
