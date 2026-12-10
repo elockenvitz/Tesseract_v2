@@ -131,7 +131,7 @@
       "recovered_at": "2026-12-09",
       "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
-      "note": "verify_jwt false, so reachable unauthenticated. Links an SSO identity to an existing account found by EMAIL with no check that the email belongs to the org whose provider signed the token. organization_identity_providers holds 0 rows and its RLS forbids all client writes (INSERT WITH CHECK false), so no provider can be configured and the path cannot currently run. Latent, not live."
+      "note": "verify_jwt false, so reachable unauthenticated. AS DEPLOYED (v18, 2026-02-24) it links an SSO identity to an existing account found by EMAIL across the whole instance, with no check that the email belongs to the org whose provider signed the token, and its nonce check is skipped whenever the caller omits the nonce. organization_identity_providers holds 0 rows, organization_domains holds 0 rows, and sso_get_provider_config grants EXECUTE only to postgres and service_role, so no provider can be configured and the path cannot currently run. Latent, not live. TWO SEPARATE REPOSITORY CORRECTIONS ARE NOW COMMITTED AND UNDEPLOYED: (1) #473 fixed admin.updateUser -> admin.updateUserById, a TypeError on the branch every RETURNING SSO user takes; (2) 2026-12-10 added the org-identity binding (active membership or verified domain, checked before the metadata write, the magic link and the audit, failing closed on a lookup error) and made the nonce check unconditional. Deploying (1) without (2) would ship a function whose cross-tenant takeover is reachable the day SSO is first sold, so they go together. Both remain off the deploy allowlist."
     },
     {
       "slug": "calendar-oauth-callback",
