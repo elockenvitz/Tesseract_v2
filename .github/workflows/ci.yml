@@ -176,8 +176,43 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          # Same restore-keys as the layout job: a lockfile bump should warm
+          # from the previous browser cache, not download from cold.
+          restore-keys: playwright-${{ runner.os }}-
+      # ── Why `--with-deps` is gone ────────────────────────────────────────
+      #
+      # On 2026-12-10 this REQUIRED check started failing on PRs for a reason
+      # that has nothing to do with the code under test:
+      #
+      #   E: Unable to locate package fonts-unifont
+      #   E: Unable to locate package xfonts-cyrillic
+      #   E: Package 'fonts-freefont-ttf' has no installation candidate
+      #   Failed to install browsers
+      #   Error: Installation process exited with code: 100
+      #
+      # `ubuntu-latest` is rolling to Ubuntu 26.04 ("resolute"), where several
+      # packages in Playwright's `--with-deps` apt list no longer exist. The
+      # flag runs apt as root on every run, so this job is only ever as
+      # reliable as that list is current -- and it fails CLOSED on a required
+      # check, blocking merges on an upstream packaging change.
+      #
+      # The `Card layout` job below already dropped this flag, for a different
+      # reason (it cost 556s a run), and the full rationale lives there. The
+      # short form: `ubuntu-latest` ships Chromium, Chrome, Edge and Firefox
+      # preinstalled, so every shared library Playwright's Chromium links
+      # against is already on the machine, and the apt install was re-fetching
+      # what the runner already had.
+      #
+      # Evidence this is safe HERE and not only there: on the same runs where
+      # this step failed, `Card layout` -- same `ubuntu-latest`, same Chromium,
+      # no `--with-deps` -- launched a browser and passed. The libraries are
+      # present on the new image.
+      #
+      # If this job ever moves to `container:` or a self-hosted runner,
+      # `--with-deps` goes back. The symptom would be a browser that installs
+      # fine and then fails to launch.
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
       # The same command developers run locally, unchanged.
       - run: npm run guard:invite
         env:
