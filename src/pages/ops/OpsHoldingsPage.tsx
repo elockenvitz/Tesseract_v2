@@ -15,7 +15,11 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { supabase } from '../../lib/supabase'
-import { countPositionsBySnapshot, snapshotsOnLatestDate } from '../../lib/services/holdings-position-counts'
+import {
+  countPositionsBySnapshot,
+  snapshotsOnLatestDate,
+  type OpsSnapshotRow,
+} from '../../lib/services/holdings-position-counts'
 import { useNavigate } from 'react-router-dom'
 import { useToast } from '../../components/common/Toast'
 import { useAuth } from '../../hooks/useAuth'
@@ -113,13 +117,15 @@ export function OpsHoldingsPage() {
         .select('id, organization_id, snapshot_date, source, total_positions, portfolio_id')
         .order('snapshot_date', { ascending: false })
 
+      // One typed boundary, because src/types/database.ts is inert and every
+      // selected row otherwise types as `never`. See OpsSnapshotRow.
+      const snapshotRows = (snapshots ?? []) as unknown as OpsSnapshotRow[]
+
       // Counted from the position rows, not read from total_positions. That
       // column is written once at ingestion and is not maintained when an
       // executed trade adds or removes a position, so it drifts. See
       // holdings-position-counts.ts.
-      const positionCounts = await countPositionsBySnapshot(
-        (snapshots || []).map((s) => s.id),
-      )
+      const positionCounts = await countPositionsBySnapshot(snapshotRows.map((s) => s.id))
 
       const { data: recentErrors } = await supabase
         .from('holdings_upload_log')
@@ -133,7 +139,7 @@ export function OpsHoldingsPage() {
         .select('organization_id, integration_type, is_active, last_run_at, last_success_at, last_error')
 
       return orgs.map((org): ClientHoldingSummary => {
-        const orgSnapshots = (snapshots || []).filter(s => s.organization_id === org.id)
+        const orgSnapshots = snapshotRows.filter(s => s.organization_id === org.id)
         const latestDate = orgSnapshots[0]?.snapshot_date || null
         const totalPortfolios = new Set(orgSnapshots.map(s => s.portfolio_id)).size
         // Positions held NOW, which means the most recent snapshot date only.

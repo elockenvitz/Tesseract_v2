@@ -427,7 +427,11 @@ const MAX_ERRORS = 0
 // ceiling, and no Supabase write in the application is type-checked at all.
 // Recorded here rather than worked around, because the fix belongs in its own
 // change where the effect can be measured.
-const MAX_REPO_ERRORS = 8412
+// Lowered 8412 -> 8406 on 2026-12-09: declaring OpsSnapshotRow at the two Ops
+// query boundaries, instead of letting the inert schema type those rows as
+// `never`, paid down six. A ratchet only earns the name if it is actually
+// tightened when debt is paid, so it is tightened here.
+const MAX_REPO_ERRORS = 8406
 
 /**
  * A floor on real source files, now that they are counted as source files.

@@ -11,7 +11,11 @@ import { ArrowLeft, Building2, Users, Briefcase, Database, Eye, Clock, Activity,
 import { OpsPilotPanel } from './OpsPilotPanel'
 import { clsx } from 'clsx'
 import { supabase } from '../../lib/supabase'
-import { countPositionsBySnapshot } from '../../lib/services/holdings-position-counts'
+import {
+  countPositionsBySnapshot,
+  latestSnapshotPerPortfolio,
+  type OpsSnapshotRow,
+} from '../../lib/services/holdings-position-counts'
 import { useMorphSession } from '../../hooks/useMorphSession'
 import { useToast } from '../../components/common/Toast'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
@@ -189,12 +193,12 @@ export function OpsClientDetailPage() {
         .order('snapshot_date', { ascending: false })
         .limit(100)
       if (error) throw error
+      // One typed boundary rather than the `any` that was here: database.ts is
+      // inert, so these rows otherwise type as `never`. See OpsSnapshotRow.
+      const snapshotRows = (data ?? []) as unknown as OpsSnapshotRow[]
+
       // Get latest per portfolio
-      const latest = new Map<string, any>()
-      for (const row of data || []) {
-        if (!latest.has(row.portfolio_id)) latest.set(row.portfolio_id, row)
-      }
-      const rows = Array.from(latest.values())
+      const rows = latestSnapshotPerPortfolio(snapshotRows)
 
       // Counted from the position rows rather than read from
       // total_positions, which is written once at ingestion and is NOT

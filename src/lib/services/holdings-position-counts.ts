@@ -51,6 +51,29 @@ export interface SnapshotLike {
 }
 
 /**
+ * The snapshot columns the Ops surfaces select.
+ *
+ * Written out by hand because `src/types/database.ts` is INERT: it omits the
+ * `Relationships` key that @supabase/postgrest-js requires, so the whole
+ * schema fails the GenericSchema constraint and every selected row types as
+ * `never`. That one cause is behind 8,412 repo-wide diagnostics, and it is
+ * why adding a single column to a `select` yields a fresh "Property 'id' does
+ * not exist on type 'never'" instead of just working.
+ *
+ * So this is not a convenience alias and it is not a suppression. It is the
+ * column list the query actually asks for, declared once at the boundary --
+ * strictly more type safety than the `never` it replaces, and more than the
+ * `any` the neighbouring Ops page resorts to. It becomes redundant the day the
+ * schema is regenerated properly, and deleting it then is a decent test that
+ * the regeneration worked.
+ */
+export interface OpsSnapshotRow extends SnapshotLike {
+  organization_id: string | null
+  source: string | null
+  total_positions: number | null
+}
+
+/**
  * Actual position-row counts, keyed by snapshot id.
  *
  * A snapshot with no rows is present in the map with 0, so a caller can tell
@@ -77,9 +100,10 @@ export async function countPositionsBySnapshot(
   for (let i = 0; i < ids.length; i += ID_CHUNK) {
     const chunk = ids.slice(i, i + ID_CHUNK)
 
-    // org-scope-exempt: platform-admin Ops surfaces read across every
-    // organization by design; when a single org is in scope the caller passes
-    // organizationId and it is applied below.
+    // The .eq below IS this query's organization scope. It is applied
+    // conditionally, which the scanner follows, because the platform-admin
+    // Ops overview deliberately spans organizations and RLS permits that for
+    // a platform admin only. No scanner exemption is claimed or needed here.
     let q = supabase.from('portfolio_holdings_positions').select('snapshot_id').in('snapshot_id', chunk)
     if (organizationId) q = q.eq('organization_id', organizationId)
 
