@@ -141,7 +141,54 @@ function strip(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
 }
 
-const inventory = JSON.parse(readFileSync(INVENTORY, 'utf8'))
+/**
+ * ── Why the inventory is read defensively ────────────────────────────────
+ *
+ * The first CI run of this guard did not fail, it CRASHED:
+ *
+ *   Error: ENOENT: no such file or directory, open
+ *     '.../docs/audit/baselines/production-relations.json'
+ *       at readFileSync (node:fs:440:20)
+ *
+ * `docs/audit/baselines/*.json` is gitignored -- deliberately, to keep full
+ * security captures off main -- so the file existed on the laptop and not in
+ * the checkout. `.gitignore` now carries a third narrow negation for it, and
+ * says why at length.
+ *
+ * The stack trace is the part worth fixing here. A guard that throws is
+ * indistinguishable from a guard that is broken, and it exits with the same 1
+ * it uses for a real finding -- so a missing inventory reads as "the frontend
+ * queries a nonexistent relation" to anyone skimming a red check. It now says
+ * what is wrong and what to do about it.
+ */
+let inventory
+try {
+  inventory = JSON.parse(readFileSync(INVENTORY, 'utf8'))
+} catch (err) {
+  const where = path.relative(ROOT, INVENTORY).split(path.sep).join('/')
+  console.error(
+    `FAIL: cannot read the relation inventory at ${where}\n` +
+    `      ${err.code === 'ENOENT' ? 'The file is not there.' : String(err.message)}\n` +
+    '\n' +
+    '      This is NOT a finding about the frontend. The guard could not run.\n' +
+    '\n' +
+    '      `docs/audit/baselines/*.json` is gitignored to keep full security\n' +
+    '      captures off main, so this file needs its negation in .gitignore to\n' +
+    '      reach CI. Check that the negation is still there and the file is\n' +
+    `      tracked:   git ls-files ${where}`
+  )
+  process.exit(1)
+}
+
+if (!Array.isArray(inventory.relations) || inventory.relations.length === 0) {
+  console.error(
+    'FAIL: the relation inventory has no `relations` array, or it is empty.\n' +
+    '      An empty inventory would make EVERY query look like a violation --\n' +
+    '      loud rather than silent, but still not a finding about the frontend.'
+  )
+  process.exit(1)
+}
+
 const known = new Set(inventory.relations)
 
 if (known.size !== inventory.count) {
