@@ -163,6 +163,10 @@ export function evaluatePosture(input) {
     // See the A4 block for why this is the one case where a newer source
     // commit does not mean an undeployed change.
     recoveredAtMs = {},
+    // slug -> the commit the recovery landed in, and slug -> the commit that
+    // last touched its source now. Equal means still exactly as recovered.
+    recoveryCommit = {},
+    sourceCommitSha = {},
     // Checks whose INPUT was unusable, so they did not run. They make the
     // result UNVERIFIED, never PASS: "nothing was found" and "nothing could
     // look" must not print the same way.
@@ -273,16 +277,18 @@ export function evaluatePosture(input) {
     // function and srcMs moves past recovered_at, so A4 fires again — and
     // correctly, because an edit to a deployed function that has not been
     // redeployed is exactly an undeployed change.
-    const recoveredMs = recoveredAtMs[fn.slug]
-    if (
-      typeof srcMs === 'number' &&
-      typeof recoveredMs === 'number' &&
-      srcMs <= recoveredMs + UNDEPLOYED_GRACE_MS
-    ) {
+    // The test is COMMIT IDENTITY, not a date window. An earlier version
+    // compared `recovered_at` with the same ~2-day grace A4 uses for
+    // deploy-window noise, and that left a two-day hole in which an edit to
+    // recovered source would have been exempted as if it were the recovery.
+    // The very next edit to a recovered function landed inside that window.
+    const expectedSha = recoveryCommit[fn.slug]
+    const actualSha = sourceCommitSha[fn.slug]
+    if (expectedSha && actualSha && expectedSha === actualSha) {
       acknowledged.push(
-        `[A4] ${fn.slug}: source was RECOVERED from the deployed bundle on ` +
-        `${new Date(recoveredMs).toISOString().slice(0, 10)}, so the newer commit date is the ` +
-        `recovery itself, not an undeployed change. Any later edit re-arms this check.`,
+        `[A4] ${fn.slug}: source is EXACTLY as recovered from the deployed bundle ` +
+        `(commit ${String(expectedSha).slice(0, 8)}), so the newer commit date is the recovery ` +
+        `itself and not an undeployed change. Any later commit to it re-arms this check.`,
       )
     } else if (typeof srcMs === 'number' && srcMs - fn.updated_at > UNDEPLOYED_GRACE_MS) {
       const days = Math.floor((srcMs - fn.updated_at) / 86_400_000)
@@ -610,6 +616,26 @@ function lastCommitMs(paths) {
   }
 }
 
+/**
+ * The SHA of the last commit touching these paths.
+ *
+ * Used to decide whether a recovered function is still EXACTLY as recovered.
+ * A SHA is either the recovery commit or it is not; there is no window to
+ * fall inside, which is the whole reason this replaced a date comparison.
+ */
+function lastCommitSha(paths) {
+  try {
+    const out = execFileSync('git', ['log', '-1', '--format=%H', '--', ...paths], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return out || null
+  } catch {
+    return null
+  }
+}
+
 function main() {
   for (const [label, path] of [['capture', CAPTURE], ['exemptions', EXEMPTIONS], ['registry', REGISTRY]]) {
     if (!existsSync(path)) {
@@ -656,15 +682,26 @@ function main() {
   }
 
   // Which functions had their source recovered from the deployed bundle, and
-  // when. Read from the deployed inventory rather than kept as a second list
-  // here, because two lists that must agree eventually do not.
+  // in WHICH COMMIT. Read from the deployed inventory rather than kept as a
+  // second list here, because two lists that must agree eventually do not.
+  //
+  // The commit, not the date. The first version of this used `recovered_at`
+  // plus the same ~2-day grace A4 uses for deploy-window noise, which left a
+  // two-day hole: an edit to recovered source committed within two days of
+  // the recovery would have been exempted as if it WERE the recovery. The
+  // very next change to a recovered function -- the sso-token-exchange
+  // updateUserById fix -- landed inside that window, so the hole was not
+  // hypothetical. A commit SHA either matches or it does not.
   const recoveredAtMs = {}
+  const recoveryCommit = {}
   const INVENTORY = join(FUNCTIONS_DIR, 'deployed-inventory.json')
   if (existsSync(INVENTORY)) {
     try {
       const inv = JSON.parse(readFileSync(INVENTORY, 'utf8'))
       for (const fn of inv.functions ?? []) {
-        if (fn.status !== 'deployed_source_recovered' || !fn.recovered_at) continue
+        if (fn.status !== 'deployed_source_recovered') continue
+        if (fn.recovery_commit) recoveryCommit[fn.slug] = fn.recovery_commit
+        if (!fn.recovered_at) continue
         const ms = Date.parse(fn.recovered_at)
         if (Number.isFinite(ms)) recoveredAtMs[fn.slug] = ms
       }
@@ -672,6 +709,18 @@ function main() {
       // A malformed inventory must not turn A4 off for everything; leaving
       // the map empty means every function is judged normally, which is the
       // stricter of the two outcomes.
+    }
+  }
+
+  // Is each recovered function's source STILL exactly as recovered? Only the
+  // function's own directory, deliberately: a change to a _shared module it
+  // imports is a real undeployed change and must not be exempted by the fact
+  // that this function's own file has not moved.
+  const sourceCommitSha = {}
+  if (!shallow) {
+    for (const slug of Object.keys(recoveryCommit)) {
+      const sha = lastCommitSha([`supabase/functions/${slug}`])
+      if (sha) sourceCommitSha[slug] = sha
     }
   }
 
@@ -695,6 +744,8 @@ function main() {
     deployAllowlist,
     sourceCommitMs,
     recoveredAtMs,
+    recoveryCommit,
+    sourceCommitSha,
     testEvidence,
     nowMs: Date.now(),
     unavailable: [

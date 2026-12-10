@@ -207,14 +207,39 @@ Deno.serve(async (req: Request) => {
 
     if (existingUser) {
       userId = existingUser.id;
-      // Update SSO metadata on existing auth user (link account)
-      await supabase.auth.admin.updateUser(userId, {
+      // Update SSO metadata on existing auth user (link account).
+      //
+      // Was `admin.updateUser(userId, ...)`, which DOES NOT EXIST on
+      // GoTrueAdminApi. At runtime that is a TypeError, not a silent no-op,
+      // and this is the branch every RETURNING SSO user takes -- so SSO
+      // sign-in would have thrown for every user who already had an account.
+      // The method is `updateUserById`.
+      //
+      // Caught by the Deno typecheck as TS2339 the moment the source entered
+      // the repository, having been live and unreadable since 2026-02-24.
+      //
+      // The error is now checked rather than discarded. The previous code
+      // awaited the call and ignored its result, so even a real failure to
+      // link the account would have been invisible; failing to record which
+      // IdP subject owns an account is an authorization-relevant fact, not
+      // cosmetic metadata.
+      const { error: linkError } = await supabase.auth.admin.updateUserById(userId, {
         user_metadata: {
           sso_provider: config.provider_type,
           sso_sub: sub,
           sso_org_id: org_id,
         },
       });
+      if (linkError) {
+        // Audited the same way the user-creation failure beside it is, so a
+        // failed link is as visible as a failed create.
+        await logSsoAudit(supabase, org_id, 'sso.login_failed', userId, {
+          reason: 'sso_metadata_link_failed',
+          email,
+          error: linkError.message,
+        });
+        return jsonResponse({ error: 'Failed to link SSO account' }, 500);
+      }
     } else {
       // Create new Supabase Auth user (password-less, SSO-only)
       // The on_auth_user_created trigger will create a public.users row.

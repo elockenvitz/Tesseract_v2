@@ -129,6 +129,7 @@
       "repo_path": "supabase/functions/sso-token-exchange",
       "status": "deployed_source_recovered",
       "recovered_at": "2026-12-09",
+      "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
       "note": "verify_jwt false, so reachable unauthenticated. Links an SSO identity to an existing account found by EMAIL with no check that the email belongs to the org whose provider signed the token. organization_identity_providers holds 0 rows and its RLS forbids all client writes (INSERT WITH CHECK false), so no provider can be configured and the path cannot currently run. Latent, not live."
     },
@@ -141,6 +142,7 @@
       "repo_path": "supabase/functions/calendar-oauth-callback",
       "status": "deployed_source_recovered",
       "recovered_at": "2026-12-09",
+      "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
       "note": "verify_jwt false. Trusts an unsigned base64 `state` blob carrying userId and writes calendar tokens for that user with service_role. Also reflects the `error` query parameter unescaped into a <script> block. calendar_connections holds 0 rows."
     },
@@ -153,6 +155,7 @@
       "repo_path": "supabase/functions/org-deletion-runner",
       "status": "deployed_source_recovered",
       "recovered_at": "2026-12-09",
+      "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
       "note": "Constructs a service_role client and runs organization deletion with ZERO caller authorization. verify_jwt true is not authorization: the publishable key is a valid JWT. Blast radius is bounded by claim_next_org_deletion, which requires service_role AND deletion_scheduled_at <= now(); 0 of 29 governance rows are scheduled, so it can currently delete nothing. No cron job invokes it."
     },
@@ -165,6 +168,7 @@
       "repo_path": "supabase/functions/export-jobs-runner",
       "status": "deployed_source_recovered",
       "recovered_at": "2026-12-09",
+      "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
       "note": "Same shape as org-deletion-runner: service_role client, zero caller authorization. Bounded by claim_next_export_job. org_export_jobs holds 0 rows and the org-exports bucket is private. Exports organization_identity_providers with select('*'), which carries client_secret_encrypted. No cron job invokes it."
     },
@@ -177,6 +181,7 @@
       "repo_path": "supabase/functions/fetch-stock-prices",
       "status": "deployed_source_recovered",
       "recovered_at": "2026-12-09",
+      "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
       "note": "No database access and no service_role. Superseded by yahoo-chart-proxy. Returns `price: 0` when a fetch fails, which is a financial landmine for any consumer that does not check the error field."
     },
@@ -189,6 +194,7 @@
       "repo_path": "supabase/functions/article-extract",
       "status": "deployed_source_recovered",
       "recovered_at": "2026-12-09",
+      "recovery_commit": "d838c590084cee0d3517d52d28f38c0d2a9d9e59",
       "byte_identity_proven": "at recovery only",
       "byte_identity_evidence": "Recovered source WAS byte-identical (11662 bytes, LF-normalised) to git 567778f6:supabase/functions/article-extract/index.ts, an independent copy, and that form is preserved in git at the recovery commit. Commit 8f80309a deleted it from the repo when the reader moved to netlify/functions/article-extract.mjs, which is what src/hooks/useArticle.ts actually calls. NOT byte-identical at HEAD any more: one TYPE-ONLY edit replaced the cast to the DOM lib type `Document`, which the Deno typecheck cannot resolve, with ConstructorParameters<typeof Readability>[0]. A cast is erased before anything runs, so the deployed behaviour is unchanged.",
       "note": "ORPHANED DEPLOYMENT. Superseded by the Netlify function; nothing in the app calls this one. Still holds a service_role key and fetches caller-named URLs. Its SSRF guard checks only the initial host and then follows redirects, so a public host can redirect it inward. Recommend deleting the deployment."
