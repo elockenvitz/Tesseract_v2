@@ -1127,7 +1127,7 @@ every one is reversible from git.
 
 ---
 
-## 20. Daily price ingestion has been dead for three trading days, and the fix is already written — `DEPLOY THIS FIRST`
+## 20. Price writes are failing with a 400, and daily closes are six days stale — `DEPLOY THIS FIRST`
 
 ### Measured on production today, 2026-12-10
 
@@ -1151,34 +1151,75 @@ Three consecutive trading days missing. This is not the weekend gap -- the
 weekend is visible in the same query and is correctly empty, which is what
 makes the three weekdays conclusive.
 
-### The fix exists and is not deployed
+### Writes are being attempted, and they are being rejected
 
-`yahoo-chart-proxy` is the sole writer of that table. Its deployed build is
-**v19, 2026-11-08**. The repository holds one commit against it since:
+This is the part I can prove rather than infer. A write landed today and
+failed:
+
+```
+POST /rest/v1/price_history_cache?on_conflict=symbol,date
+2026-12-10 10:01:09 UTC  ->  400
+```
+
+`on_conflict=symbol,date` requires a unique index on exactly `(symbol,
+date)`. There isn't one. The table's unique indexes are:
+
+| index | columns |
+|--|--|
+| `price_history_cache_pkey` | `(id)` |
+| `price_history_cache_symbol_date_basis_key` | `(symbol, date, COALESCE(price_basis, 'unknown'))` |
+
+The real one has **three** columns and the third is an expression, so the
+two-column conflict target matches nothing and PostgREST rejects the request.
+That is precisely what the undeployed commit against `yahoo-chart-proxy` says
+it fixes:
 
 > *Restore daily-close ingestion: the conflict target no longer matches any
 > index*
 
-So the diagnosis was already made and the correction already written. It has
-simply never been deployed, and deploying an Edge Function is a founder
-action.
+Deployed build is **v19, 2026-11-08**; that commit has never shipped.
 
-### What it costs while it stays broken
+### Correcting my own framing: it was never a nightly job
 
-Every surface that reads a daily close is working from Friday's data: price
-targets measured against a stale mark, outcome returns, "since decision"
-performance, the carrying-mark screens. Nothing errors -- it quietly reports
-last week's prices as current, which is the worst failure mode for a
-valuation surface and the reason this is first in the queue rather than
-grouped with the other deploys below.
+I first wrote this up as "ingestion has been dead for three trading days",
+which implied a scheduled job that stopped. **That is wrong, and the
+difference changes what you should do.** Two checks:
 
-### Do this
+1. **`cron.job` holds five jobs and not one of them touches prices.** They
+   are workflow automation, branch-ending rules, ending rules, session
+   expiry and cron-history cleanup. There has never been a scheduled price
+   fetch.
+2. **Writes have always been sporadic.** By `source`, over about seven
+   months: `yahoo_chart_v8` wrote on **61 distinct days**, `yahoo_chart_v8_edge`
+   on **15** since 2026-11-08, legacy `yahoo_finance` on 8 and nothing since
+   August. A nightly job would show ~150 days, not 61.
 
-Deploy `yahoo-chart-proxy`. Then re-run the measurement above: a successful
-backfill should fill 2026-12-07 through 2026-12-10, and `rows_written_48h`
-should stop being zero.
+So ingestion is demand-driven: a close gets stored when someone opens a
+surface that fetches it. The cache is six days stale because the writes that
+*are* being attempted now fail with the 400 above, not because a scheduler
+died.
 
-**Cost.** $0. No new subscription, no schedule change, no migration.
+### Two separate things to decide, therefore
+
+**(a) Deploy `yahoo-chart-proxy`.** This is the one I am confident about. It
+carries the conflict-target fix, and a write failing with 400 today is direct
+evidence the bug is live.
+
+Verify afterwards by re-running the measurement in this item: a stored close
+for 2026-12-10 and `rows_written_48h` above zero. **Do not** treat a clean
+deploy as proof -- the deploy succeeding says nothing about whether the
+conflict target now matches.
+
+**(b) Decide whether daily closes should be scheduled at all.** Today they
+are a side effect of somebody using the app. Three trading days with no
+closes is the predictable result on a quiet week, and it will recur after
+the fix unless something invokes the fetch on a schedule. That is a product
+and cost decision -- it touches provider call volume -- so I have not
+proposed a schedule. It is the same shape as item 16's unscheduled
+`carry_forward_holdings`.
+
+**Cost.** (a) $0. (b) depends on frequency and provider, and is worth pricing
+before choosing.
 
 ---
 
@@ -1198,7 +1239,7 @@ says so. They are not in this list.
 
 | function | deployed | behind | the pending change |
 |--|--|--|--|
-| `yahoo-chart-proxy` | v19, 2026-11-08 | 31d | **Restores daily-close ingestion. Item 20 -- measured broken in production today.** |
+| `yahoo-chart-proxy` | v19, 2026-11-08 | 31d | **Fixes the conflict target. Item 20 -- a price write failed with a 400 on production today.** |
 | `market-news` | v23, 2026-11-09 | 10d | See item 13. |
 
 ### Deploy for security, or delete instead
