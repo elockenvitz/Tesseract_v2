@@ -5,18 +5,98 @@ specifically — your authorization, your account, your money, or your call on a
 financial methodology. Routine engineering decisions are not in here; they get
 made and shipped.
 
-**Last updated:** 2026-12-09.
+**Last updated:** 2026-12-10.
 
-Staging is deliberately absent. You deferred it, and re-adding it every day
-would be noise rather than information.
+Staging is deliberately absent from the numbered items below. You deferred it;
+re-adding it every day would be noise. It appears once, in step 4 of the
+package, because you asked for it specifically.
+
+---
+
+# The five things, in order
+
+Everything below this block is the detail behind it. If you only do this
+block, you have closed the live security exposure and released five weeks of
+fixes. **Total cost: $0.** Nothing here needs a purchase, a plan change or a
+new service.
+
+| # | Do this | Cost | If you skip it |
+|---|---|---|---|
+| 1 | Delete the `calendar-oauth-callback` **and** `calendar-oauth-start` deployments | $0 | A live reflected XSS stays reachable by anyone with a link |
+| 2 | Unlock and publish the frontend release | $0 | Three live crashes and a silent sizing defect stay in production |
+| 3 | Say yes or no to deploying `market-news` | $0 | One function keeps running code 10 days older than the repo |
+| 4 | Tell me the staging project ref, or that you want me to stop asking | $0 | No authenticated write testing, and no genuine product recording |
+| 5 | Walk the eleven post-release smoke steps with me | $0 | The release is published but unverified by a human |
+
+### 1. Delete the two calendar deployments
+
+```
+supabase functions delete calendar-oauth-callback --project-ref wfcebeagznzgeuyysbnt
+supabase functions delete calendar-oauth-start    --project-ref wfcebeagznzgeuyysbnt
+```
+
+Or in the dashboard: Edge Functions, each function, Delete.
+
+**Why both and not just the callback.** Deleting only the callback leaves the
+start function handing users to Google and then 404ing on the way back, with
+the popup stuck open. Deleting both means the Connect Calendar button does
+nothing visible instead — `handleConnect` already catches the invoke error, so
+there is no crash. Tell me afterwards and I will tidy the button away in the
+same session; I have not done it pre-emptively because if you choose to deploy
+instead, removing the button would be wrong.
+
+**Expected outcome.** `npm run guard:edge-inventory` goes from 16 deployed
+functions to 14, and you tell me so I can re-run the posture capture and
+reconcile the inventory. `calendar_connections` holds **0 rows** (verified
+today), so nothing in the product loses a capability it was using.
+
+**Material consequence.** Calendar integration becomes a thing we can build
+rather than a thing we have. Both functions are corrected in the repository
+(#475 for the XSS, #479 for the unsigned state) so deleting the deployment
+does not delete the ability to do it properly later.
+
+**I am not authorized to run either command.** Production function removal is
+outside what you have authorized.
+
+### 2. Publish the frontend release
+
+See item 1 below for the exact steps. The reconciliation as of today:
+
+| | |
+|---|---|
+| production SHA | `1dc7d8e5498e4e206f337704ed66e5983a11ff80` |
+| published | 2026-12-07 22:36 UTC, deploy `6b170fd2dc245491eac832c3`, `locked: true` |
+| `main` SHA | `4925c16a` (139 commits ahead at the time of writing) |
+| required checks on `main` | Unit tests, Invite entry, Type check (cards), Card layout, static — **all green** |
+| migrations in range | exactly one, `20261207230000_demo_split_basis_correction.sql`, and it **is applied** — verified by reading the five holding rows, not by trusting the ledger |
+| Edge Function prerequisites | **none.** Nothing in the frontend range needs a function deployed first |
+| rollback target | re-publish deploy `6b170fd2dc245491eac832c3` |
+
+### 3. `market-news`
+
+Item 13. One yes or no. It is the only deployed function whose repository
+source is newer *and* whose remediation is not outstanding.
+
+### 4. Staging
+
+Item 14 (new). I could not get past the first fact, so there is one question
+rather than a plan.
+
+### 5. Smoke tests
+
+`docs/ops/post-release-smoke-test-2026-12-09.md`, eleven steps, each marked
+for whether it writes data. Two need your judgement about whether numbers look
+plausible, which is the one thing I cannot check from here.
 
 ---
 
 ## 1. Publish the production release — `WAITING ON YOU`
 
-**The issue.** Production is live at `1dc7d8e5` and **114 commits** behind the
-tip of `main`. That gap contains three live crashes and a silent financial
-defect, all fixed and merged, none deployed.
+**The issue.** Production is live at `1dc7d8e5` and **139 commits** behind the
+tip of `main` as of 2026-12-10 (it was 114 when this item was written on
+2026-12-09; the count is re-measured, not carried over). That gap contains
+three live crashes and a silent financial defect, all fixed and merged, none
+deployed.
 
 **Why I cannot resolve it.** The Netlify deploy is `locked: true`, and
 unlocking it and publishing both require your authorization. I am explicitly
@@ -28,6 +108,23 @@ required checks are green, the build is clean, the one migration in range is
 already applied, and **no Edge Function deployment is a prerequisite** — I
 checked that properly this time, and the earlier warning that it was has been
 corrected in that document.
+
+**Re-verified independently on 2026-12-10**, because that document's checks
+were done against a `main` that has since moved by 25 commits:
+
+- The five required checks are green on `4925c16a` at the job level, not
+  inferred from a green workflow badge. `Tenant policy guard` and `db (live
+  role-context verification)` fail, as they do on every PR by design, and
+  neither is a required check.
+- The one migration in range is `20261207230000_demo_split_basis_correction.sql`,
+  and it **is applied**. Verified by reading the five holding rows it restates
+  and confirming they carry the post-split basis (BKNG at 199.40 = 4985 / 25,
+  NOW at 188.46 = 942.30 / 5). The migration ledger was not consulted, because
+  per item 2 it cannot answer this.
+- `ai-chat` and `holdings-api` changed in range. Neither is a prerequisite:
+  `ai-chat`'s change is entirely inside the function (prompt text and one tool
+  payload) and no frontend code in the range reads the field it removed;
+  `holdings-api` has never been deployed at all.
 
 **Alternative.** Publish only #454 and #455 — the three crashes plus the
 sizing defect. No new gate, no new display logic, no migration. Smaller blast
@@ -406,19 +503,41 @@ authorized to do.
 
 **Cost.** $0 either way.
 
-**Exact action.** Two options, and I would take the second.
+**Update 2026-12-10 — the second defect is also fixed now, and it changes the
+shape of the choice rather than the recommendation.** #479 replaced the
+unsigned base64 `state` blob with an opaque single-use row only the signed-in
+user can create, for themselves, with a ten-minute expiry, proven by 26 checks
+run as `anon` / `authenticated` / `service_role` on a throwaway PostgreSQL 17
+cluster plus five deliberate weakenings that each turn the suite red.
 
-1. Say "deploy calendar-oauth-callback" and I will raise the
-   `deploy-edge-function` workflow dispatch. #475 is already merged, so the
-   fixed source is on `main` — **merging it did not deploy it.** Note the slug
-   is **not currently on that workflow's allowlist** and would need adding,
-   which is the gate working: it is held off the allowlist until its *other*
-   defect is fixed too, an unsigned base64 `state` blob that causes calendar
-   tokens to be written for any claimed userId with `service_role`.
-2. Say "delete the calendar-oauth-callback deployment". `calendar_connections`
-   holds **0 rows**, so nothing in the product uses it. Deleting closes the
-   exposure immediately, costs nothing in function, and does not require
-   shipping a function whose second defect is still open.
+So "deploy a partial correction" is no longer the trade-off. The new trade-off
+is that deploying now needs **three** things, not one:
+
+1. the slug added to the `deploy-edge-function` allowlist (two slugs, in fact
+   — see below),
+2. an unapplied migration run against production,
+3. the OAuth client secrets configured, which they may not be — I cannot read
+   function secrets, and `calendar_connections` holding 0 rows after ten and a
+   half months suggests this flow has never completed once.
+
+And the two functions are **coupled**: a new `calendar-oauth-start` with the
+old deployed callback hands out uuid states the old callback cannot parse, and
+the old start with a new callback hands out base64 states the new callback
+rejects. Both deploy together or neither does.
+
+**Exact action.** Two options, and I would still take the second — more
+strongly than yesterday, because it is now three steps versus two commands.
+
+1. Say "deploy the calendar functions" and I will raise the
+   `deploy-edge-function` dispatch twice and give you the migration to approve.
+   Both slugs need adding to that workflow's allowlist first, which is the gate
+   working as designed.
+2. Say "delete the calendar deployments" — **see step 1 of the package at the
+   top of this file for the exact two commands.** `calendar_connections` holds
+   **0 rows** (re-verified 2026-12-10), so nothing in the product uses it.
+   Deleting closes the exposure in one action and leaves a corrected,
+   reviewable implementation in the repository for whenever calendar
+   integration becomes a real product decision.
 
 ---
 
@@ -447,30 +566,53 @@ the SSRF and `price: 0` fixes instead.
 
 ---
 
-## 11. `sso-token-exchange` needs its authorization redesigned before SSO is sold — `NEEDS YOUR CALL`
+## 11. `sso-token-exchange` — `DONE IN THE REPOSITORY 2026-12-10, NOT DEPLOYED`
 
-**The issue.** The function accepts a **client-supplied `organization_id`**
-next to an `id_token` it does not verify, then links the SSO identity to an
-existing account found by **email**, with no check that the email belongs to
-the organization whose provider signed the token. That is a cross-org account
-takeover shape.
+**First, a correction to what this item used to say.** It claimed the function
+accepts a client-supplied `organization_id` "next to an `id_token` it does not
+verify". **The second half was wrong.** The function does verify the token:
+signature against the provider's JWKS, plus issuer and audience. I am leaving
+the error visible rather than quietly rewriting it, because the mistake
+mattered — it made the defect sound like a missing signature check, which
+would have been a different and easier fix.
 
-**Exposure today: nil, and I checked rather than assumed.**
-`organization_identity_providers` holds zero rows and its RLS forbids all
-client writes (`INSERT WITH CHECK false`), so no organization can configure a
-provider and the path cannot run. It is latent, not live.
+**What was actually wrong.** Authentication was sound; authorization was
+absent. Having verified the token, the function looked the user up by **email
+across the whole instance** and issued a Supabase session for whatever account
+came back, with nothing connecting it to `org_id`. Any organization with a
+configured IdP could assert any Tesseract user's email address and sign in as
+them. Separately, the nonce replay check read `if (nonce && ...)`, so a
+replayer could switch it off by omitting the field.
 
-**What is already enforced.** The function is registered as authClass
-`oidc-id-token` with a written remediation, and the gate **requires** its slug
-to be absent from the deploy allowlist — so no new version can ship until the
-remediation lands. That is checked in CI, not just written down.
+**Fixed in #480.** The decision moved to `sso-token-exchange/authorize.ts` and
+runs before the metadata write, the magic link and the audit. It accepts an
+active `organization_memberships` row for (org, user) or a **verified**
+`organization_domains` row for the email's domain, denies on a lookup error
+rather than falling through, and answers every refusal with one identical 403
+so the endpoint cannot be used to enumerate which addresses have accounts. 20
+assertions drive the real decision, with the three privileged steps as spies
+so "never reached" is measured.
 
-**Exact action.** This is not a tonight-sized change, and it should not be
-done the week SSO is being demonstrated either. Say "redesign the SSO
-exchange" and it becomes a dedicated change: verify the `id_token` signature
-against the provider's JWKS, derive the organization from the **verified**
-token rather than from the request body, and match the email against that
-organization's verified domains.
+**Exposure today: nil, and re-measured rather than carried over.**
+`organization_identity_providers` holds **0 rows**, `organization_domains`
+holds **0 rows**, and `sso_get_provider_config` is `SECURITY DEFINER` with
+`EXECUTE` granted only to `postgres` and `service_role`. Every organization
+resolves to "Provider not found", so the path cannot run at all.
+
+**Still outstanding, and named rather than hidden.** A configured org can
+cause an **empty** account to be created for an address it does not own and
+hold a session on it until the real owner signs up. That is account
+pre-emption, not takeover, and closing it means requiring a verified domain
+for new users — which would stop SSO onboarding working at all while
+`organization_domains` holds zero verified rows. It belongs with the decision
+to sell SSO, not with this fix.
+
+**Exact action: none today.** This is here so you know it is closed, not so
+you do something. The function stays off the deploy allowlist; there is
+nothing to deploy to, since SSO is not configured for anybody. **Do not deploy
+#473's `updateUserById` fix on its own** — that would ship a function whose
+takeover is reachable the day SSO is first sold. The two go together, when
+SSO goes live.
 
 ---
 
@@ -507,3 +649,68 @@ It is also on the deploy allowlist, so a gated route exists and was not used.
 `deploy-edge-function` workflow dispatch for it — deploying is not something I
 am authorized to do unprompted. Or say "revert it" and I will show you the
 diff first so you can see what the ten days contain.
+
+**Correction, 2026-12-10.** The last sentence above said "the only surviving
+finding... went from 9 to 1". `sec:posture` reports **3** on `main` today, and
+will report **4** once #480 merges. That is not a regression and it is the
+check doing its job: the extra findings are `calendar-oauth-callback`,
+`calendar-oauth-start` and `sso-token-exchange`, each with a committed
+security fix that production is not running. They clear by deploying or by
+deleting the deployment, never by editing the guard. `sec:posture` is not a
+required check, so it does not block anything.
+
+---
+
+## 14. Which Supabase project is staging, and is it awake? — `NEEDS YOUR CALL`
+
+You asked me to prepare the minimum staging configuration for the seven
+must-haves in `tesseract-video/docs/genuine-footage-plan.md` §5. **I could not
+get past the first fact**, so this is one question rather than a plan.
+
+**What I cannot do, and why it is not a tooling problem I can route around.**
+The Supabase MCP server in this session is scoped to the production project
+`wfcebeagznzgeuyysbnt`. It cannot list projects or organizations, so I cannot
+tell you the staging project's ref, which organization now owns it, or whether
+the move to Free Tesseract Development completed. `list_branches` returns one
+branch whose `project_ref` equals its `parent_project_ref` — that is
+production, not a preview branch. You told me not to assume the transfer
+completed, and I cannot verify it either way.
+
+**What was last measured, on 2026-11-09, and may well be stale.** The staging
+project existed and was **paused**. Free projects auto-pause after about seven
+days idle. **Unpausing provisions billable compute**, which is a spend
+decision and therefore yours — that is why I have not gone looking for a way
+to do it.
+
+**What is ready, and what is not.**
+
+- Ready: `scripts/apply-migrations-to-staging.mjs` and
+  `scripts/seed-staging.mjs`, both of which now **refuse the production ref**
+  (#451, with a test for the refusal). The isolated-cluster harness and the
+  prod-ref guard both work.
+- Not ready: `seed-staging.mjs` seeds assets and nothing else. Must-haves 2
+  through 5 — two seats in one organization, a Global Equity Core portfolio,
+  MSFT held in it, the three historical notes dated 2025-10-05 / 2026-02-02 /
+  2026-08-26, and a 540 base case with its assumption on file — have no seed
+  at all yet. I did not write one blind, because a seed for a schema I cannot
+  inspect is a guess, and the schema is the thing most likely to differ
+  between a paused staging project and today's production.
+- Also unresolved, and worth knowing before you spend anything: the repository
+  **cannot** rebuild production's schema from migrations (item 2). The
+  documented route is `pg_dump --schema-only --no-owner` from production into
+  staging, keeping privileges, run locally — which needs the production
+  database password, which I do not have and should not have.
+
+**Exact action.** Either:
+
+1. Tell me the staging project's ref and that it is awake, and I will inspect
+   its schema read-only, report the gap against production, and write the
+   recording seed against what is actually there; or
+2. Say "staging stays deferred" and I will stop raising it. It is the only
+   blocker on authenticated write testing and on genuine product recording, so
+   it is worth a decision rather than a drift — but it is a real cost
+   decision, and deferring it is a legitimate answer.
+
+**Cost.** Question 1: unpausing a paused free project provisions compute. I
+cannot quote you a figure, because I cannot see the project or the plan. $0 for
+question 2.
