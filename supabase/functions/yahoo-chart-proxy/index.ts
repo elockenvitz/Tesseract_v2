@@ -119,11 +119,36 @@ async function persistDailyCloses(symbol: string, interval: string, payload: unk
     const admin = createClient(Deno.env.get('SUPABASE_URL') ?? '', serviceKey, {
       auth: { persistSession: false },
     })
+    // NO `onConflict`. It used to say `onConflict: 'symbol,date'`, naming the
+    // table's `UNIQUE (symbol, date)` -- which migration 20261203020000
+    // replaced with a unique index over the EXPRESSION
+    // `coalesce(price_basis, 'unknown')`. Postgres will not infer an
+    // expression index from a bare column list, so every call since that
+    // migration was applied has returned
+    //
+    //   42P10  there is no unique or exclusion constraint matching the
+    //          ON CONFLICT specification
+    //
+    // and the `console.warn` below swallowed it. Measured: the newest row in
+    // `price_history_cache` was written 2026-12-05 03:11 UTC.
+    //
+    // `ignoreDuplicates: true` with no conflict target makes PostgREST emit a
+    // bare `ON CONFLICT DO NOTHING`, which infers nothing, is satisfied by any
+    // unique index, and cannot be broken again by a change to which index
+    // enforces uniqueness. The gap-fill semantics are unchanged: a
+    // (symbol, date) already stored is left exactly as it is.
     const { error } = await admin
       .from('price_history_cache')
-      .upsert(rows, { onConflict: 'symbol,date', ignoreDuplicates: true })
+      .upsert(rows, { ignoreDuplicates: true })
     if (error) {
-      console.warn(`[yahoo-chart-proxy] cache fill failed for ${symbol}: ${error.message}`)
+      // Still a warning and not a failure -- the caller asked for a chart, not
+      // for a cache write, and failing their request over a background fill
+      // would be worse. But it now says DEAD, because "cache fill failed" read
+      // as transient for five days while it was in fact permanent.
+      console.warn(
+        `[yahoo-chart-proxy] CACHE FILL DEAD for ${symbol}; every call will fail ` +
+        `identically until this is fixed: ${error.message}`,
+      )
     }
   } catch (err: any) {
     console.warn(`[yahoo-chart-proxy] cache fill threw for ${symbol}: ${String(err?.message || err)}`)
