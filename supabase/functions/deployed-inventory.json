@@ -1,0 +1,222 @@
+{
+  "_comment": [
+    "Reconciliation of DEPLOYED Edge Functions against repository source.",
+    "",
+    "Why this file exists: on 2026-12-09 production was running 16 Edge",
+    "Functions while the repository held 14, and they were not the same 14.",
+    "Six were live with no source in Git at all, two of them accepting",
+    "unauthenticated requests. Every security sweep in this repo reads the",
+    "repo, so all six had been invisible to all of them. A repository is not",
+    "an inventory of production.",
+    "",
+    "Capture is MCP-assisted and manual, like the policy inventory: the",
+    "Supabase management token is not available to CI, so a capture job there",
+    "would pass vacuously. `npm run guard:edge-inventory` validates this file",
+    "against the repo tree and needs no credentials.",
+    "",
+    "entrypoint_origin is read from the deployed entrypoint_path and says how",
+    "the function was shipped: 'ci' for /home/runner/work/..., 'local' for",
+    "/tmp/user_fn_... A local origin means the deployed bytes were never",
+    "reviewed through a pull request."
+  ],
+  "captured_at": "2026-12-09T00:00:00Z",
+  "project_ref": "wfcebeagznzgeuyysbnt",
+  "capture_method": "supabase MCP list_edge_functions + get_edge_function (read-only)",
+  "max_age_days": 90,
+  "statuses": {
+    "deployed_in_git": "Deployed, and its repo source directory exists.",
+    "deployed_source_recovered": "Was deployed with no repo source; source recovered read-only from the deployed bundle and committed. Byte-identity to the deployed bundle is only independently proven where noted.",
+    "deployed_source_missing": "Deployed and no source available. The gate FAILS on this status; it is the blind spot the inventory exists to surface.",
+    "repo_only_undeployed": "Source in the repo, not deployed. Not a defect - may be intentionally prepared future functionality."
+  },
+  "functions": [
+    {
+      "slug": "ai-chat",
+      "version": 44,
+      "verify_jwt": true,
+      "entrypoint_origin": "ci",
+      "ezbr_sha256": "7465cc471af03b9038bbdf3c8c1ac89bba5651f4d1c4354a2762cda708100169",
+      "repo_path": "supabase/functions/ai-chat",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "calendar-oauth-start",
+      "version": 18,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "5c929c27bc12fbfb86db0d863adbea472315db429db70f136941f36f9e934246",
+      "repo_path": "supabase/functions/calendar-oauth-start",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "calendar-sync",
+      "version": 19,
+      "verify_jwt": true,
+      "entrypoint_origin": "ci",
+      "ezbr_sha256": "bf4c87e0defd8ff824d283370667cb9e85da4684bccb5956e153203445774ef3",
+      "repo_path": "supabase/functions/calendar-sync",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "eodhd-market-data",
+      "version": 10,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "c647ff2145bd72db16499633692f99a64346975e0e82df9162ae80367e29b321",
+      "repo_path": "supabase/functions/eodhd-market-data",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "fetch-url-metadata",
+      "version": 19,
+      "verify_jwt": true,
+      "entrypoint_origin": "ci",
+      "ezbr_sha256": "285b98d155f83da16da15f040ba405d7f3ef0f69e4911f5d84f33a00f70050ec",
+      "repo_path": "supabase/functions/fetch-url-metadata",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "market-events",
+      "version": 20,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "54e6e1eefb601275735b655000b259d2b9199fbf3c8ebe4091b713349e2fd051",
+      "repo_path": "supabase/functions/market-events",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "market-news",
+      "version": 23,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "fbca9aa2cd4f284bcd1196edad18fbf4be210842b022b4893c79ca4e0067b8b7",
+      "repo_path": "supabase/functions/market-news",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "seed-pilot-data",
+      "version": 20,
+      "verify_jwt": true,
+      "entrypoint_origin": "ci",
+      "ezbr_sha256": "f95e0ae10374ae611b14573b35c47890569a717107f69ad6ff5af129ad7f7710",
+      "repo_path": "supabase/functions/seed-pilot-data",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "workflow-automation",
+      "version": 18,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "2983bccbe90e03eff08cceed5d1d9e2ad2008504d0ab46a3cc9d65ae2385be15",
+      "repo_path": "supabase/functions/workflow-automation",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "yahoo-chart-proxy",
+      "version": 19,
+      "verify_jwt": true,
+      "entrypoint_origin": "ci",
+      "ezbr_sha256": "b957f15858edc12b01c8c729a65ef4408c8e978429c2b28e94cb92b9b107f9ac",
+      "repo_path": "supabase/functions/yahoo-chart-proxy",
+      "status": "deployed_in_git"
+    },
+    {
+      "slug": "sso-token-exchange",
+      "version": 18,
+      "verify_jwt": false,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "7a1b7b21c844cc709fe4b678b499fa53f6474ffeb1ae103a944481d148bd44a9",
+      "repo_path": "supabase/functions/sso-token-exchange",
+      "status": "deployed_source_recovered",
+      "recovered_at": "2026-12-09",
+      "byte_identity_proven": false,
+      "note": "verify_jwt false, so reachable unauthenticated. Links an SSO identity to an existing account found by EMAIL with no check that the email belongs to the org whose provider signed the token. organization_identity_providers holds 0 rows and its RLS forbids all client writes (INSERT WITH CHECK false), so no provider can be configured and the path cannot currently run. Latent, not live."
+    },
+    {
+      "slug": "calendar-oauth-callback",
+      "version": 17,
+      "verify_jwt": false,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "9b906e778aab4df3a771e914e43dc4b765daf643355da73ea37b18afda1a21e9",
+      "repo_path": "supabase/functions/calendar-oauth-callback",
+      "status": "deployed_source_recovered",
+      "recovered_at": "2026-12-09",
+      "byte_identity_proven": false,
+      "note": "verify_jwt false. Trusts an unsigned base64 `state` blob carrying userId and writes calendar tokens for that user with service_role. Also reflects the `error` query parameter unescaped into a <script> block. calendar_connections holds 0 rows."
+    },
+    {
+      "slug": "org-deletion-runner",
+      "version": 17,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "6a091f5a8bae6d40b865ed7ca925601c241c9f5707172d8eef1666476fd27072",
+      "repo_path": "supabase/functions/org-deletion-runner",
+      "status": "deployed_source_recovered",
+      "recovered_at": "2026-12-09",
+      "byte_identity_proven": false,
+      "note": "Constructs a service_role client and runs organization deletion with ZERO caller authorization. verify_jwt true is not authorization: the publishable key is a valid JWT. Blast radius is bounded by claim_next_org_deletion, which requires service_role AND deletion_scheduled_at <= now(); 0 of 29 governance rows are scheduled, so it can currently delete nothing. No cron job invokes it."
+    },
+    {
+      "slug": "export-jobs-runner",
+      "version": 18,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "a1130c1e74e320da15baaebf61f81806d12348bc562bd6e706bf0cc3ede7738b",
+      "repo_path": "supabase/functions/export-jobs-runner",
+      "status": "deployed_source_recovered",
+      "recovered_at": "2026-12-09",
+      "byte_identity_proven": false,
+      "note": "Same shape as org-deletion-runner: service_role client, zero caller authorization. Bounded by claim_next_export_job. org_export_jobs holds 0 rows and the org-exports bucket is private. Exports organization_identity_providers with select('*'), which carries client_secret_encrypted. No cron job invokes it."
+    },
+    {
+      "slug": "fetch-stock-prices",
+      "version": 17,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "0880aed52ca0de51cad347800914c49be393fbe11fa42eec795775870ea36199",
+      "repo_path": "supabase/functions/fetch-stock-prices",
+      "status": "deployed_source_recovered",
+      "recovered_at": "2026-12-09",
+      "byte_identity_proven": false,
+      "note": "No database access and no service_role. Superseded by yahoo-chart-proxy. Returns `price: 0` when a fetch fails, which is a financial landmine for any consumer that does not check the error field."
+    },
+    {
+      "slug": "article-extract",
+      "version": 14,
+      "verify_jwt": true,
+      "entrypoint_origin": "local",
+      "ezbr_sha256": "4edbb9a517da2c38e49cf578fdd001ed6d17bd7dd723dacd4628bc6d55169a31",
+      "repo_path": "supabase/functions/article-extract",
+      "status": "deployed_source_recovered",
+      "recovered_at": "2026-12-09",
+      "byte_identity_proven": true,
+      "byte_identity_evidence": "Recovered source is byte-identical (11662 bytes, LF-normalised) to git 567778f6:supabase/functions/article-extract/index.ts, an independent copy. Commit 8f80309a deleted it from the repo when the reader moved to netlify/functions/article-extract.mjs, which is what src/hooks/useArticle.ts actually calls.",
+      "note": "ORPHANED DEPLOYMENT. Superseded by the Netlify function; nothing in the app calls this one. Still holds a service_role key and fetches caller-named URLs. Its SSRF guard checks only the initial host and then follows redirects, so a public host can redirect it inward. Recommend deleting the deployment."
+    },
+    {
+      "slug": "attention",
+      "verify_jwt": null,
+      "repo_path": "supabase/functions/attention",
+      "status": "repo_only_undeployed"
+    },
+    {
+      "slug": "auto-archive",
+      "verify_jwt": null,
+      "repo_path": "supabase/functions/auto-archive",
+      "status": "repo_only_undeployed"
+    },
+    {
+      "slug": "holdings-api",
+      "verify_jwt": null,
+      "repo_path": "supabase/functions/holdings-api",
+      "status": "repo_only_undeployed",
+      "note": "Never deployed; holdings_api_keys holds 0 rows. Founder decision queue item 8 asks whether it should exist at all."
+    },
+    {
+      "slug": "holdings-sftp-sync",
+      "verify_jwt": null,
+      "repo_path": "supabase/functions/holdings-sftp-sync",
+      "status": "repo_only_undeployed"
+    }
+  ]
+}

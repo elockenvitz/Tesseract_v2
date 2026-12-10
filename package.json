@@ -35,6 +35,7 @@
     "guard:types:new": "node scripts/typecheck-new-diagnostics.mjs",
     "guard:types:accept": "node scripts/typecheck-new-diagnostics.mjs --accept",
     "guard:edge": "node scripts/edge-new-diagnostics.mjs",
+    "guard:edge-inventory": "node scripts/edge-deploy-inventory.mjs",
     "guard:edge:accept": "node scripts/edge-new-diagnostics.mjs --accept",
     "guard:ci": "node scripts/ci-integrity.mjs",
     "sec:edge-authz": "node scripts/edge-authz-guard.mjs",
