@@ -254,7 +254,16 @@ serve(async (req) => {
 
     // deno-dom is not a full DOM; Readability is defensive but not infinitely
     // so, and a throw here means "this page did not extract", not a 500.
-    const article = new Readability(doc as unknown as Document, { charThreshold: 250 }).parse()
+    // `Document` was the cast in the deployed bundle. It is a DOM lib type
+    // and the Deno typecheck carries no DOM lib, so it resolved to nothing:
+    // TS2304, "Cannot find name 'Document'". Taking the type from
+    // Readability's own constructor says the same thing and resolves. This is
+    // a TYPE expression only -- casts are erased before anything runs, so the
+    // behaviour is identical to what is deployed.
+    const article = new Readability(
+      doc as unknown as ConstructorParameters<typeof Readability>[0],
+      { charThreshold: 250 },
+    ).parse()
 
     const text = (article?.textContent ?? '').replace(/\s+/g, ' ').trim()
     if (!article || text.length < 400) {

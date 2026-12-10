@@ -189,8 +189,8 @@
       "repo_path": "supabase/functions/article-extract",
       "status": "deployed_source_recovered",
       "recovered_at": "2026-12-09",
-      "byte_identity_proven": true,
-      "byte_identity_evidence": "Recovered source is byte-identical (11662 bytes, LF-normalised) to git 567778f6:supabase/functions/article-extract/index.ts, an independent copy. Commit 8f80309a deleted it from the repo when the reader moved to netlify/functions/article-extract.mjs, which is what src/hooks/useArticle.ts actually calls.",
+      "byte_identity_proven": "at recovery only",
+      "byte_identity_evidence": "Recovered source WAS byte-identical (11662 bytes, LF-normalised) to git 567778f6:supabase/functions/article-extract/index.ts, an independent copy, and that form is preserved in git at the recovery commit. Commit 8f80309a deleted it from the repo when the reader moved to netlify/functions/article-extract.mjs, which is what src/hooks/useArticle.ts actually calls. NOT byte-identical at HEAD any more: one TYPE-ONLY edit replaced the cast to the DOM lib type `Document`, which the Deno typecheck cannot resolve, with ConstructorParameters<typeof Readability>[0]. A cast is erased before anything runs, so the deployed behaviour is unchanged.",
       "note": "ORPHANED DEPLOYMENT. Superseded by the Netlify function; nothing in the app calls this one. Still holds a service_role key and fetches caller-named URLs. Its SSRF guard checks only the initial host and then follows redirects, so a public host can redirect it inward. Recommend deleting the deployment."
     },
     {
