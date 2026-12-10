@@ -11,6 +11,7 @@ import { ArrowLeft, Building2, Users, Briefcase, Database, Eye, Clock, Activity,
 import { OpsPilotPanel } from './OpsPilotPanel'
 import { clsx } from 'clsx'
 import { supabase } from '../../lib/supabase'
+import { countPositionsBySnapshot } from '../../lib/services/holdings-position-counts'
 import { useMorphSession } from '../../hooks/useMorphSession'
 import { useToast } from '../../components/common/Toast'
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
@@ -183,7 +184,7 @@ export function OpsClientDetailPage() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('portfolio_holdings_snapshots')
-        .select('portfolio_id, snapshot_date, source, total_positions')
+        .select('id, portfolio_id, snapshot_date, source, total_positions')
         .eq('organization_id', orgId!)
         .order('snapshot_date', { ascending: false })
         .limit(100)
@@ -193,7 +194,15 @@ export function OpsClientDetailPage() {
       for (const row of data || []) {
         if (!latest.has(row.portfolio_id)) latest.set(row.portfolio_id, row)
       }
-      return Array.from(latest.values())
+      const rows = Array.from(latest.values())
+
+      // Counted from the position rows rather than read from
+      // total_positions, which is written once at ingestion and is NOT
+      // maintained when an executed trade adds or removes a position. Three
+      // production snapshots already disagree with their own rows. See
+      // holdings-position-counts.ts.
+      const counts = await countPositionsBySnapshot(rows.map((r) => r.id), orgId!)
+      return rows.map((r) => ({ ...r, position_count: counts.get(r.id) ?? 0 }))
     },
     enabled: !!orgId,
   })
@@ -785,7 +794,7 @@ export function OpsClientDetailPage() {
                 <div className="text-xs text-right min-w-0 break-words">
                   {hs ? (
                     <>
-                      <p className="text-gray-600 dark:text-gray-400">{hs.total_positions} positions</p>
+                      <p className="text-gray-600 dark:text-gray-400">{hs.position_count} positions</p>
                       <p className="text-gray-400">Last: {hs.snapshot_date} ({hs.source})</p>
                     </>
                   ) : (
@@ -825,7 +834,7 @@ export function OpsClientDetailPage() {
                           <td className="px-3 py-2 text-gray-900 font-medium dark:text-white">{portfolio?.name || 'Unknown'}</td>
                           <td className="px-3 py-2 text-gray-600 dark:text-gray-400">{hs.snapshot_date}</td>
                           <td className="px-3 py-2"><span className="px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 text-[10px] dark:text-gray-400 dark:bg-gray-800">{hs.source}</span></td>
-                          <td className="px-3 py-2 text-right text-gray-600 dark:text-gray-400">{hs.total_positions}</td>
+                          <td className="px-3 py-2 text-right text-gray-600 dark:text-gray-400">{hs.position_count}</td>
                         </tr>
                       )
                     })}
