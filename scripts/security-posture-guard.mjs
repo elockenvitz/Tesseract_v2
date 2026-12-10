@@ -96,6 +96,60 @@ const isReviewed = (e) => e?.status === 'reviewed'
  * @param {(p: string) => {exists: boolean, executable: boolean}} input.testEvidence
  * @param {number} input.nowMs
  */
+/**
+ * Does this acknowledgement still cover what is actually deployed?
+ *
+ * ── Why this is not `ack.version === fn.version` any more ────────────────
+ *
+ * It was, and the idea behind it was right: an acknowledgement is a review of
+ * a specific artifact, so a redeploy should expire it. The field was wrong.
+ *
+ * MEASURED, 2026-12-10, by diffing the 2026-11-29 capture against a fresh one:
+ *
+ *   16 of 16 functions had their `version` increase, 14 of them by exactly 5
+ *   14 of 16 had an IDENTICAL `updated_at`, to the millisecond
+ *   14 of 16 had an IDENTICAL `ezbr_sha256`
+ *
+ * So the deployed bundle did not change for those 14, and their deploy
+ * timestamps did not move, but the version number advanced anyway. `version`
+ * is not an identifier of the deployed artifact; it counts something else.
+ *
+ * The consequence was not theoretical. Refreshing the capture turned 11
+ * acknowledgements stale at once and the guard reported 11 A3 ERRORs claiming
+ * functions had been deployed outside the gated workflow with no
+ * acknowledgement -- none of which had been deployed at all. A check that
+ * cries wolf on eleven untouched functions teaches its reader to skip the
+ * section, which costs more than the check was ever worth.
+ *
+ * `ezbr_sha256` is the content hash of the deployed bundle. It changes if and
+ * only if the code changes, which is exactly the condition an acknowledgement
+ * should expire on. Pin on that.
+ *
+ * A `version`-only pin still works, so no existing entry silently stops being
+ * honoured, but it is reported so it gets migrated. Returning a reason rather
+ * than a boolean so the caller can say WHICH pin matched.
+ */
+export function ackCovers(ack, fn) {
+  if (!ack) return { covers: false, pin: 'none' }
+  if (!fn) return { covers: false, pin: 'not-deployed' }
+
+  if (typeof ack.bundle_sha256 === 'string' && ack.bundle_sha256.length > 0) {
+    return {
+      covers: ack.bundle_sha256 === fn.ezbr_sha256,
+      pin: 'bundle_sha256',
+    }
+  }
+
+  if (typeof ack.version === 'number') {
+    return { covers: ack.version === fn.version, pin: 'version-only' }
+  }
+
+  // No pin at all is a STANDING decision, e.g. "verify_jwt must be false for
+  // an OAuth redirect target" -- true of the function's nature, not of one
+  // build. Those are deliberate and stay.
+  return { covers: true, pin: 'standing' }
+}
+
 export function evaluatePosture(input) {
   const {
     capture,
@@ -122,6 +176,11 @@ export function evaluatePosture(input) {
   const edgeEx = ex.edge ?? {}
   const bySlug = (list, slug) => (list ?? []).filter((e) => e.slug === slug)
 
+  // Acknowledgements used to be pinned to `version`, so that a redeploy would
+  // expire the review and force a fresh look. Pinning on the right idea, wrong
+  // field. See ackCovers for what the measurement showed.
+  const pinnedOnVersionOnly = []
+
   // ── A. EDGE DEPLOYMENT DRIFT ───────────────────────────────────────────
   const deployed = capture.edgeFunctions ?? []
   const deployedSlugs = new Set(deployed.map((f) => f.slug))
@@ -131,8 +190,11 @@ export function evaluatePosture(input) {
 
     // A1 — deployed with no reviewed authorization model at all.
     if (!entry) {
-      const ack = bySlug(edgeEx.deployedNotInRepo, fn.slug)
-        .find((e) => e.version === fn.version)
+      const ack = bySlug(edgeEx.deployedNotInRepo, fn.slug).find((e) => {
+        const r = ackCovers(e, fn)
+        if (r.covers && r.pin === 'version-only') pinnedOnVersionOnly.push(`deployedNotInRepo:${e.slug}`)
+        return r.covers
+      })
       if (ack) {
         acknowledged.push(`[A1] ${fn.slug} v${fn.version}: deployed, no source in supabase/functions/ and no registry entry — ${ack.status}`)
       } else {
@@ -160,10 +222,15 @@ export function evaluatePosture(input) {
       }
     }
 
-    // A3 — provenance. Pinned to the version, so a redeploy expires the
-    // acknowledgement and forces a fresh look.
+    // A3 — provenance. Pinned to the deployed BUNDLE HASH, so a redeploy
+    // expires the acknowledgement and forces a fresh look, while a version
+    // number that moves on its own does not. See ackCovers.
     if (fn.provenance !== 'ci') {
-      const ack = bySlug(edgeEx.cliProvenance, fn.slug).find((e) => e.version === fn.version)
+      const ack = bySlug(edgeEx.cliProvenance, fn.slug).find((e) => {
+        const r = ackCovers(e, fn)
+        if (r.covers && r.pin === 'version-only') pinnedOnVersionOnly.push(`cliProvenance:${e.slug}`)
+        return r.covers
+      })
       if (ack) {
         acknowledged.push(`[A3] ${fn.slug} v${fn.version}: built outside the gated workflow (${fn.provenance}) — ${ack.status}`)
       } else if (deployAllowlist.has(fn.slug)) {
@@ -254,8 +321,26 @@ export function evaluatePosture(input) {
       else if (section === 'cliProvenance' && fn.provenance === 'ci') why = 'it now has ci provenance'
       else if (section === 'gatewayPublic' && fn.verify_jwt === true) why = 'verify_jwt is now true'
       else if (section === 'deployedNotInRepo' && registry[e.slug]) why = 'it is now in the registry'
-      else if (typeof e.version === 'number' && fn && e.version !== fn.version) {
-        why = `the deployed version moved ${e.version} -> ${fn.version}, so the acknowledgement has expired`
+      else if (
+        typeof e.bundle_sha256 === 'string' &&
+        fn &&
+        e.bundle_sha256 !== fn.ezbr_sha256
+      ) {
+        why =
+          `the deployed BUNDLE changed (${e.bundle_sha256.slice(0, 12)} -> ` +
+          `${String(fn.ezbr_sha256).slice(0, 12)}), so the acknowledgement has expired`
+      } else if (
+        typeof e.version === 'number' &&
+        typeof e.bundle_sha256 !== 'string' &&
+        fn &&
+        e.version !== fn.version
+      ) {
+        // Still reported, but no longer stated as an expiry: a moved version
+        // number does not mean the code changed. See ackCovers.
+        why =
+          `it is pinned to version ${e.version} and the deployed version now reads ${fn.version}. ` +
+          `A version number moves on its own, so this may not be a redeploy -- repin on ` +
+          `bundle_sha256 (${String(fn.ezbr_sha256).slice(0, 12)}) and re-review only if the hash differs`
       }
       if (why) {
         warnings.push(
@@ -411,6 +496,17 @@ export function evaluatePosture(input) {
     }
   }
   const stale = reasons.length > 0 ? reasons.join('; ') : null
+
+  // Surfaced, not silently honoured. A version-only pin still works, so
+  // migrating is not urgent, but it is the pin that produced 11 false A3
+  // errors from a capture refresh, so it should not sit unnoticed either.
+  if (pinnedOnVersionOnly.length > 0) {
+    warnings.push(
+      `[A7] ${pinnedOnVersionOnly.length} acknowledgement(s) are pinned to \`version\`, which moves ` +
+        `WITHOUT a redeploy (measured: 14 of 16 functions kept an identical bundle hash while every ` +
+        `version advanced). Repin on \`bundle_sha256\`: ${[...new Set(pinnedOnVersionOnly)].join(', ')}`,
+    )
+  }
 
   return {
     findings,
