@@ -372,7 +372,10 @@ export const SITES = {
   // useWorkflowQueries.ts::workflows::fk-filtered was here, 4 sites. The file
   // is deleted -- zero importers, and it queried `investment_themes`, which
   // does not exist in production. Four reviewed sites fewer to review.
-  'src/pages/WorkflowsPage_backup.tsx::workflows::pk-filtered': 2,
+  // WorkflowsPage_backup.tsx::workflows::pk-filtered was here, 2 sites. The
+  // file is deleted: 753 lines, zero importers, and it exported a second
+  // `WorkflowsPage` shadowing the real one next to it. Two reviewed sites
+  // fewer, and nobody has to wonder which of the two pages is live.
   'src/pages/WorkflowsPage.tsx::workflows::fk-filtered': 4,
   'src/pages/WorkflowsPage.tsx::workflows::pk-filtered': 5,
 }
