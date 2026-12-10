@@ -13,11 +13,17 @@
  *
  * ── What it does not need ─────────────────────────────────────────────────
  *
- * No migration. `price_history_cache` is already
- * `UNIQUE (symbol, date)` with the exact shape required, and it carries no
- * `organization_id` — a closing price is not tenant data, it is a market fact
- * keyed by symbol. So this is an INSERT-only backfill against an existing
- * table, and re-running it is safe by construction.
+ * No migration. `price_history_cache` carries no `organization_id` — a closing
+ * price is not tenant data, it is a market fact keyed by symbol. So this is an
+ * INSERT-only backfill against an existing table, and re-running it is safe by
+ * construction.
+ *
+ * CORRECTION, 2026-12-10: this paragraph used to say the table is
+ * `UNIQUE (symbol, date)` "with the exact shape required". It is not, and has
+ * not been since migration 20261203020000 was applied to production. See the
+ * header of `upsert` below — the stale assumption is what broke this job for
+ * five days, so the sentence that carried it is corrected here rather than
+ * deleted.
  *
  * ── Provider ──────────────────────────────────────────────────────────────
  *
@@ -47,8 +53,18 @@
  *   node scripts/backfill-price-history.mjs --apply --range=2y
  */
 
+import { partitionSettled } from './lib/bar-settlement.mjs'
+
 const APPLY = process.argv.includes('--apply')
 const RANGE = (process.argv.find(a => a.startsWith('--range=')) ?? '--range=1y').split('=')[1]
+
+/**
+ * ONE clock reading for the whole run. Two `new Date()` calls across a loop
+ * that paces itself 250ms per symbol is a real race at the settlement
+ * boundary: the first symbols would be judged unsettled and the last settled,
+ * in the same run, for the same bar.
+ */
+const NOW = new Date()
 
 /**
  * Two credential paths, because this writes market data shared by every
@@ -238,30 +254,97 @@ async function fetchOne(symbol, range) {
   return { rows }
 }
 
+/**
+ * ── Why there is no conflict TARGET any more ──────────────────────────────
+ *
+ * This used to say `on conflict (symbol, date) do update` on the SQL path and
+ * `?on_conflict=symbol,date` with `resolution=merge-duplicates` on the REST
+ * path, both naming the table's `UNIQUE (symbol, date)`.
+ *
+ * That constraint no longer exists. Migration 20261203020000 replaced it with
+ *
+ *   create unique index price_history_cache_symbol_date_basis_key
+ *     on price_history_cache (symbol, date, coalesce(price_basis, 'unknown'))
+ *
+ * which is the right CONSTRAINT -- it lets two adjustment bases coexist while
+ * still colliding unlabelled rows -- and is impossible to name as a conflict
+ * target through PostgREST. `on_conflict` takes column names, and Postgres
+ * will not infer an index whose third key is an EXPRESSION from a bare column
+ * list. So every write became:
+ *
+ *   42P10  there is no unique or exclusion constraint matching the
+ *          ON CONFLICT specification
+ *
+ * Measured consequence: this job failed on every run from 2026-12-08, the
+ * newest bar in price_history_cache was 2026-12-04 and the newest row was
+ * written 2026-12-05 03:11 UTC. Five days with no market data.
+ *
+ * ── Why DO NOTHING rather than restoring a target ────────────────────────
+ *
+ * Insert-only is not a concession here, it is the behaviour this codebase's
+ * own financial rules ask for. Yahoo adjusts its daily history RETROACTIVELY
+ * after a split: re-fetching a year and overwriting what is stored silently
+ * restates history onto a basis nobody declared, which is exactly the defect
+ * `price_basis` was added to prevent and exactly how NOW and BKNG came to sit
+ * on a pre-split basis against post-split closes. A stored close is a dated
+ * observation. This job's job is to add the ones that are missing.
+ *
+ * The cost, stated rather than buried: a close stored wrongly can no longer
+ * be corrected by re-running this. Correcting one is now a deliberate act
+ * with a reason attached, which is the right shape for a financial record.
+ *
+ * Both credential paths use the same semantics on purpose, so the service-role
+ * path cannot quietly behave differently from the management one.
+ */
 async function upsert(rows) {
   if (USE_MGMT) {
-    // Same conflict target as the REST path: the table's existing
-    // UNIQUE (symbol, date). DO UPDATE so a re-run refreshes rather than
-    // erroring, which is what makes this safe to run repeatedly.
     const values = rows
       .map(r => `(${lit(r.symbol)}, ${lit(r.date)}::date, ${lit(r.close)}, ${lit(r.source)})`)
       .join(',')
+    // No target: `do nothing` with no inference clause is satisfied by ANY
+    // unique index, so it keeps working when the key changes shape again.
     await sql(`
       insert into public.price_history_cache (symbol, date, close, source)
       values ${values}
-      on conflict (symbol, date) do update
-        set close = excluded.close, source = excluded.source`)
+      on conflict do nothing`)
     return
   }
-  // on_conflict on the existing unique key. merge-duplicates so a re-run
-  // refreshes rather than erroring — the table already guarantees one row per
-  // symbol per day.
-  const r = await rest('price_history_cache?on_conflict=symbol,date', {
+  // `resolution=ignore-duplicates` with NO `on_conflict` parameter makes
+  // PostgREST emit a bare `ON CONFLICT DO NOTHING`, which infers nothing and
+  // therefore cannot be broken by a change to which index enforces uniqueness.
+  const r = await rest('price_history_cache', {
     method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
     body: JSON.stringify(rows),
   })
   if (!r.ok) throw new Error(`write failed: ${r.status} ${await r.text()}`)
+}
+
+/**
+ * How many rows the table holds right now.
+ *
+ * Needed because the old success criterion was a lie by construction: it
+ * counted rows FETCHED from the provider as "rows written", so a run that
+ * inserted nothing at all still printed a large number and exited 0. With
+ * insert-only semantics that matters more, not less -- a correct run on a
+ * quiet day legitimately inserts very few rows, and the only way to tell that
+ * apart from a run that wrote nothing is to measure.
+ */
+async function rowCount() {
+  if (USE_MGMT) {
+    const out = await sql('select count(*)::bigint as n from public.price_history_cache')
+    const n = Number(out?.[0]?.n ?? out?.[0]?.count ?? NaN)
+    return Number.isFinite(n) ? n : null
+  }
+  const r = await rest('price_history_cache?select=id', {
+    method: 'HEAD',
+    headers: { Prefer: 'count=exact', Range: '0-0' },
+  })
+  if (!r.ok) return null
+  // Content-Range is `0-0/51740`, or `*/51740` when the range is empty.
+  const total = (r.headers.get('content-range') ?? '').split('/')[1]
+  const n = Number(total)
+  return Number.isFinite(n) ? n : null
 }
 
 const main = async () => {
@@ -271,8 +354,12 @@ const main = async () => {
   console.log(`range                         : ${RANGE}`)
   console.log(`mode                          : ${APPLY ? 'APPLY' : 'dry run (writes nothing)'}`)
 
+  const before = APPLY ? await rowCount() : null
+  if (APPLY) console.log(`rows in table before          : ${before ?? 'unreadable'}`)
+
   let fetched = 0
-  let written = 0
+  let offered = 0
+  let heldBack = 0
   const failures = []
 
   for (const symbol of symbols) {
@@ -282,35 +369,68 @@ const main = async () => {
       continue
     }
     fetched += 1
-    if (APPLY) {
+
+    // The current session's bar is withheld until the close has settled,
+    // because the write is insert-only and a partial print would be permanent.
+    const { settled, withheld } = partitionSettled(rows, NOW)
+    heldBack += withheld.length
+
+    if (APPLY && settled.length > 0) {
       // Chunked: a 500-name book at 251 days is 125k rows in one body.
       // 150, not 500: the Management API gateway 502s on larger statements.
       const CHUNK = USE_MGMT ? 150 : 500
-      for (let i = 0; i < rows.length; i += CHUNK) {
-        await upsert(rows.slice(i, i + CHUNK))
+      for (let i = 0; i < settled.length; i += CHUNK) {
+        await upsert(settled.slice(i, i + CHUNK))
         // Paced. The Management API throttles aggressively and a backfill that
         // trips it repeatedly is slower than one that never does.
         if (USE_MGMT) await new Promise(r => setTimeout(r, 400))
       }
     }
-    written += rows.length
+    offered += settled.length
     // Deliberate pacing. §5b records 8/8 rapid calls returning 200 and also
     // that this endpoint is a bot-block risk; hammering it is how that risk
     // becomes an outage.
     await new Promise(r => setTimeout(r, 250))
   }
 
+  const after = APPLY ? await rowCount() : null
+  const inserted = (before != null && after != null) ? after - before : null
+
   console.log(`symbols fetched               : ${fetched}`)
-  console.log(`rows ${APPLY ? 'written' : 'that would be written'}         : ${written}`)
+  console.log(`bars offered to the database  : ${offered}`)
+  console.log(`bars withheld (unsettled)     : ${heldBack}`)
+  if (APPLY) {
+    console.log(`rows in table after           : ${after ?? 'unreadable'}`)
+    console.log(`rows NEWLY INSERTED           : ${inserted ?? 'unmeasurable'}`)
+  }
   console.log(`symbols failed                : ${failures.length}`)
   for (const f of failures.slice(0, 20)) console.log(`  ${f}`)
 
-  // Positive proof of work. Zero rows against a non-empty symbol list means
-  // the provider blocked us or the query returned nothing — either way this
-  // did not do its job, and exiting 0 would report otherwise.
-  if (symbols.length > 0 && written === 0) {
-    console.error('FAIL: symbols to backfill but zero rows produced. The provider or the query is broken.')
+  /**
+   * ── Why the success criterion is two tests, not one ──────────────────────
+   *
+   * This used to be `written === 0`, where `written` counted rows FETCHED FROM
+   * THE PROVIDER. That is not proof of work, it is proof of a download: a run
+   * whose every write was rejected still printed a five-figure number and
+   * exited 0. It did exactly that from 2026-12-08 on the SQL path, and would
+   * have done so silently had PostgREST not returned a hard error.
+   *
+   * So: the provider test (did we get data at all) stays, and a second test on
+   * the DATABASE's own row count is added. Insert-only means a correct run on a
+   * day whose bars are already stored legitimately inserts zero rows, so a zero
+   * delta is a warning rather than a failure -- but it is PRINTED, every time,
+   * which is the thing that was missing.
+   */
+  if (symbols.length > 0 && offered === 0) {
+    console.error('FAIL: symbols to backfill but zero settled bars produced. The provider or the query is broken.')
     process.exit(1)
+  }
+  if (APPLY && (before == null || after == null)) {
+    console.error('FAIL: could not read the table row count, so this run cannot show it wrote anything.')
+    process.exit(1)
+  }
+  if (APPLY && inserted === 0) {
+    console.log('NOTE: zero new rows. Expected when every settled bar in range is already stored.')
   }
   console.log('PASS')
 }

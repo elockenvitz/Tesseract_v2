@@ -119,7 +119,8 @@
       "entrypoint_origin": "ci",
       "ezbr_sha256": "b957f15858edc12b01c8c729a65ef4408c8e978429c2b28e94cb92b9b107f9ac",
       "repo_path": "supabase/functions/yahoo-chart-proxy",
-      "status": "deployed_in_git"
+      "status": "deployed_in_git",
+      "note": "2026-12-10: the DEPLOYED build's price_history_cache gap-fill is dead and silent. It upserts with onConflict 'symbol,date', naming a UNIQUE (symbol, date) that migration 20261203020000 replaced with a unique index over the expression coalesce(price_basis,'unknown') -- which Postgres will not infer from a bare column list. Every call returns 42P10 and a console.warn swallows it. Measured: the newest row in price_history_cache was written 2026-12-05 03:11 UTC. The repository drops the conflict target (ON CONFLICT DO NOTHING infers nothing, so it cannot break this way again) and relabels the log line DEAD. The chart response itself is unaffected, so this is a silent data-freshness loss and not a user-visible error. It is on the deploy allowlist, so the fix needs a deploy-edge-function dispatch; the nightly job's identical bug is fixed by merging alone, because CI runs the script from main."
     },
     {
       "slug": "sso-token-exchange",
