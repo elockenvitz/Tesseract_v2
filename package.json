@@ -44,6 +44,7 @@
     "guard:holdings": "node scripts/holdings-collapse-audit.mjs",
     "guard:relations": "node scripts/frontend-relation-audit.mjs",
     "guard:relations:inject": "node scripts/frontend-relation-audit.mjs --inject",
+    "audit:unreached": "node scripts/unreached-modules.mjs",
     "test:migration-gates": "node scripts/test-apply-migration-gates.mjs",
     "test:migration-price-basis": "node scripts/test-price-basis-migration.mjs",
     "test:migration-security-master": "node scripts/test-security-master-migration.mjs",
