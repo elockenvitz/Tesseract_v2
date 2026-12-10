@@ -18,6 +18,7 @@ import {
   nextBaseline,
   isRuntimeCritical,
   describeFingerprint,
+  describeDiagnostic,
   normalizeMessagePaths,
   RUNTIME_CRITICAL_CODES,
 } from '../lib/ts-diagnostics.mjs'
@@ -303,6 +304,76 @@ describe('a ReferenceError can never be laundered into the backlog', () => {
     expect(isRuntimeCritical('TS2339')).toBe(false)
     expect(isRuntimeCritical('TS18048')).toBe(false)
     expect(RUNTIME_CRITICAL_CODES).toContain('TS2304')
+  })
+})
+
+/**
+ * A verdict carries TWO shapes and they are easy to confuse:
+ *
+ *   verdict.added     fingerprint STRINGS  -> describeFingerprint
+ *   verdict.critical  diagnostic OBJECTS   -> describeDiagnostic
+ *
+ * On 2026-12-09 the Edge runner called describeFingerprint on a critical
+ * entry. `fp.split is not a function` took the entire gate down with a
+ * TypeError the first time a runtime-critical diagnostic actually appeared --
+ * and the gate had been proven non-vacuous for added and for removed, because
+ * those were the branches a test had ever reached. The critical branch only
+ * runs on failure, which is precisely how it shipped broken.
+ *
+ * These tests pin the two shapes so the mix-up cannot come back silently.
+ */
+describe('the two verdict shapes stay distinguishable', () => {
+  it('critical holds diagnostic objects, not fingerprint strings', () => {
+    const v = compareToBaseline([diag('src/a.ts', 7, 'TS2304', "Cannot find name 'x'.")], {})
+    expect(v.critical).toHaveLength(1)
+    expect(typeof v.critical[0]).toBe('object')
+    expect(v.critical[0]).toMatchObject({ file: 'src/a.ts', code: 'TS2304' })
+    // The thing that crashed: a string method on an object.
+    expect(typeof v.critical[0].split).toBe('undefined')
+  })
+
+  it('added holds fingerprint strings, not objects', () => {
+    const v = compareToBaseline([diag('src/a.ts', 7, 'TS2345', 'Argument A.')], {})
+    expect(v.added).toHaveLength(1)
+    expect(typeof v.added[0]).toBe('string')
+  })
+
+  it('describeDiagnostic renders an object without throwing', () => {
+    const line = describeDiagnostic({
+      file: 'supabase/functions/x/index.ts',
+      line: 12,
+      column: 5,
+      code: 'TS2304',
+      message: "Cannot find name 'Deno'.",
+    })
+    expect(line).toBe("supabase/functions/x/index.ts(12,5): TS2304: Cannot find name 'Deno'.")
+  })
+
+  it('describeDiagnostic omits the position when there is none', () => {
+    expect(describeDiagnostic({ file: 'a.ts', code: 'TS1', message: 'm' })).toBe('a.ts: TS1: m')
+  })
+
+  it('describeDiagnostic renders every critical entry a real verdict produces', () => {
+    // The actual regression: walk the list the reporting loop walks.
+    const v = compareToBaseline(
+      [
+        diag('src/a.ts', 1, 'TS2304', "Cannot find name 'a'."),
+        diag('src/b.ts', 2, 'TS2552', "Cannot find name 'b'."),
+      ],
+      {},
+    )
+    expect(v.critical).toHaveLength(2)
+    for (const d of v.critical) {
+      expect(() => describeDiagnostic(d)).not.toThrow()
+      expect(describeDiagnostic(d)).toContain('Cannot find name')
+    }
+  })
+
+  it('describeFingerprint on a critical entry is the mistake that was made', () => {
+    // Kept as an explicit assertion so nobody "simplifies" the two call sites
+    // back into one.
+    const v = compareToBaseline([diag('src/a.ts', 1, 'TS2304', 'x')], {})
+    expect(() => describeFingerprint(v.critical[0])).toThrow(TypeError)
   })
 })
 

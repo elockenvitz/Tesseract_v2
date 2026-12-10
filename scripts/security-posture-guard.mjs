@@ -105,6 +105,10 @@ export function evaluatePosture(input) {
     sourceCommitMs,
     testEvidence,
     nowMs,
+    // slug -> ms when its source was RECOVERED from the deployed bundle.
+    // See the A4 block for why this is the one case where a newer source
+    // commit does not mean an undeployed change.
+    recoveredAtMs = {},
     // Checks whose INPUT was unusable, so they did not run. They make the
     // result UNVERIFIED, never PASS: "nothing was found" and "nothing could
     // look" must not print the same way.
@@ -187,7 +191,33 @@ export function evaluatePosture(input) {
     // is what this check is for. The margin is reported, so a reader can judge
     // a borderline case instead of trusting the threshold.
     const srcMs = sourceCommitMs[fn.slug]
-    if (typeof srcMs === 'number' && srcMs - fn.updated_at > UNDEPLOYED_GRACE_MS) {
+
+    // RECOVERED SOURCE is the one case where a newer commit does NOT mean an
+    // undeployed change. On 2026-12-09 six functions were found live with no
+    // repository source at all, and were recovered FROM the deployed bundle.
+    // Their commit date is the day of recovery while their deployed build is
+    // months old, so A4 reported a 289-day drift on source that is, by
+    // construction, exactly what production is running. That finding is
+    // false, and a check that sits permanently and wrongly red stops being
+    // read — which costs more than the check is worth.
+    //
+    // The exemption is narrow and expires by itself: it holds only while the
+    // newest source commit IS the recovery. Commit any edit to a recovered
+    // function and srcMs moves past recovered_at, so A4 fires again — and
+    // correctly, because an edit to a deployed function that has not been
+    // redeployed is exactly an undeployed change.
+    const recoveredMs = recoveredAtMs[fn.slug]
+    if (
+      typeof srcMs === 'number' &&
+      typeof recoveredMs === 'number' &&
+      srcMs <= recoveredMs + UNDEPLOYED_GRACE_MS
+    ) {
+      acknowledged.push(
+        `[A4] ${fn.slug}: source was RECOVERED from the deployed bundle on ` +
+        `${new Date(recoveredMs).toISOString().slice(0, 10)}, so the newer commit date is the ` +
+        `recovery itself, not an undeployed change. Any later edit re-arms this check.`,
+      )
+    } else if (typeof srcMs === 'number' && srcMs - fn.updated_at > UNDEPLOYED_GRACE_MS) {
       const days = Math.floor((srcMs - fn.updated_at) / 86_400_000)
       findings.push(
         `[A4] ${fn.slug}: committed source is NEWER than the deployed build by ~${days} day(s) ` +
@@ -529,6 +559,26 @@ function main() {
     }
   }
 
+  // Which functions had their source recovered from the deployed bundle, and
+  // when. Read from the deployed inventory rather than kept as a second list
+  // here, because two lists that must agree eventually do not.
+  const recoveredAtMs = {}
+  const INVENTORY = join(FUNCTIONS_DIR, 'deployed-inventory.json')
+  if (existsSync(INVENTORY)) {
+    try {
+      const inv = JSON.parse(readFileSync(INVENTORY, 'utf8'))
+      for (const fn of inv.functions ?? []) {
+        if (fn.status !== 'deployed_source_recovered' || !fn.recovered_at) continue
+        const ms = Date.parse(fn.recovered_at)
+        if (Number.isFinite(ms)) recoveredAtMs[fn.slug] = ms
+      }
+    } catch {
+      // A malformed inventory must not turn A4 off for everything; leaving
+      // the map empty means every function is judged normally, which is the
+      // stricter of the two outcomes.
+    }
+  }
+
   const testEvidence = (p) => {
     const abs = join(ROOT, p)
     if (!existsSync(abs) || !statSync(abs).isFile()) return { exists: false, executable: false }
@@ -548,6 +598,7 @@ function main() {
     registry,
     deployAllowlist,
     sourceCommitMs,
+    recoveredAtMs,
     testEvidence,
     nowMs: Date.now(),
     unavailable: [

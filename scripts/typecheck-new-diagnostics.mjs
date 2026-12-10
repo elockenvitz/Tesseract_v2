@@ -33,6 +33,7 @@ import {
   isFailure,
   nextBaseline,
   describeFingerprint,
+  describeDiagnostic,
   RUNTIME_CRITICAL_CODES,
 } from './lib/ts-diagnostics.mjs'
 import { parseTscOutput, assessTscCompletion } from './lib/tsc-report.mjs'
@@ -210,7 +211,7 @@ function main() {
   if (v.critical.length > 0) {
     console.error(`\n  ${v.critical.length} RUNTIME-CRITICAL diagnostic(s). The program is broken, not under-typed:`)
     for (const d of v.critical) {
-      console.error(`    ${d.file}(${d.line},${d.column}): ${d.code}: ${d.message}`)
+      console.error(`    ${describeDiagnostic(d)}`)
     }
   }
 

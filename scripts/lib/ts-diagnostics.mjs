@@ -329,6 +329,31 @@ export function describeFingerprint(fp) {
 }
 
 /**
+ * Human-readable form of a DIAGNOSTIC OBJECT, for the failure report.
+ *
+ * Two different shapes live in a verdict and they are easy to confuse:
+ *
+ *   verdict.added     fingerprint STRINGS  -> describeFingerprint
+ *   verdict.critical  diagnostic OBJECTS   -> describeDiagnostic
+ *
+ * `critical` is built by filtering `current`, so it keeps line and column;
+ * `added` is a set difference over fingerprints, which deliberately drop them
+ * so a diagnostic moving down a file is not reported as new.
+ *
+ * This function exists because that distinction was got wrong: the Edge runner
+ * called describeFingerprint on a critical ENTRY, and `fp.split is not a
+ * function` took the whole gate down with a TypeError the first time a
+ * runtime-critical diagnostic actually appeared. The gate had been proven
+ * non-vacuous for added and removed, and the critical branch had never once
+ * executed. A reporting path that only runs on failure is exactly the path
+ * that gets shipped broken.
+ */
+export function describeDiagnostic(d) {
+  const where = d.line != null && d.column != null ? `(${d.line},${d.column})` : ''
+  return `${d.file}${where}: ${d.code}: ${d.message}`
+}
+
+/**
  * Does this run's verdict mean failure?
  *
  * Separated from the reporting so it can be tested on its own, and so there

@@ -31,13 +31,39 @@ export const TEST_REQUIRED_CLASSES = new Set(['platform-admin', 'user-jwt'])
 export const TEST_RECOMMENDED_CLASSES = new Set(['api-key', 'cron-secret', 'webhook'])
 
 /**
+ * Classes describing a function ALREADY RUNNING in production whose
+ * authorization was reviewed and found DEFICIENT.
+ *
+ * These exist because this gate had an assumption baked in that turned out to
+ * be false: that merge comes before deploy. On 2026-12-09 six functions were
+ * found live with no source in this repository at all, so for them the order
+ * was reversed -- they had served traffic for months and this gate had never
+ * seen them, because a gate that reads the repo tree cannot see a function
+ * that is not in the repo tree.
+ *
+ * Refusing the merge would have been the wrong answer. It would have left
+ * them running AND unreviewed AND invisible, which is strictly worse than
+ * running and reviewed. So a deficient recovered function may land, and what
+ * is enforced instead is the thing that actually constrains risk: it must
+ * carry a written remediation, and it must NOT appear on the deploy
+ * allowlist, so no new version of it can ship through CI while it is broken.
+ *
+ * That second check is enforcement, not a label: the allowlist is parsed out
+ * of the deploy workflow rather than asserted in prose.
+ *
+ * Never use these for new code. A new function with no authorization is not
+ * reviewable, and `none` is a statement about history, not a permitted design.
+ */
+export const DEFICIENT_CLASSES = new Set(['none', 'oidc-id-token'])
+
+/**
  * Pure decision core.
  * @param {{name:string, usesServiceRole:boolean, unrecognizedClient?:boolean}[]} functions
  * @param {Record<string, any>} registry  authz-registry.json `functions` map
  * @param {(p:string)=>{exists:boolean, executable:boolean, inCiScope:boolean}} testEvidence
  * @returns {{errors:string[], warnings:string[]}}
  */
-export function evaluateAuthz(functions, registry, testEvidence) {
+export function evaluateAuthz(functions, registry, testEvidence, deployAllowlist = null) {
   const errors = []
   const warnings = []
 
@@ -76,6 +102,41 @@ export function evaluateAuthz(functions, registry, testEvidence) {
         else if (!ev.inCiScope) errors.push(`${fn.name}: referenced test '${entry.test}' is not under src/**/*.test.ts, so 'npm test' will not run it.`)
       } else if (TEST_RECOMMENDED_CLASSES.has(entry.authClass) && !testOk) {
         warnings.push(`${fn.name}: authClass '${entry.authClass}' — a runtime regression test is recommended (follow-up).`)
+      }
+    }
+  }
+
+  // Deficient classes are checked for EVERY function, not only the
+  // service_role ones. fetch-stock-prices is the reason: it is
+  // serviceRole:false, so when this block lived inside the privileged branch
+  // it sailed through with authClass 'none' and neither its remediation nor
+  // its allowlist absence was ever checked. A function can have no
+  // authorization and no service_role and still be privileged in what it
+  // SPENDS -- which is the whole lesson of the public-proxy class.
+  for (const fn of functions) {
+    const entry = registry[fn.name]
+    if (!entry) continue
+    if (DEFICIENT_CLASSES.has(entry.authClass)) {
+      {
+        if (!entry.remediation || !String(entry.remediation).trim()) {
+          errors.push(
+            `${fn.name}: authClass '${entry.authClass}' means its authorization is KNOWN DEFICIENT, ` +
+            `so it must carry a non-empty "remediation" saying what will fix it and what holds it back. ` +
+            `Without that this class is just a way to mark a broken function reviewed.`
+          )
+        }
+        if (deployAllowlist && deployAllowlist.includes(fn.name)) {
+          errors.push(
+            `${fn.name}: authClass '${entry.authClass}' (authorization known deficient) but it IS on the ` +
+            `deploy allowlist in .github/workflows/deploy-edge-function.yml. Remove it from the allowlist, ` +
+            `or fix the authorization and give it a real class. Shipping a new version of a function that ` +
+            `has no caller authorization is the one thing this class exists to prevent.`
+          )
+        }
+        warnings.push(
+          `${fn.name}: OUTSTANDING REMEDIATION — authClass '${entry.authClass}'. ` +
+          `Deployed and reviewed, authorization deficient, held off the deploy allowlist.`
+        )
       }
     }
   }
@@ -141,6 +202,41 @@ function discoverFunctions(dir) {
     .filter((f) => f.hasIndex)
 }
 
+/**
+ * The function slugs CI is allowed to deploy, read out of the deploy
+ * workflow's `workflow_dispatch` choice allowlist.
+ *
+ * Parsed from the workflow rather than kept in a second list, because two
+ * lists that must agree eventually do not. Returns null if the shape cannot
+ * be recognised, and a null allowlist means the allowlist check is skipped
+ * rather than silently passing every slug -- a parser that stops matching
+ * must not quietly turn the check off, so the caller reports that instead.
+ */
+export function parseDeployAllowlist(workflowYaml) {
+  // The block is:  options:\n          - ai-chat\n          - ...
+  const block = workflowYaml.match(/^\s*options:\s*\n((?:\s*-\s*[\w-]+\s*\n)+)/m)
+  if (!block) return null
+  const slugs = [...block[1].matchAll(/-\s*([\w-]+)/g)].map((m) => m[1])
+  return slugs.length ? slugs : null
+}
+
+function readDeployAllowlist() {
+  const wf = join(ROOT, '.github', 'workflows', 'deploy-edge-function.yml')
+  try {
+    const list = parseDeployAllowlist(readFileSync(wf, 'utf8'))
+    if (!list) {
+      console.error(
+        '  WARN  could not parse the deploy allowlist from deploy-edge-function.yml; ' +
+        'the deficient-class allowlist check is NOT running.',
+      )
+    }
+    return list
+  } catch {
+    console.error('  WARN  deploy-edge-function.yml not readable; allowlist check NOT running.')
+    return null
+  }
+}
+
 function main() {
   if (!existsSync(REGISTRY)) {
     console.error(`edge-authz-guard: missing ${REGISTRY}`)
@@ -155,7 +251,12 @@ function main() {
     try { exists = statSync(abs).isFile(); if (exists) src = readFileSync(abs, 'utf8') } catch { exists = false }
     return { exists, executable: exists && testIsExecutable(src), inCiScope: pathInCiScope(p) }
   }
-  const { errors, warnings } = evaluateAuthz(functions, registry, testEvidence)
+  const { errors, warnings } = evaluateAuthz(
+    functions,
+    registry,
+    testEvidence,
+    readDeployAllowlist(),
+  )
 
   for (const w of warnings) console.error(`  WARN  ${w}`)
   for (const e of errors) console.error(`  ERROR ${e}`)

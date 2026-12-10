@@ -55,6 +55,7 @@ import {
   isFailure,
   nextBaseline,
   describeFingerprint,
+  describeDiagnostic,
   RUNTIME_CRITICAL_CODES,
 } from './lib/ts-diagnostics.mjs'
 import { parseDenoDiagnostics } from './lib/deno-diagnostics.mjs'
@@ -244,7 +245,10 @@ if (verdict.moves.length > 0) {
 
 if (verdict.critical.length > 0) {
   console.error(`\n  ${verdict.critical.length} RUNTIME-CRITICAL diagnostic(s):`)
-  for (const fp of verdict.critical) console.error(`    ${describeFingerprint(fp)}`)
+  // Objects, not fingerprints. See describeDiagnostic for why this is called
+  // out: getting it wrong here crashed the gate with a TypeError the first
+  // time a runtime-critical diagnostic appeared.
+  for (const d of verdict.critical) console.error(`    ${describeDiagnostic(d)}`)
 }
 
 if (verdict.added.length > 0) {
