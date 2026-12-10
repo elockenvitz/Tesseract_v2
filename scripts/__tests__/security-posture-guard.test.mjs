@@ -261,29 +261,49 @@ describe('check A — Edge Function deployment drift', () => {
     const input = clean()
     input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
     input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T00:00:00Z')
-    input.recoveredAtMs = { 'gated-fn': Date.parse('2026-12-09T00:00:00Z') }
+    input.recoveryCommit = { 'gated-fn': 'abc123def456' }
+    input.sourceCommitSha = { 'gated-fn': 'abc123def456' }
     const r = run(input)
     expect(r.findings.filter((f) => /\[A4\]/.test(f))).toEqual([])
     // Not silent: it still says why it declined, on the acknowledged channel.
     // A skipped check that prints nothing is indistinguishable from a check
     // that looked and found nothing.
-    expect(r.acknowledged.join('\n')).toMatch(/\[A4\] gated-fn: source was RECOVERED/)
+    expect(r.acknowledged.join('\n')).toMatch(/\[A4\] gated-fn: source is EXACTLY as recovered/)
   })
 
-  it('the recovery exemption EXPIRES: a later edit re-arms A4', () => {
+  it('the recovery exemption EXPIRES the moment the source commit differs', () => {
     // This is the part that makes the exemption safe. An edit to a recovered
     // function that has not been redeployed is exactly an undeployed change,
     // so the exemption must not become a permanent hole.
     const input = clean()
     input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
-    input.recoveredAtMs = { 'gated-fn': Date.parse('2026-12-09T00:00:00Z') }
-
-    // The recovery commit itself: exempt.
     input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T00:00:00Z')
+    input.recoveryCommit = { 'gated-fn': 'abc123def456' }
+
+    // Still the recovery commit: exempt.
+    input.sourceCommitSha = { 'gated-fn': 'abc123def456' }
     expect(run(input).findings.filter((f) => /\[A4\]/.test(f))).toEqual([])
 
-    // An edit a week later: the exemption is gone.
-    input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-16T00:00:00Z')
+    // Any other commit: exemption gone, whatever the dates say.
+    input.sourceCommitSha = { 'gated-fn': 'f00dfeed0000' }
+    expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('the exemption does NOT depend on a date window, which was the bug', () => {
+    // The first version compared `recovered_at` with the ~2-day deploy-window
+    // grace, so an edit committed within two days of the recovery was
+    // exempted AS IF it were the recovery. The very next edit to a recovered
+    // function -- the sso-token-exchange updateUserById fix -- landed inside
+    // that window and was wrongly reported as "not an undeployed change".
+    //
+    // Here the edit is SAME-DAY as the recovery, which the old rule would
+    // have excused. The commit differs, so it is caught.
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
+    input.recoveredAtMs = { 'gated-fn': Date.parse('2026-12-09T00:00:00Z') }
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T06:00:00Z')
+    input.recoveryCommit = { 'gated-fn': 'recovery-sha' }
+    input.sourceCommitSha = { 'gated-fn': 'the-edit-sha' }
     expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
   })
 
@@ -292,17 +312,31 @@ describe('check A — Edge Function deployment drift', () => {
     input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
     input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T00:00:00Z')
     // A DIFFERENT slug is recovered; this one is not exempt.
-    input.recoveredAtMs = { 'some-other-fn': Date.parse('2026-12-09T00:00:00Z') }
+    input.recoveryCommit = { 'some-other-fn': 'abc123def456' }
+    input.sourceCommitSha = { 'some-other-fn': 'abc123def456' }
     expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
   })
 
-  it('an absent recoveredAtMs leaves A4 behaving exactly as before', () => {
+  it('an absent recovery map leaves A4 behaving exactly as before', () => {
     // The stricter default: no inventory, or a malformed one, must not switch
     // the check off for everything.
     const input = clean()
     input.capture.edgeFunctions[0].updated_at = Date.parse('2026-01-01T00:00:00Z')
     input.sourceCommitMs['gated-fn'] = Date.parse('2026-11-09T00:00:00Z')
-    delete input.recoveredAtMs
+    delete input.recoveryCommit
+    delete input.sourceCommitSha
+    expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('a recorded recovery commit with no resolvable source SHA does NOT exempt', () => {
+    // A shallow clone, or a git failure, leaves sourceCommitSha empty. That
+    // must fall through to the normal judgement rather than silently excusing
+    // every recovered function.
+    const input = clean()
+    input.capture.edgeFunctions[0].updated_at = Date.parse('2026-02-24T00:00:00Z')
+    input.sourceCommitMs['gated-fn'] = Date.parse('2026-12-09T00:00:00Z')
+    input.recoveryCommit = { 'gated-fn': 'abc123def456' }
+    input.sourceCommitSha = {}
     expect(text(run(input))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
   })
 
