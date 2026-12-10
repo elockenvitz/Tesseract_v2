@@ -45,6 +45,7 @@
     "test:migration-gates": "node scripts/test-apply-migration-gates.mjs",
     "test:migration-price-basis": "node scripts/test-price-basis-migration.mjs",
     "test:migration-security-master": "node scripts/test-security-master-migration.mjs",
+    "test:migration-calendar-oauth": "node scripts/test-calendar-oauth-state.mjs",
     "audit:trade-prices": "node scripts/audit-trade-price-contamination.mjs",
     "audit:price-basis": "node scripts/audit-price-basis-mismatch.mjs",
     "audit:price-basis:selftest": "node scripts/audit-price-basis-mismatch.mjs --self-test",

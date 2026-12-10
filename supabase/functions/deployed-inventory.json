@@ -46,7 +46,8 @@
       "entrypoint_origin": "local",
       "ezbr_sha256": "5c929c27bc12fbfb86db0d863adbea472315db429db70f136941f36f9e934246",
       "repo_path": "supabase/functions/calendar-oauth-start",
-      "status": "deployed_in_git"
+      "status": "deployed_in_git",
+      "note": "Repository source diverged from the deployed build on 2026-12-10 and the divergence is a SECURITY FIX, not drift: the deployed v18 mints the OAuth state as btoa(JSON.stringify({ userId, provider })), which the callback then trusted. The repository now records an opaque single-use state row instead. Deploying this is coupled to the callback and to the unapplied migration 20261210120000, so it must not ship alone -- a new start paired with the old callback hands out uuid states the deployed callback would fail to parse, and an old start paired with a new callback hands out base64 states the new callback rejects. Both functions and the migration go together, or neither does."
     },
     {
       "slug": "calendar-sync",
@@ -144,7 +145,7 @@
       "recovered_at": "2026-12-09",
       "recovery_commit": "a50c6b2d42cd7ba35fbeeecef079a80634375e9e",
       "byte_identity_proven": false,
-      "note": "verify_jwt false. Trusts an unsigned base64 `state` blob carrying userId and writes calendar tokens for that user with service_role. calendar_connections holds 0 rows. THE REFLECTED XSS IS FIXED IN THE REPOSITORY AND STILL LIVE IN PRODUCTION: the `error` query parameter was interpolated unescaped into a <script> block, reached before any authentication or database lookup, so it was exploitable by anyone with a crafted link from 2026-01-24. Repository source now JSON-encodes the payload and escapes `<` as \\u003c, closing both the quote breakout and the </script> breakout, and clamps the value to the shape of an OAuth error code. Proven by a test that EXECUTES the generated script: the old construction runs injected code, the new one does not. NOT DEPLOYED, so production is still vulnerable -- deploying is a founder decision. The unsigned `state` blob is a separate remediation and is still outstanding."
+      "note": "verify_jwt false. Trusts an unsigned base64 `state` blob carrying userId and writes calendar tokens for that user with service_role. calendar_connections holds 0 rows. THE REFLECTED XSS IS FIXED IN THE REPOSITORY AND STILL LIVE IN PRODUCTION: the `error` query parameter was interpolated unescaped into a <script> block, reached before any authentication or database lookup, so it was exploitable by anyone with a crafted link from 2026-01-24. Repository source now JSON-encodes the payload and escapes `<` as \\u003c, closing both the quote breakout and the </script> breakout, and clamps the value to the shape of an OAuth error code. Proven by a test that EXECUTES the generated script: the old construction runs injected code, the new one does not. NOT DEPLOYED, so production is still vulnerable -- deploying is a founder decision. THE UNSIGNED `state` BLOB IS NOW ALSO FIXED IN THE REPOSITORY AND STILL LIVE IN PRODUCTION (2026-12-10): the state parameter became an opaque uuid naming a row in calendar_oauth_states, which only the signed-in user can create and only for themselves, single-use, with a 10-minute expiry, and the identity is read from that row rather than from the URL. See supabase/migrations/20261210120000_calendar_oauth_state.sql, proven by 26 checks executed as anon / authenticated / service_role against a disposable PostgreSQL 17 cluster plus five deliberate weakenings that each turn the suite red (npm run test:migration-calendar-oauth -- --inject). That correction needs BOTH an unapplied migration and a deploy, so production still runs the build that believes the URL."
     },
     {
       "slug": "org-deletion-runner",
