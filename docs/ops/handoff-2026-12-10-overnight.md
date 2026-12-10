@@ -289,6 +289,19 @@ stops misreading it.
 Posture capture refreshed (it was 10.4 days old against a 10-day limit, so
 the guard was reporting UNVERIFIED). Findings **9 → 1**, ratchet 19 → 12.
 
+> **Run it today and you will see 3, not 1. That is the gate working.**
+> The two additions are my own fixes, committed and not deployed:
+> `calendar-oauth-callback` (the XSS, source 319 days newer than the deployed
+> build) and `sso-token-exchange` (`updateUserById`, 289 days newer). "A
+> security fix is committed and production is not running it" is precisely
+> the finding this check exists to produce, so it would be wrong to suppress
+> it — and it disappears by deploying, not by editing the guard.
+>
+> It also confirms the A4 repair from #473 on live data rather than only in
+> tests: the recovery exemption is pinned to the recovery commit, so editing
+> a recovered file after recovery **re-arms** the check. Under the old
+> date-window version both of these would have been silently excused.
+
 **The one survivor is real and pre-dates tonight:** `market-news` has
 committed source ~10 days newer than the deployed build. If any of that is a
 security fix, production is not running it. Left for its own decision rather
