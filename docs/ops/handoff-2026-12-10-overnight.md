@@ -1,7 +1,12 @@
 # Overnight handoff, 2026-12-10
 
-Main `1538eac4`. Merged: **#471, #472, #473, #475**. Open: **#474** (this document).
+Main `c596d2d4`. Merged: **#471, #472, #473, #474, #475, #476**.
 Nothing was deployed. Nothing was published. No production record was written.
+
+Two things landed after the body of this document was written, and they are
+recorded at the end rather than woven in, so the order in which things were
+learned stays visible: **#476**, which closes a hole in the inventory gate I
+shipped in #471, and a §13 financial-integrity check that found no defect.
 
 ---
 
@@ -455,5 +460,77 @@ gates get described, and that is not what happened.
    describe nothing running.
 6. Production is locked at `1dc7d8e5` and main is far ahead; the gap keeps
    growing and every day of it makes the eventual release less reviewed.
-5. The holdings replace path is not atomic. Recoverable by design, but a
+7. The holdings replace path is not atomic. Recoverable by design, but a
    failed insert leaves a snapshot with zero positions until someone retries.
+
+---
+
+## L. Added after the body above was written
+
+Kept separate on purpose. Folding these in would have hidden the order in
+which things were learned, and one of them is a correction to my own work
+earlier the same night.
+
+### #476 — the inventory gate could not see what it was built for
+
+`guard:edge-inventory`, which I shipped in #471 and reported as closing the
+blind spot permanently, **could not detect a function deployed to production
+and absent from the inventory.** That is the exact condition the six
+recovered functions were in for months.
+
+Every check it had reasoned either from the manifest's own list (verifying
+that what the manifest *claims* is deployed has source) or from the repo
+tree. A function present in neither was invisible to all of them. The
+script's header argued that staleness covered the case — a new deployment
+makes the capture old, the capture fails, and whoever refreshes it notices
+the new slug. True, but indirect, dependent on a person spotting a slug while
+editing JSON, and silent for up to 90 days.
+
+Check 6 now requires every slug in the live posture capture to have an
+inventory entry, read from the same capture file `security-posture-guard.mjs`
+already uses. Injecting a ghost slug exits 1 and names it.
+
+**Two of the three injections changed the code**, which is the part worth
+your attention:
+
+- I wrote the unreadable-capture branch as a **warning**. The injection
+  exited 0. A corrupted committed capture would have silently disabled check
+  6 while CI stayed green — precisely the vacuity the check exists to close.
+  It fails now.
+- My first empty-capture rule failed on *any* empty capture and broke four
+  existing tests whose manifests legitimately list nothing deployed. The rule
+  was standing in for "the capture looks broken" and also catching "there is
+  genuinely nothing deployed". What is never legitimate is the
+  **contradiction** — manifest says live, capture says none — and that is
+  what fails now.
+
+25 tests, the capture restored byte-identical after every injection, and the
+pass line now states what it verified rather than leaving the reader to
+assume.
+
+### §13 financial integrity — checked, no defect found
+
+The open item from the five-valuation-engines work was never a sixth engine;
+it was that **nothing asserted every weight-producing surface uses one
+basis**, so a fifth had survived four fixes.
+
+I looked for a sixth. `MobileSizingSheet.tsx:100` derives a portfolio weight
+from `shares × price / total` and is not among the five, which made it the
+obvious candidate. **It is consistent.** `SimulationPage.tsx:1706-1713`
+already reasons about exactly this hazard and passes `valuation_price`
+explicitly so the weight arithmetic stays in one basis; the mobile sheet
+draws both its `price` and its `portfolioTotalValue` from that same baseline.
+Someone had already thought this through and left the reasoning in a comment.
+
+**What I did NOT build**, and the reason matters: a ratchet enumerating
+weight-derivation sites, which is the durable fix for lesson 1. A scan showed
+the arithmetic signature (`x / total * 100`) is dominated by unrelated
+percentages — coverage ratios, probability bars, contribution shares. A
+ratchet tuned that loosely would be answered with exemptions, and an
+exemption habit is worse than no ratchet. It needs a signature narrow enough
+to be credible, and that is real design work rather than something to bolt on
+at the end of a session.
+
+`guard:holdings` already ratchets the *date-constraint* defect class on these
+same files, so the pattern to copy exists. The basis class is still unratched
+and that remains the open item.
