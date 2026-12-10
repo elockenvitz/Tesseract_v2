@@ -714,3 +714,58 @@ to do it.
 **Cost.** Question 1: unpausing a paused free project provisions compute. I
 cannot quote you a figure, because I cannot see the project or the plan. $0 for
 question 2.
+
+---
+
+## 15. Two PRs need your merge, because I cannot touch a workflow file — `NEEDS YOUR MERGE`
+
+**Five minutes, no cost, no decision to make.** This is not a judgement call;
+it is a permission I do not have.
+
+### What happened
+
+GitHub refused my merge of #485:
+
+```
+refusing to allow an OAuth App to create or update workflow
+`.github/workflows/ci.yml` without `workflow` scope
+```
+
+My token can merge anything except a change to a file under
+`.github/workflows/`. That is the correct boundary — a token that can rewrite
+CI can disable every check — so I did not look for a way round it. I split the
+work instead.
+
+### What to merge, in this order
+
+| | PR | What it is | Who |
+|--|--|--|--|
+| 1 | #489 | The relation guard, its inventory, the npm scripts | **merged by me if green** |
+| 2 | #490 | One `- run: npm run guard:relations` line in `ci.yml` | **you** |
+
+Order matters. #490 alone fails with `Missing script: guard:relations`.
+
+### Why it is worth your five minutes
+
+Nine relations the frontend queries do not exist in production. Five are
+reachable from a route, and each one is a feature that renders, spins and
+shows nothing — a PostgREST 404 with no error surface. The guard catches the
+next one in 300ms with no credentials. The only other thing that catches this
+defect class is the authoritative database typing, which takes 28 minutes per
+run (measured, #486).
+
+Nothing goes red when you merge it. The guard passes on main today: 267
+relations queried, 9 registered as known-missing, exit 0.
+
+### The cost, stated
+
+Adding a table to production and querying it in the same change will need the
+inventory refreshed too, or that job goes red. One read, one JSON edit,
+documented in the guard's header. I think the trade is right, but it is a real
+cost and you should hear it from me rather than discover it.
+
+### Also on the list, same reason
+
+Nothing else right now. But note the shape: **any future change to a CI
+workflow file needs you.** That includes the pending `Edge functions (Deno)`
+and `Tenant policy guard` promotion to required checks, which is item 7 above.
