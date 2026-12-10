@@ -441,7 +441,12 @@ const MAX_ERRORS = 0
 // 753 lines, zero importers, exporting a SECOND `WorkflowsPage` that shadowed
 // the real one sitting next to it. 48 diagnostics, and the measured drop was
 // exactly 48 -- the arithmetic agreeing is what shows nothing else moved.
-const MAX_REPO_ERRORS = 8318
+// Lowered 8318 -> 8253 on 2026-12-10: deleting ClientOnboardingWizard.tsx,
+// 1,356 lines, unreachable from the app, and carrying a one-click
+// no-confirmation delete of EVERY active portfolio's holdings history. 65
+// diagnostics, measured drop exactly 65. The safety argument, not the count,
+// is why that one went first.
+const MAX_REPO_ERRORS = 8253
 
 /**
  * A floor on real source files, now that they are counted as source files.

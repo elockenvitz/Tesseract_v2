@@ -87,15 +87,28 @@ describe('every template seeding path derives its share counts', () => {
   it('finds the consumers it expects, so the scan cannot pass by matching nothing', () => {
     const paths = templateConsumers().map(f => f.path)
 
-    // Both known consumers must be discovered. If a refactor renames or moves
+    // Every known consumer must be discovered. If a refactor renames or moves
     // one, this fails loudly rather than silently scanning an empty set.
+    //
+    // 2026-12-10: was two consumers, OpsClientsPage and
+    // ClientOnboardingWizard. The wizard is deleted -- unreachable from the
+    // app, and carrying an unconfirmed bulk delete of every active
+    // portfolio's holdings history.
+    //
+    // The number here went 2 -> 1 because a consumer genuinely went away, NOT
+    // to make a red test green. The distinction matters and is checkable: the
+    // surviving consumer is named explicitly below, and OpsClientsPage is
+    // reachable from the app (confirmed against npm run audit:unreached), so
+    // this still guards a live write path rather than an empty set. Had the
+    // remaining consumer also been dead, the right change would have been to
+    // delete the whole suite along with the defect class it guards.
+    //
+    // If a second consumer is ever added, add it here. The point of naming
+    // them is that the count cannot drift away from reality unnoticed.
     expect(paths).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('OpsClientsPage'),
-        expect.stringContaining('ClientOnboardingWizard'),
-      ]),
+      expect.arrayContaining([expect.stringContaining('OpsClientsPage')]),
     )
-    expect(paths.length).toBeGreaterThanOrEqual(2)
+    expect(paths.length).toBeGreaterThanOrEqual(1)
   })
 
   it('no consumer writes a template share count straight to the database', () => {
