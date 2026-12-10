@@ -140,6 +140,37 @@ vi.mock('../../supabase', () => {
           store.failPositionsInsertWith = null
           return { data: null, error: { message, code: 'XX000' } }
         }
+        /*
+         * NOT NULL, on the two columns production declares NOT NULL with no
+         * DEFAULT. Read off the live schema, not assumed:
+         *
+         *   portfolio_id  uuid  NOT NULL  (no default)
+         *   symbol        text  NOT NULL  (no default)
+         *   snapshot_id   uuid  NOT NULL  (no default)  <- supplied by the
+         *                                                  module itself
+         *   shares        numeric NOT NULL DEFAULT 0
+         *   everything else nullable
+         *
+         * Without this the store accepts a row Postgres would reject, and a
+         * test asserting the pre-write refusal would pass whether or not the
+         * refusal existed -- because the write would succeed either way. That
+         * is the vacuous-gate failure mode, in a test double.
+         */
+        for (const row of incoming) {
+          for (const column of ['portfolio_id', 'symbol', 'snapshot_id']) {
+            if (row[column] === null || row[column] === undefined) {
+              return {
+                data: null,
+                error: {
+                  code: '23502',
+                  message:
+                    `null value in column "${column}" of relation ` +
+                    '"portfolio_holdings_positions" violates not-null constraint',
+                },
+              }
+            }
+          }
+        }
         // Checked across the whole batch AND against what is already stored,
         // which is what UNIQUE (snapshot_id, symbol) does.
         const seen = new Set(
@@ -218,8 +249,10 @@ import {
   writeHoldingsSnapshot,
   findSnapshotConflict,
   duplicateSymbolsIn,
+  rowsMissingRequiredColumns,
   describeWriteFailure,
 } from '../holdings-snapshot-write'
+import type { HoldingsSnapshotWriteResult } from '../holdings-snapshot-write'
 
 function positions(symbols: Array<[string, number]>) {
   return symbols.map(([symbol, shares]) => ({
@@ -565,9 +598,204 @@ describe('the double itself is honest', () => {
 
     const { error } = await (supabase as any)
       .from('portfolio_holdings_positions')
-      .insert([{ snapshot_id: first.snapshotId, symbol: 'AAPL', shares: 1 }])
+      // `portfolio_id` was NOT here until the store learned NOT NULL, and
+      // this test passed anyway -- on a row the real table would have
+      // rejected with 23502 before it ever reached the unique index. It
+      // asserted 23505 while exercising a row that could not get that far.
+      // Adding the column makes it test the constraint in its own title.
+      .insert([
+        {
+          snapshot_id: first.snapshotId,
+          portfolio_id: PORTFOLIO,
+          symbol: 'AAPL',
+          shares: 1,
+        },
+      ])
 
     expect(error).not.toBeNull()
     expect(error.code).toBe('23505')
+  })
+})
+
+/*
+ * ── A position row missing a column the table requires ───────────────────
+ *
+ * `positionRows` is typed `Array<Record<string, unknown>>`, so nothing in the
+ * type system stops a caller passing a row without `symbol` or
+ * `portfolio_id`. The doc comment said "already resolved and validated";
+ * that was a comment, not a check.
+ *
+ * What makes these tests non-vacuous is that the store above now enforces
+ * NOT NULL with Postgres' real 23502. Remove the pre-write check and the
+ * insert genuinely fails -- so the assertion that the snapshot was NOT
+ * created is testing the guard, not testing the double.
+ */
+describe('a position row missing a column the table requires', () => {
+  it('refuses a row with no symbol, and writes NOTHING', async () => {
+    const rows = positions([['AAPL', 100], ['MSFT', 200]])
+    delete (rows[1] as Record<string, unknown>).symbol
+
+    const result = await upload(rows)
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.reason).toBe('missing_required_columns')
+    if (result.reason !== 'missing_required_columns') throw new Error('narrowing')
+    expect(result.missing).toEqual([{ index: 1, column: 'symbol' }])
+
+    // The whole point. Before this check the snapshot row existed with no
+    // positions under it.
+    expect(store.snapshots).toHaveLength(0)
+    expect(store.positions).toHaveLength(0)
+  })
+
+  it('refuses a row with no portfolio_id, and writes NOTHING', async () => {
+    const rows = positions([['AAPL', 100]])
+    ;(rows[0] as Record<string, unknown>).portfolio_id = null
+
+    const result = await upload(rows)
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.reason).toBe('missing_required_columns')
+    expect(store.snapshots).toHaveLength(0)
+    expect(store.positions).toHaveLength(0)
+  })
+
+  it('refuses a symbol that is whitespace, which NOT NULL would have allowed', async () => {
+    const rows = positions([['AAPL', 100]])
+    ;(rows[0] as Record<string, unknown>).symbol = '   '
+
+    const result = await upload(rows)
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('expected refusal')
+    expect(result.reason).toBe('missing_required_columns')
+    if (result.reason !== 'missing_required_columns') throw new Error('narrowing')
+    expect(result.missing).toEqual([{ index: 0, column: 'symbol' }])
+    expect(store.snapshots).toHaveLength(0)
+  })
+
+  it('does NOT refuse a row that merely omits a NULLABLE column', async () => {
+    // asset_id, price, sector and the rest are nullable. A thin row is a
+    // legitimate upload, and a check that rejected it would break the
+    // feature rather than protect it.
+    const result = await upload([
+      { portfolio_id: PORTFOLIO, organization_id: ORG, symbol: 'AAPL', shares: 5 },
+    ] as ReturnType<typeof positions>)
+
+    expect(result.ok).toBe(true)
+    expect(store.positions).toHaveLength(1)
+  })
+
+  it('does NOT require snapshot_id from the caller, which the module supplies', async () => {
+    // snapshot_id is NOT NULL too, and absent from every caller's rows by
+    // design -- it cannot exist until the snapshot does. A required-column
+    // list that included it would reject every valid upload.
+    expect(THREE.some(r => 'snapshot_id' in r)).toBe(false)
+    const result = await upload(THREE)
+    expect(result.ok).toBe(true)
+    expect(store.positions.every(p => p.snapshot_id)).toBe(true)
+  })
+
+  it('PROVES the store would have rejected the row, so the test is not vacuous', async () => {
+    // Bypass the service and write the bad row straight at the store. If this
+    // succeeded, the two "writes NOTHING" assertions above would pass with
+    // the guard deleted.
+    // Typed rather than cast to `any`, unlike the three older probes in this
+    // file: a new `any` is a new lint error, and the shape needed here is two
+    // fields wide.
+    type PgError = { code: string; message: string } | null
+    const { supabase } = await import('../../supabase')
+    const client = supabase as unknown as {
+      from: (table: string) => {
+        insert: (rows: unknown[]) => Promise<{ error: PgError }>
+      }
+    }
+
+    const { error } = await client
+      .from('portfolio_holdings_positions')
+      .insert([{ snapshot_id: 'snap-x', portfolio_id: PORTFOLIO, shares: 1 }])
+
+    if (!error) throw new Error('expected a NOT NULL violation, got none')
+    expect(error.code).toBe('23502')
+    expect(error.message).toContain('"symbol"')
+  })
+})
+
+describe('rowsMissingRequiredColumns, directly', () => {
+  it('reports the first missing column per row, not all of them', () => {
+    expect(rowsMissingRequiredColumns([{}])).toEqual([
+      { index: 0, column: 'portfolio_id' },
+    ])
+  })
+
+  it('caps the list so a 400-line file does not render 400 errors', () => {
+    const rows = Array.from({ length: 400 }, () => ({}))
+    expect(rowsMissingRequiredColumns(rows)).toHaveLength(5)
+    expect(rowsMissingRequiredColumns(rows, 2)).toHaveLength(2)
+  })
+
+  it('accepts a complete row', () => {
+    expect(
+      rowsMissingRequiredColumns([{ portfolio_id: 'p', symbol: 'AAPL' }]),
+    ).toEqual([])
+  })
+
+  it('treats 0 and false as present, since neither is a missing value', () => {
+    // Guards against a `!value` truthiness check, which would reject these.
+    expect(
+      rowsMissingRequiredColumns([{ portfolio_id: 0, symbol: false }]),
+    ).toEqual([])
+  })
+})
+
+describe('what the person uploading actually reads', () => {
+  it('names the row and what is missing, in 1-based row numbers', async () => {
+    const rows = positions([['AAPL', 100], ['MSFT', 200]])
+    delete (rows[1] as Record<string, unknown>).symbol
+    const result = await upload(rows)
+    if (result.ok) throw new Error('expected refusal')
+
+    const message = describeWriteFailure(result)
+    // Row index 1 in the result, row 2 to a person reading the file.
+    expect(message).toContain('row 2 has no symbol')
+    expect(message).toContain('nothing was saved')
+    // The copy guard forbids em dashes anywhere a user can see them.
+    expect(message).not.toContain('\u2014')
+  })
+
+  it('has a message for EVERY failure reason, with no fallthrough', async () => {
+    // describeWriteFailure switches on `reason` with no default. TypeScript
+    // catches a missing case at compile time, but the repo's typecheck has a
+    // known error ceiling, so this asserts it at runtime too: a new reason
+    // with no case returns undefined, and that reaches a toast as "undefined".
+    const reasons: Array<Extract<HoldingsSnapshotWriteResult, { ok: false }>> = [
+      { ok: false, reason: 'duplicate_symbols', symbols: ['AAPL'] },
+      { ok: false, reason: 'missing_required_columns', missing: [{ index: 0, column: 'symbol' }] },
+      { ok: false, reason: 'snapshot_failed', message: 'x' },
+      { ok: false, reason: 'clear_failed', message: 'x' },
+      { ok: false, reason: 'positions_failed', message: 'x' },
+      { ok: false, reason: 'clear_forbidden', removed: 0, expected: 3, snapshotId: 's' },
+      {
+        ok: false,
+        reason: 'conflict',
+        // `source` is required on SnapshotConflict and I left it out. The
+        // compiler caught it; worth noting, because this file is one of the
+        // few whose types are real.
+        conflict: {
+          snapshotId: 's',
+          snapshotDate: DATE,
+          positionCount: 3,
+          source: 'manual_upload',
+        },
+      },
+    ]
+    for (const r of reasons) {
+      const message = describeWriteFailure(r)
+      expect(typeof message, `reason ${r.reason} has no message`).toBe('string')
+      expect(message.length, `reason ${r.reason} has an empty message`).toBeGreaterThan(20)
+      expect(message).not.toContain('undefined')
+    }
   })
 })
