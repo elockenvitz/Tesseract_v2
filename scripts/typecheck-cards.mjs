@@ -431,7 +431,11 @@ const MAX_ERRORS = 0
 // query boundaries, instead of letting the inert schema type those rows as
 // `never`, paid down six. A ratchet only earns the name if it is actually
 // tightened when debt is paid, so it is tightened here.
-const MAX_REPO_ERRORS = 8406
+// Lowered 8406 -> 8389 on 2026-12-10: deleting src/hooks/useChartData.ts, 568
+// lines with zero importers, removed exactly its 17 baseline diagnostics.
+// Same argument as above, and the arithmetic is the check: the drop matching
+// the file's own fingerprint count is what shows nothing ELSE moved.
+const MAX_REPO_ERRORS = 8389
 
 /**
  * A floor on real source files, now that they are counted as source files.
