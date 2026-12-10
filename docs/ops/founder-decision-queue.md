@@ -489,6 +489,37 @@ link executes script on the project's Supabase origin:
 Live since 2026-01-24. Invisible until last night because the function was
 deployed with no source in the repository.
 
+**Re-verified in the deployed bundle on 2026-12-10**, so this is not a stale
+claim carried forward from an earlier session. I read the live source rather
+than sending a crafted request at production, and the vulnerable line is
+there verbatim:
+
+```js
+const error = url.searchParams.get('error');
+...
+if (error) {
+  return new Response(
+    `<html><body><script>window.opener.postMessage({ type: 'calendar-oauth-error', error: '${error}' }, '*'); window.close();</script></body></html>`,
+    { headers: { 'Content-Type': 'text/html' } }
+  );
+}
+```
+
+Pinned to what is actually running, because a version number moves on its
+own and is not an identifier:
+
+| | |
+|--|--|
+| slug | `calendar-oauth-callback` |
+| status | `ACTIVE` |
+| `verify_jwt` | **false** -- no authentication before that branch |
+| `ezbr_sha256` | `9b906e778aab4df3a771e914e43dc4b765daf643355da73ea37b18afda1a21e9` |
+
+The deployed bundle also still decodes `state` with
+`JSON.parse(atob(state))` and takes `userId` straight out of it, unsigned --
+the second defect, the one #479 replaced with an opaque single-use row. So
+both defects named in this item are confirmed live as of today.
+
 **What it is worth, not inflated.** The origin is the project's supabase.co
 subdomain, not the app's own domain, so it cannot read the app's session.
 What it can do is run script on a domain your users have reason to trust and
