@@ -100,8 +100,18 @@ export type HoldingsSnapshotWriteResult =
   | {
       ok: false
       reason: 'duplicate_symbols'
-      /** The symbols appearing more than once in the inbound payload. */
       symbols: string[]
+    }
+  | {
+      ok: false
+      /**
+       * A position row is missing a column the table will not accept a row
+       * without. Refused BEFORE the snapshot row is created, so no
+       * half-written snapshot is left behind.
+       */
+      reason: 'missing_required_columns'
+      /** First offender per row, capped. `index` is into `positionRows`. */
+      missing: Array<{ index: number; column: string }>
     }
   | {
       /**
@@ -132,6 +142,73 @@ export type HoldingsSnapshotWriteResult =
  * The symbols that appear more than once, in first-seen order. Empty when the
  * payload is clean. Comparison matches the DB: the stored, upper-cased symbol.
  */
+/**
+ * The columns `portfolio_holdings_positions` will not accept a row without.
+ *
+ * Read off production's schema, not guessed: NOT NULL with no DEFAULT. Every
+ * other column is nullable or defaulted, including `shares` (DEFAULT 0) and,
+ * notably, `organization_id` -- see the note at the insert site.
+ */
+const REQUIRED_POSITION_COLUMNS = ['portfolio_id', 'symbol'] as const
+
+/**
+ * Rows that cannot be inserted, with the column each one is missing.
+ *
+ * ── Why this check belongs HERE, before anything is written ──────────────
+ *
+ * `positionRows` is typed `Array<Record<string, unknown>>` -- an untyped bag
+ * whose doc comment says "already resolved and validated". That comment is
+ * not a check, and nothing downstream performed one. A row missing
+ * `portfolio_id` or `symbol` therefore reached `.insert()`, where Postgres
+ * rejected the whole statement on a NOT NULL violation.
+ *
+ * By then the snapshot ROW ALREADY EXISTS, with no positions under it. The
+ * code at the insert site acknowledges that state and calls it recoverable,
+ * which it is -- but it is also avoidable, and the reasoning is already
+ * written two checks above this one, about duplicate symbols:
+ *
+ *   "Checked before anything is written. The DB would reject these anyway,
+ *    on UNIQUE (snapshot_id, symbol), but only after the snapshot row had
+ *    been created -- which is precisely the half-written state worth
+ *    avoiding."
+ *
+ * Identical argument, a gap in a principle this module had already stated.
+ * This is what surfaced the gap: under the authoritative database typing,
+ * `.insert(rows)` at this module's line 317 reports TS2769, because
+ * `Record<string, unknown>` cannot satisfy a real Insert type. The compiler
+ * was right, and it was right about something that can bite today.
+ *
+ * `snapshot_id` is NOT in the required list even though the column is NOT
+ * NULL: this module supplies it itself, after the snapshot exists. Requiring
+ * callers to pass it would be wrong.
+ *
+ * Reports the FIRST missing column per row rather than all of them, and caps
+ * the list, because the caller renders this to a person uploading a file and
+ * "row 4 is missing symbol" is actionable where four hundred lines are not.
+ */
+export function rowsMissingRequiredColumns(
+  rows: Array<Record<string, unknown>>,
+  limit = 5,
+): Array<{ index: number; column: string }> {
+  const bad: Array<{ index: number; column: string }> = []
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    for (const column of REQUIRED_POSITION_COLUMNS) {
+      const value = row?.[column]
+      // Null, undefined and empty string are all rejected. An empty `symbol`
+      // satisfies NOT NULL and is still not a position; it would also collide
+      // with every other empty symbol on UNIQUE (snapshot_id, symbol).
+      const present = typeof value === 'string' ? value.trim().length > 0 : value != null
+      if (!present) {
+        bad.push({ index: i, column })
+        break
+      }
+    }
+    if (bad.length >= limit) break
+  }
+  return bad
+}
+
 export function duplicateSymbolsIn(rows: Array<{ symbol?: unknown }>): string[] {
   const seen = new Set<string>()
   const dupes: string[] = []
@@ -220,6 +297,14 @@ export async function writeHoldingsSnapshot(
   const dupes = duplicateSymbolsIn(positionRows as Array<{ symbol?: unknown }>)
   if (dupes.length > 0) {
     return { ok: false, reason: 'duplicate_symbols', symbols: dupes }
+  }
+
+  // Same reasoning as the duplicate check above, for the columns the table
+  // will not accept a row without. Before the snapshot upsert, so a malformed
+  // payload cannot leave an empty snapshot behind for the date.
+  const missing = rowsMissingRequiredColumns(positionRows)
+  if (missing.length > 0) {
+    return { ok: false, reason: 'missing_required_columns', missing }
   }
 
   const conflict = await findSnapshotConflict(portfolioId, snapshotDate, organizationId)
@@ -370,6 +455,14 @@ export function describeWriteFailure(
     }
     case 'duplicate_symbols':
       return `This file lists the same symbol more than once: ${result.symbols.join(', ')}. Each symbol needs one row per day. Combine the duplicate rows and upload again.`
+    case 'missing_required_columns': {
+      // Row numbers are 1-based here and 0-based in the result, because the
+      // person is reading a file whose first row is row 1.
+      const named = result.missing
+        .map(m => `row ${m.index + 1} has no ${m.column === 'symbol' ? 'symbol' : 'portfolio'}`)
+        .join(', ')
+      return `Some rows in this file are incomplete, so nothing was saved: ${named}. Fill those in and upload again.`
+    }
     case 'snapshot_failed':
       return `Could not record the snapshot for this date, so nothing was saved. ${result.message}`
     case 'clear_failed':
