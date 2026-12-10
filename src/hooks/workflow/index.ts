@@ -8,8 +8,6 @@
 export { useWorkflowState } from './useWorkflowState'
 export type { WorkflowStateReturn } from './useWorkflowState'
 
-export { useWorkflowQueries } from './useWorkflowQueries'
-export type { UseWorkflowQueriesParams } from './useWorkflowQueries'
 
 export { useWorkflowMutations } from './useWorkflowMutations'
 export type { UseWorkflowMutationsParams } from './useWorkflowMutations'

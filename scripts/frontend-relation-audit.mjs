@@ -113,21 +113,18 @@ const KNOWN_MISSING = {
   // That file is deleted, so the queries are gone and the entries with them.
   // The guard itself named all four as no longer needed, which is how I knew
   // the list was complete rather than guessing at it.
-  investment_themes: {
-    site: 'src/hooks/workflow/useWorkflowQueries.ts',
-    reachable: false,
-    why: 'Production has `themes`, not `investment_themes`. Almost certainly a rename this query did not follow. CORRECTED 2026-12-10, was `true`: being exported through the workflow hooks barrel is not reachability. `useWorkflowQueries` appears nowhere outside src/hooks/workflow/, so the barrel re-exports a symbol nobody imports, and there is no path to a routed entry.',
-  },
-  profiles: {
-    site: 'src/components/projects/CreateCollectionModal.tsx',
-    reachable: true,
-    why: 'Production has `users` and `user_profile_extended`; there is no `profiles`. The Supabase starter convention is `profiles`, so this looks like boilerplate that was never adapted. Reached from ProjectCollectionsSidebar, so the member picker in that modal returns an error.',
-  },
-  theme_asset_links: {
-    site: 'src/components/ideas/widgets/RelatedAssets.tsx',
-    reachable: false,
-    why: 'Production has `theme_assets`, with exactly the theme_id and asset_id this query selects, so the fix is a one-word rename. CORRECTED 2026-12-10, was `true`: the ideas widgets barrel exports RelatedAssets, but nothing imports it from there. AssetTableView reaches into ./widgets/MiniChart directly and names no other widget, and nobody imports components/ideas at all. The component is dead, so fixing the name would change nothing a user sees.',
-  },
+  //
+  // `investment_themes` and `theme_asset_links` were here too, pointing at
+  // useWorkflowQueries.ts and RelatedAssets.tsx. Both files are deleted, so
+  // both entries go. Production has `themes` and `theme_assets`
+  // respectively -- renames neither query had followed -- which is academic
+  // now that nothing asks.
+  //
+  // `profiles` was here for CreateCollectionModal, fixed in #492 by asking
+  // for `users` instead.
+  //
+  // Two entries left. Both are REACHABLE and both need a decision rather
+  // than a deletion, which is the point of the register narrowing to them.
 }
 
 let failed = false
