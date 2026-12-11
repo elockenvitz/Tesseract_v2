@@ -1228,6 +1228,26 @@ export interface AcceptFromInboxToTradeBookParams {
   sizingInput: string
   decisionNote?: string
   context: ActionContext
+  /**
+   * That a person explicitly reviewed an UNVERIFIED valuation before
+   * committing.
+   *
+   * ── Why accepting this from the caller is safe ─────────────────────────
+   *
+   * It is not an authorization claim and it cannot widen anything. The gate
+   * consults it in exactly one branch: the registry did not answer, so
+   * nothing is known either way. It has no effect when the registry DID
+   * answer, and it cannot unblock a security with a verified unapplied
+   * action or a weight-based commit against a short book total. Those are
+   * decided from the server's own registry read, which happens inside
+   * `resolveAcceptSizingBasis` and never from anything a client sends.
+   *
+   * So the worst a forged value achieves is committing a trade against a
+   * book whose verification was unavailable, which is what the reviewing PM
+   * is entitled to do anyway. What it buys is that the commit does not
+   * silently treat the unknown as clear.
+   */
+  acknowledgedUnverified?: boolean
 }
 
 /**
@@ -1242,7 +1262,7 @@ export type AcceptedTradeWithFanIn = AcceptedTradeWithJoins & { fanIn: FanInResu
 export async function acceptFromInboxToAcceptedTrade(
   params: AcceptFromInboxToTradeBookParams
 ): Promise<AcceptedTradeWithFanIn> {
-  const { decisionRequest, sizingInput, decisionNote, context } = params
+  const { decisionRequest, sizingInput, decisionNote, context, acknowledgedUnverified } = params
 
   const assetId = decisionRequest.trade_queue_item?.assets?.id
   if (!assetId) throw new Error('Decision request has no linked asset')
@@ -1275,9 +1295,25 @@ export async function acceptFromInboxToAcceptedTrade(
     assetId,
     decisionRequest.trade_queue_item?.assets?.symbol ?? null,
   )
+  /*
+   * ── The authoritative corporate-action check ──────────────────────────
+   *
+   * `basis` carries a registry answer that `resolveAcceptSizingBasis` just
+   * read server-side from the book it just loaded. The gate decides from
+   * THAT, never from anything the preview computed: a preview can be
+   * minutes stale, or crafted.
+   *
+   * `intent: 'commit'` is explicit rather than left to the default, because
+   * this is the line where money moves and the stricter reading should be
+   * stated out loud where a reader can see it.
+   */
   const sized = isRefusal(basis)
     ? basis
-    : computeAcceptSizing(basis, sizingInput, rawAction, assetId)
+    : computeAcceptSizing(basis, sizingInput, rawAction, assetId, {
+        symbol: decisionRequest.trade_queue_item?.assets?.symbol ?? null,
+        intent: 'commit',
+        acknowledgedUnverified,
+      })
 
   /*
    * No executable sizing, no accepted trade — and no decision either.

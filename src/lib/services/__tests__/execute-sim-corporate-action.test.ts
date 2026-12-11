@@ -1,0 +1,261 @@
+/**
+ * Trade Lab's execute path refuses what the Decision Inbox refuses.
+ *
+ * ── Why this suite exists separately from the gate's own ─────────────────
+ *
+ * The rule is tested in `corporate-action-gate.test.ts`. What is tested here
+ * is that Trade Lab actually ASKS, with the right facts, and that it asks
+ * before it writes.
+ *
+ * Two properties matter more than the rest, because both have failed in this
+ * codebase before:
+ *
+ * 1. **It reads the whole book, not only the traded assets.** The case the
+ *    gate exists for is a holding that is NOT being traded: ROKU's unapplied
+ *    action makes the book total a partial sum, which invalidates the WEIGHT
+ *    of every other trade in the batch. A registry read scoped to the
+ *    variants would come back clean and let all of them through.
+ *
+ * 2. **Nothing is written when it refuses.** The batch row is inserted at
+ *    the top of `executeSimVariants`, so a gate placed after it would leave
+ *    an orphan batch behind on every refusal. Asserted by counting writes.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+/*
+ * Every table read and write, in order, so a refusal can be shown to have
+ * written nothing rather than merely claimed to.
+ */
+const calls: Array<{ table: string; op: string }> = []
+
+/** Which symbols the registry reports, and whether it answers at all. */
+let registryState: { ok: boolean; symbols: string[] } = { ok: true, symbols: [] }
+
+/** Asset ids and symbols the fake `portfolio_holdings` returns. */
+let bookRows: Array<{ asset_id: string; assets: { symbol: string } }> = []
+
+/*
+ * The fake registry answers ONLY about the assets it was actually asked
+ * about, exactly as the real RPC does.
+ *
+ * This detail is the difference between a real test and a decorative one. An
+ * earlier version of this mock returned `registryState.symbols` whatever it
+ * was passed, which made the "reads the whole book" assertions
+ * unfalsifiable: narrowing the production read back to the traded variants
+ * left all 15 tests green. The mock, not the code, was doing the work.
+ */
+vi.mock('../../market-data/unapplied-events', () => ({
+  fetchUnappliedEvents: vi.fn(async (assets: ReadonlyArray<{ symbol: string | null }>) => {
+    const asked = new Set(assets.map(a => (a.symbol ?? '').toUpperCase()).filter(Boolean))
+    return {
+      ok: registryState.ok,
+      symbols: new Set(
+        registryState.ok ? registryState.symbols.filter(s => asked.has(s)) : [],
+      ),
+      bySymbol: new Map(),
+    }
+  }),
+}))
+
+vi.mock('../../supabase', () => {
+  const builder = (table: string) => {
+    const chain: Record<string, unknown> = {}
+    const self = () => chain
+    for (const m of ['select', 'eq', 'in', 'order', 'limit', 'single', 'maybeSingle']) {
+      chain[m] = vi.fn(() => {
+        if (m === 'single' || m === 'maybeSingle') {
+          return Promise.resolve({ data: null, error: null })
+        }
+        return self()
+      })
+    }
+    // `select(...).eq(...)` is awaited directly on the holdings read, so the
+    // chain itself has to be thenable.
+    chain.then = (resolve: (v: unknown) => unknown) =>
+      resolve({
+        data: table === 'portfolio_holdings' ? bookRows : [],
+        error: null,
+      })
+    for (const m of ['insert', 'update', 'upsert', 'delete']) {
+      chain[m] = vi.fn(() => {
+        calls.push({ table, op: m })
+        return self()
+      })
+    }
+    return chain
+  }
+  return {
+    supabase: {
+      from: vi.fn((table: string) => {
+        calls.push({ table, op: 'from' })
+        return builder(table)
+      }),
+    },
+  }
+})
+
+const { assertCorporateActionAllowsExecution } = await import('../execute-sim-variants-service')
+
+const variant = (symbol: string, sizing: string, assetId = `a-${symbol}`) =>
+  ({
+    id: `v-${symbol}`,
+    asset_id: assetId,
+    portfolio_id: 'p1',
+    sizing_input: sizing,
+    asset: { symbol },
+  }) as never
+
+beforeEach(() => {
+  calls.length = 0
+  registryState = { ok: true, symbols: [] }
+  bookRows = [
+    { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' } },
+    { asset_id: 'a-ROKU', assets: { symbol: 'ROKU' } },
+  ]
+})
+
+const run = (variants: unknown[]) =>
+  assertCorporateActionAllowsExecution(variants as never, 'p1')
+
+describe('a clean, verified book executes', () => {
+  it('does not throw', async () => {
+    await expect(run([variant('AAPL', '5')])).resolves.toBeUndefined()
+  })
+
+  it('writes nothing of its own', async () => {
+    await run([variant('AAPL', '5')])
+    expect(calls.filter(c => c.op !== 'from')).toEqual([])
+  })
+})
+
+describe('the security being traded is affected', () => {
+  beforeEach(() => { registryState = { ok: true, symbols: ['AAPL'] } })
+
+  it('refuses, naming the security', async () => {
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(
+      /Refusing to execute AAPL: AAPL has a verified corporate action/,
+    )
+  })
+
+  it('refuses a SHARE instruction too', async () => {
+    await expect(run([variant('AAPL', '#500')])).rejects.toThrow(/Refusing to execute AAPL/)
+  })
+
+  it('writes nothing', async () => {
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow()
+    expect(calls.filter(c => c.op !== 'from')).toEqual([])
+  })
+})
+
+describe('a HELD but UNTRADED holding is affected', () => {
+  /*
+   * The property that a variant-scoped registry read would miss entirely,
+   * and the reason this function reads `portfolio_holdings`.
+   */
+  beforeEach(() => { registryState = { ok: true, symbols: ['ROKU'] } })
+
+  it('refuses a weight-based trade in a DIFFERENT security', async () => {
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(
+      /ROKU has a verified corporate action/,
+    )
+  })
+
+  it('explains that the book total is a partial sum', async () => {
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(/partial sum/)
+  })
+
+  it('ALLOWS a share-based trade in that security', async () => {
+    // A share count does not divide by the book total, so the instruction is
+    // independently valid. This is what keeps Trade Lab usable while a
+    // reconciliation is outstanding.
+    await expect(run([variant('AAPL', '#500')])).resolves.toBeUndefined()
+  })
+
+  it('reads the holdings table to find it', async () => {
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow()
+    expect(calls.some(c => c.table === 'portfolio_holdings')).toBe(true)
+  })
+})
+
+describe('the registry could not be reached', () => {
+  /*
+   * ── A deliberate difference from the Decision Inbox, pinned ───────────
+   *
+   * The inbox HOLDS a commitment when verification is unavailable, because
+   * it has a review step a person can use to clear it. Trade Lab does not
+   * have one yet, so blocking here would turn Execute off entirely for as
+   * long as the registry is unreachable. That is today's state: the batched
+   * RPC ships in migration 20261211190000, which is not applied.
+   *
+   * These tests exist so the difference is a recorded decision rather than
+   * something a reader has to infer, and so the day Trade Lab grows a
+   * review step, whoever changes this has to change a test that says why.
+   *
+   * It is not "unknown treated as clear": the portfolio surfaces already
+   * carry an "Unverified" chip from the same registry answer.
+   */
+  beforeEach(() => { registryState = { ok: false, symbols: [] } })
+
+  it('does NOT block by default, so Trade Lab keeps working', async () => {
+    await expect(run([variant('AAPL', '5')])).resolves.toBeUndefined()
+  })
+
+  it('blocks when the caller asks it to', async () => {
+    await expect(
+      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', false, true),
+    ).rejects.toThrow(/verification is unavailable/)
+  })
+
+  it('says explicitly that nothing is confirmed, when it does block', async () => {
+    await expect(
+      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', false, true),
+    ).rejects.toThrow(/Nothing is confirmed either/)
+  })
+
+  it('writes nothing when it blocks', async () => {
+    await expect(
+      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', false, true),
+    ).rejects.toThrow()
+    expect(calls.filter(c => c.op !== 'from')).toEqual([])
+  })
+
+  it('never lets an outage excuse a genuinely affected security', async () => {
+    /*
+     * The property that makes the permissive default defensible. An
+     * unreachable registry cannot report a symbol, so this asserts the
+     * ordering holds the moment it CAN: a verified action still refuses
+     * even with the outage allowance in force.
+     */
+    registryState = { ok: true, symbols: ['AAPL'] }
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(/Refusing to execute AAPL/)
+  })
+})
+
+describe('a batch is refused whole, not in part', () => {
+  beforeEach(() => { registryState = { ok: true, symbols: ['AAPL'] } })
+
+  it('refuses the batch when any one variant is blocked', async () => {
+    /*
+     * A batch is a single intent. Committing the clean half would leave the
+     * PM working out which trades went through, which is harder to unwind
+     * than refusing the lot.
+     */
+    await expect(
+      run([variant('MSFT', '#100'), variant('AAPL', '5'), variant('NVDA', '#200')]),
+    ).rejects.toThrow(/Refusing to execute AAPL/)
+  })
+
+  it('still writes nothing, even with executable variants present', async () => {
+    await expect(
+      run([variant('MSFT', '#100'), variant('AAPL', '5')]),
+    ).rejects.toThrow()
+    expect(calls.filter(c => c.op !== 'from')).toEqual([])
+  })
+})
+
+describe('variants without a sizing instruction', () => {
+  it('are skipped rather than refused, because the caller guards them', async () => {
+    registryState = { ok: true, symbols: ['ROKU'] }
+    await expect(run([variant('AAPL', '')])).resolves.toBeUndefined()
+  })
+})

@@ -239,3 +239,55 @@ describe('it asks the registry, not the price cache', () => {
     expect(args.p_asset_ids).toEqual(['a1'])
   })
 })
+
+describe('a THROWN failure, not a returned one', () => {
+  /*
+   * ── The gap these cover ───────────────────────────────────────────────
+   *
+   * Everything above drives the `{ data, error }` shape. A rejected promise
+   * is a DIFFERENT failure and was not handled: a transport error, an
+   * offline client or an absent method rejects rather than resolving with
+   * an error field.
+   *
+   * It stopped being academic when this function gained a caller on a trade
+   * commit path. The exception propagated out of the corporate-action check
+   * and surfaced as an opaque TypeError, so a failed registry read became a
+   * broken Execute button rather than a clean "nothing is known".
+   *
+   * Same class as the recorded `PostgrestBuilder` defect in this codebase,
+   * where a missing rejection path cost a false 500 on holdings ingestion.
+   */
+  it('reports ok false instead of propagating the exception', async () => {
+    rpc.mockRejectedValue(new Error('network down'))
+    const res = await fetchUnappliedEvents([{ id: 'a1', symbol: 'BKNG' }])
+    expect(res.ok).toBe(false)
+  })
+
+  it('reports an empty set, so nothing is wrongly blocked', async () => {
+    rpc.mockRejectedValue(new Error('network down'))
+    const res = await fetchUnappliedEvents([{ id: 'a1', symbol: 'BKNG' }])
+    expect(res.symbols.size).toBe(0)
+    expect(res.bySymbol.size).toBe(0)
+  })
+
+  it('survives a non-Error throw', async () => {
+    // A rejection carrying a bare string is what some transport layers
+    // actually do, and reading `.message` off it yields undefined.
+    rpc.mockRejectedValue('offline')
+    const res = await fetchUnappliedEvents([{ id: 'a1', symbol: 'BKNG' }])
+    expect(res.ok).toBe(false)
+  })
+
+  it('survives the method being absent entirely', async () => {
+    /*
+     * The exact shape that broke two Trade Lab suites: a client with no
+     * `rpc` at all, which is also what a partially initialised client looks
+     * like.
+     */
+    rpc.mockImplementation(() => {
+      throw new TypeError('registry.rpc is not a function')
+    })
+    const res = await fetchUnappliedEvents([{ id: 'a1', symbol: 'BKNG' }])
+    expect(res.ok).toBe(false)
+  })
+})

@@ -10,7 +10,7 @@
  * "the PM can see it" is the requirement.
  */
 import { describe, it, expect } from 'vitest'
-import { render, screen, cleanup } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent } from '@testing-library/react'
 import { afterEach } from 'vitest'
 import { ApproveExecutePreview } from '../ApproveExecutePreview'
 import { currentBook, type HoldingRow } from '../../../lib/holdings/portfolio-context'
@@ -25,6 +25,19 @@ const BOOK = currentBook([
   { portfolio_id: 'p1', asset_id: 'a-2', shares: 100000, price: 337.905707, date: '2026-09-29' },
 ] as unknown as HoldingRow[])
 
+/*
+ * `affectedSymbols` is an EMPTY SET by default, not omitted.
+ *
+ * An empty set means the corporate-action registry answered and named
+ * nothing: a verified, clean book, which is the condition every assertion
+ * below describes. OMITTING the prop means the registry did not answer, and
+ * a commitment against an unverified valuation is held for explicit review
+ * rather than previewed.
+ *
+ * Those two must never be collapsed, so the clean case is stated here
+ * rather than left to a default, and the unverified case gets its own
+ * describe block at the bottom of this file.
+ */
 const mount = (over: Partial<Parameters<typeof ApproveExecutePreview>[0]> = {}) =>
   render(
     <ApproveExecutePreview
@@ -36,6 +49,7 @@ const mount = (over: Partial<Parameters<typeof ApproveExecutePreview>[0]> = {}) 
       action="sell"
       isModified={false}
       analystWeight={-0.5}
+      affectedSymbols={new Set<string>()}
       {...over}
     />,
   )
@@ -117,5 +131,98 @@ describe('when the trade cannot be sized, it says so instead of guessing', () =>
   it('refuses before the book has loaded', () => {
     mount({ book: undefined })
     expect(screen.getByText(/Reading the current book/)).toBeTruthy()
+  })
+})
+
+describe('an unapplied corporate action on the security being traded', () => {
+  it('refuses to preview a share count at all', () => {
+    /*
+     * `target = current + delta` needs a trustworthy `current`. A share
+     * count a verified event has not been applied to is wrong by the event
+     * ratio, so the only honest preview is no number.
+     */
+    mount({ affectedSymbols: new Set(['SHOP']) })
+    expect(screen.queryByText(/Sell 2,110 SHOP/)).toBeNull()
+    expect(screen.getByText(/SHOP has a verified corporate action/)).toBeTruthy()
+  })
+
+  it('offers no review button, because a click cannot fix a wrong share count', () => {
+    mount({ affectedSymbols: new Set(['SHOP']) })
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('still refuses to imply the trade will execute anyway', () => {
+    mount({ affectedSymbols: new Set(['SHOP']) })
+    expect(screen.getByText(/execution only follows if it can be sized/)).toBeTruthy()
+  })
+})
+
+describe('an unapplied corporate action on ANOTHER holding', () => {
+  it('blocks a weight-based commitment, because the denominator is wrong', () => {
+    mount({ affectedSymbols: new Set(['ROKU']) })
+    expect(screen.queryByText(/Sell 2,110 SHOP/)).toBeNull()
+    expect(screen.getByText(/ROKU has a verified corporate action/)).toBeTruthy()
+  })
+
+  it('names the share-count alternative rather than only refusing', () => {
+    mount({ affectedSymbols: new Set(['ROKU']) })
+    expect(screen.getByText(/express this trade as a share count/)).toBeTruthy()
+  })
+
+  it('ALLOWS a share-count instruction, with the metrics qualified', () => {
+    /*
+     * The case that keeps the product usable. `#9890` does not divide by the
+     * book total, so the instruction is independently valid; what gets
+     * qualified is the weights shown beside it.
+     */
+    const { container } = mount({
+      affectedSymbols: new Set(['ROKU']),
+      sizingInput: '#9890',
+    })
+    const text = (container.textContent ?? '').replace(/\s+/g, ' ')
+    expect(text).toMatch(/Sell 2,110 SHOP/)
+    expect(text).toMatch(/The share count is unaffected/)
+    expect(text).toMatch(/provisional/)
+  })
+})
+
+describe('the registry could not be reached', () => {
+  /*
+   * TODAY'S REAL STATE, and the reason the review step exists.
+   *
+   * The batched registry RPC ships in migration 20261211190000, which is not
+   * applied, so `fetchUnappliedEvents` returns `ok: false` for every call and
+   * every weight-based commitment lands here. Without the review step the
+   * Decision Inbox would simply stop sizing trades, and a gate that stops all
+   * work gets removed rather than fixed.
+   */
+  it('holds the commitment rather than treating unknown as clear', () => {
+    mount({ affectedSymbols: undefined })
+    expect(screen.queryByText(/Sell 2,110 SHOP/)).toBeNull()
+    expect(screen.getByText(/verification is unavailable/)).toBeTruthy()
+  })
+
+  it('never claims the book is clean', () => {
+    mount({ affectedSymbols: undefined })
+    expect(screen.getByText(/No problem is known\. Nothing is confirmed either/)).toBeTruthy()
+  })
+
+  it('offers an explicit review, so the product stays usable', () => {
+    mount({ affectedSymbols: undefined })
+    expect(screen.getByRole('button', { name: /I have reviewed this/ })).toBeTruthy()
+  })
+
+  it('shows the trade once a person has reviewed it', () => {
+    mount({ affectedSymbols: undefined })
+    fireEvent.click(screen.getByRole('button', { name: /I have reviewed this/ }))
+    expect(screen.getByText(/Sell 2,110 SHOP/)).toBeTruthy()
+  })
+
+  it('keeps saying the valuation was unverified after the review', () => {
+    // The acknowledgement records that a person accepted the unknown. It
+    // does not erase the condition they accepted.
+    const { container } = mount({ affectedSymbols: undefined })
+    fireEvent.click(screen.getByRole('button', { name: /I have reviewed this/ }))
+    expect((container.textContent ?? '')).toMatch(/verification is unavailable/)
   })
 })
