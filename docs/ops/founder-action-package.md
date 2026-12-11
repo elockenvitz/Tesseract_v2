@@ -77,8 +77,44 @@ exist yet. **Never restore v17.**
 
 ## Action 2a — Prove the nightly writer can persist (one command)
 
-**#515 is merged.** `main` now carries the fix, so the 22:00 UTC scheduled run
-will exercise it tonight on its own and nothing is required from you.
+**#515 is merged.** `main` now carries the fix, so the next scheduled run will
+exercise it on its own and nothing is required from you.
+
+> **Checked again 2026-12-11 16:06 UTC. Two things to correct, both of which
+> change what you would see if you went looking.**
+>
+> **The run that failed this morning was NOT the fix failing.** Run
+> `48770847230` fired at 11:12 UTC on commit `114bb2c2`, and the fix
+> (`eb024480`) did not reach `main` until 13:40 UTC -- two and a half hours
+> later. `git merge-base --is-ancestor` confirms the fix is not an ancestor of
+> that run's commit. So the fix remains **untested in production**, and the
+> failure in the run list is the OLD code behaving exactly as diagnosed. If you
+> see that red run and conclude the fix did not work, that would be the wrong
+> conclusion.
+>
+> Its error line is the diagnosis in one string, worth keeping:
+>
+> ```
+> 409 {"code":"23505", "details":"Key (symbol, date,
+> COALESCE(price_basis, 'unknown'::text))=(A, 2025-12-11, unknown)
+> already exists."}
+> ```
+>
+> The unique key is an EXPRESSION, `COALESCE(price_basis, 'unknown')`. That is
+> precisely why naming `symbol,date` as the conflict target can never match it.
+>
+> **"22:00 UTC" is the schedule, not the behaviour.** The workflow asks for
+> `0 22 * * 1-5`, but the last twelve scheduled runs actually started at 03:10,
+> 10:50, 21:12, 17:03, 10:14, 03:35, 07:18, 06:13, 10:00 and 11:12 UTC.
+> GitHub's scheduled runs are best-effort on a busy queue and drift by hours.
+> So **do not sit and watch at 22:00** -- it may not fire until the following
+> morning. If you want the answer at a time you choose, that is what the
+> command below is for.
+>
+> Four consecutive scheduled runs have now failed: 8, 9, 10 and 11 December.
+> The last success was 5 December. That is the whole of the staleness, and it
+> matches the four completed trading sessions counted in
+> `docs/ops/price-freshness-vocabulary.md`.
 
 This action only exists if you want the answer sooner. I tried to fire it
 myself and **the permission classifier refused**, correctly: triggering it is
