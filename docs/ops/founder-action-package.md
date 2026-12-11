@@ -75,21 +75,61 @@ exist yet. **Never restore v17.**
 
 ---
 
-## Action 2 — Deploy the price-cache fix
+## Action 2a — Prove the nightly writer can persist (one command)
 
-**Only after #515 merges.** As of writing, the Edge Function's write path is
-still wrong in a second way and deploying it now would not fix anything. #515
-corrects it.
+**#515 is merged.** `main` now carries the fix, so the 22:00 UTC scheduled run
+will exercise it tonight on its own and nothing is required from you.
+
+This action only exists if you want the answer sooner. I tried to fire it
+myself and **the permission classifier refused**, correctly: triggering it is
+a production data write and I am not going to route around that.
+
+```bash
+gh workflow run ingest.yml -R elockenvitz/Tesseract_v2 --ref main
+```
+
+The workflow's own header asks for exactly this: "A scheduled job that has
+never been run by hand is a job nobody has watched fail."
+
+**Risk is close to nil, and worth stating because I am asking you to press
+it.** The fixed script writes only the dates the table does not already hold.
+If the fix is wrong the run fails and writes nothing, which is the state
+production has been in since 2026-12-05. If it is right, it writes the six
+missing trading days of closes for 205 symbols, which is the outcome wanted
+anyway.
+
+**What to look for in the log** -- not the green tick:
+
+```
+bars already stored, not sent : <some number>
+rows NEWLY INSERTED           : <must be above zero>
+```
+
+Then:
+
+```sql
+select max(date) as newest_bar, max(created_at) as last_write from price_history_cache;
+-- before: 2026-12-04 and 2026-12-05 03:11 UTC
+```
+
+**Until one of those two runs shows rows newly inserted, treat market-data
+freshness as unproven.** I claimed it would repair itself once already and it
+did not.
+
+## Action 2b — Deploy the price-cache fix
+
+The Edge Function half still needs a deploy. The nightly half does not.
 
 ```bash
 gh workflow run deploy-edge-function.yml -R elockenvitz/Tesseract_v2 \
   -f function=yahoo-chart-proxy \
-  -f sha=<tip of main after #515 merges> \
+  -f sha=fb3a8e844b920813ae3a75cd5efc74eb2497f741 \
   -f confirm_prod_ref=wfcebeagznzgeuyysbnt
 ```
 
-`git log origin/main --oneline -1` gives the SHA. The workflow refuses one that
-is not merged to `main`.
+That SHA is `main` as of 2026-12-11 and contains #515. Any later `main` commit
+works too -- `git log origin/main --oneline -1` gives it. The workflow refuses
+a SHA that is not merged to `main`.
 
 **The nightly job needs nothing from you.** It is a repository script the
 scheduled workflow runs from `main`, so #515 fixes it on the next run.
