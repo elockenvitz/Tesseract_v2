@@ -1426,7 +1426,37 @@ new regression -- today's own Deno work added four entries to it.
 
 ---
 
-## 22. `auto-archive` cannot run at all, and it is not one of the nine — `NEEDS YOUR CALL`
+## 22. `auto-archive` cannot run at all, and it is not one of the nine — `SETTLED 2026-12-11`
+
+> **Resolved on your stated preference: not deployed, preserved, and now
+> enforced as nondeployable.** No decision is needed from you; this item is
+> left in place because the reasoning is the record.
+>
+> What changed, in the PR titled "auto-archive: preserved, and nondeployable
+> by enforcement rather than by comment":
+>
+> - `AUTO_ARCHIVE_ENABLED` must be exactly `'true'` or the function returns
+>   503 having read nothing, written nothing and built no `service_role`
+>   client. **Fails closed**, so an accidental deploy archives nothing.
+> - The gate is ordered ahead of both the automation secret and the privileged
+>   client, and `scripts/__tests__/auto-archive-nondeployable.test.mjs` asserts
+>   that ordering by source position.
+> - It stays absent from the deploy workflow's allowlist, and that is now
+>   asserted too -- with a non-vacuity check, because an assertion against an
+>   empty slice passes against nothing.
+> - The header records why it is preserved rather than deleted: two of its
+>   three targets, `trade_queue_items` and `audit_events`, hold real data. It
+>   is not dead code against a dead schema, it is live-data code that would
+>   work badly.
+>
+> **Not fixed, deliberately.** The audit path is still broken and the header
+> says so. Repairing it would be work toward deployability, which is the
+> opposite of the disposition you chose. `20260418000000_fix_morph_session_audit.sql`
+> is named in the source as the canonical pattern for whoever decides
+> otherwise later.
+>
+> Proven non-vacuous: inverting the gate to `=== 'true'` -- the catastrophic
+> spelling, enabled by default -- turns the suite red.
 
 **Not a production incident.** `auto-archive` has never been deployed. No
 scheduled job calls it and no user path reaches it. Everything below is a
