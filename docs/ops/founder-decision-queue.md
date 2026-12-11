@@ -1331,6 +1331,64 @@ function's source first entered Git, not of a change sitting undeployed for
 308 days. `fetch-stock-prices` had no source in the repository at all until
 2026-12-09.
 
+### The nine, re-confirmed against live production
+
+The table above came from the posture guard, which reads a capture file. I
+re-read the deployed versions directly from the Supabase API tonight and all
+nine match: `ai-chat` v44, `calendar-oauth-callback` v17, `calendar-oauth-start`
+v18, `calendar-sync` v19, `fetch-stock-prices` v17, `market-news` v23,
+`sso-token-exchange` v18, `workflow-automation` v18, `yahoo-chart-proxy` v19.
+Sixteen functions are deployed in total. Worth stating because the guard's own
+run ends with `UNVERIFIED -- the posture capture was NOT refreshed in this
+run`, so on its own it speaks for the capture file rather than for production.
+
+### The exact command, for the ones the deploy workflow accepts
+
+`.github/workflows/deploy-edge-function.yml` deploys from an allowlist and
+takes three inputs. Nothing below needs typing by hand, including the
+production ref it asks you to confirm.
+
+```bash
+# yahoo-chart-proxy -- the conflict-target fix. Item 20(b).
+gh workflow run deploy-edge-function.yml -R elockenvitz/Tesseract_v2 \
+  -f function=yahoo-chart-proxy \
+  -f sha=769c6dd5a0317a5a2ef4e20628c529ed99847fd2 \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt
+```
+
+That SHA is the tip of `main` at 2026-12-10 22:00 UTC and contains `347d82fc`,
+the commit that removes the conflict target. Any later `main` tip works too;
+the workflow refuses a SHA that is not merged to `main`.
+
+**Verify afterwards, and not by reading the workflow's green tick.** A clean
+deploy says nothing about whether the write now matches an index.
+
+```sql
+-- Is the gap-fill writing again?
+select max(date) as newest_bar, max(created_at) as last_write, count(*) as rows
+  from price_history_cache
+ where source = 'yahoo_chart_v8_edge';
+-- Before the deploy: newest bar 2026-12-03, last write the same day.
+-- After, once somebody opens a chart: both move.
+```
+
+Also compare `ezbr_sha256` before and after, not `version`: the version number
+moves without a redeploy, so it is not an identifier for a build.
+
+**Rollback** is the same command with the previous SHA. For
+`yahoo-chart-proxy` that is `dc658bc7`, the state before `347d82fc`. It is safe
+in this one case: the only behavioural difference is that the cache fill fails
+with a `console.warn`, which is what production has been doing since
+2026-12-03.
+
+**Three of the nine are NOT on the allowlist** -- `calendar-oauth-callback`,
+`calendar-oauth-start`, `sso-token-exchange` -- and those are precisely the
+three with security changes pending. Adding them is a one-line edit to
+`.github/workflows/deploy-edge-function.yml`, and a workflow file is exactly
+what my token may not merge (item 15 / #490). So they need either that edit
+merged by you first, or a local `supabase functions deploy`. For the callback,
+deleting it remains the recommendation and needs no deploy path at all.
+
 ### Why the guard will stay red until you do this
 
 `Tenant policy guard` fails on `main` right now, with these nine findings. It
