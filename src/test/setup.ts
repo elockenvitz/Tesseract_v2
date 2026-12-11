@@ -2,6 +2,16 @@ import { expect, afterEach } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 
+import { installNoNetwork } from './no-network'
+
+/*
+ * No unit test reaches the network, because the only Supabase project is
+ * production. 38 requests carrying the fixture id `a1` arrived there this way
+ * between 2026-12-09 23:05 and 2026-12-10 16:28. See `no-network.ts` for the
+ * measurement, the scope, and the single-run opt-out.
+ */
+installNoNetwork(globalThis as never)
+
 /*
  * ── The travelling clock ──────────────────────────────────────────────────
  *

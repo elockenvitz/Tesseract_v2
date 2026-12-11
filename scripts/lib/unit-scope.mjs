@@ -245,6 +245,18 @@ export const GATED_DIRS = [
   // holds the only assertions that the wizard's steps, footer and panes
   // survive a phone, so it arrives gated rather than deferred.
   'src/components/workflow/__tests__',
+  /*
+   * `src/test/__tests__` — the guard that stops a unit test reaching
+   * production.
+   *
+   * Gated rather than deferred because it protects the ONE database. Its
+   * failure mode is silent by construction: a suite that quietly regains
+   * network access looks identical to one that never had it, right up until a
+   * test writes a row. 38 requests carrying the fixture id `a1` reached
+   * production's gateway this way between 2026-12-09 and 2026-12-10, and the
+   * same gap admits an INSERT.
+   */
+  'src/test/__tests__',
   // The shared pilot banner shell — four surfaces now render through it.
   'src/components/pilot',
   'src/lib/notifications',
