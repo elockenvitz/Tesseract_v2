@@ -63,10 +63,31 @@ export interface PostgrestLikeError {
   hint?: string | null
 }
 
-export interface PostgrestResult<T> {
-  data: T | null
-  error: PostgrestLikeError | null
-}
+/**
+ * A PostgREST result, as a DISCRIMINATED UNION rather than two independently
+ * nullable fields.
+ *
+ * This matters more than it looks. PostgREST's actual contract is "exactly one
+ * of these is present", and saying so lets the ordinary guard narrow:
+ *
+ *     const { data, error } = await db.from('t').insert({ ... }).select(...)
+ *     if (error) throw error
+ *     data.id            // <- non-null HERE, because `error` was ruled out
+ *
+ * Written as `{ data: T | null; error: E | null }` instead, that last line is
+ * `'data' is possibly 'null'` even though the code immediately above has
+ * already proved it is not, and the only ways out are a `!` assertion or a
+ * redundant null check at every call site. Twelve such diagnostics appeared
+ * the first time a large service adopted this module, and every one of them
+ * would have been answered with an assertion -- which is how a contract stops
+ * checking anything.
+ *
+ * So: check the error, and the data is there. That is the real rule, now
+ * stated in a form the compiler can use.
+ */
+export type PostgrestResult<T> =
+  | { data: T; error: null }
+  | { data: null; error: PostgrestLikeError }
 
 /** A value a filter can compare against. Not `any`, and not `object`. */
 export type FilterValue = string | number | boolean | null

@@ -18,6 +18,7 @@
  */
 
 import { supabase } from '../supabase'
+import { typedClient } from '../supabase-typed'
 import {
   FINAL_STAGE,
   INITIAL_STAGE,
@@ -218,6 +219,169 @@ function getOrgId(context: ActionContext): string | undefined {
   // Return undefined to let the database use NULL
   return undefined
 }
+
+/**
+ * ── The columns these tables actually have, so the writes are checked ──────
+ *
+ * `createClient<Database>` resolves its schema generic to `never`, so every
+ * write payload in this file was being checked against `never` -- which checks
+ * nothing at all. This file holds 23 writes across five tables and is "THE
+ * ONLY WAY to mutate trade ideas", so a misspelled column here compiles,
+ * ships, and silently drops a field from the decision record.
+ *
+ * One symptom was already visible before this change: an `as never` cast on
+ * the `revisit_at` update, written to silence the inert schema. A cast added
+ * to quiet a type error is the type system being told to stop looking.
+ *
+ * Transcribed from `information_schema.columns` on production 2026-12-11, not
+ * from the generated types. A column is optional here when the database gives
+ * it a default or allows NULL. The two that are neither -- `asset_id` and
+ * `stage` on `trade_queue_items` -- are required, so an insert that omits them
+ * now fails to compile rather than failing at runtime with a NOT NULL
+ * violation.
+ *
+ * Enum columns are typed `string` rather than re-declared here. Duplicating
+ * `trade_stage`'s vocabulary in a second place is how the three competing
+ * stage vocabularies happened; `lib/ideas/stage-model` owns that, and this
+ * contract's job is the column NAME and its nullability.
+ *
+ * `src/lib/supabase-typed.ts` holds the one cast and the builder plumbing.
+ */
+interface TradeQueueItemRow {
+  id?: string
+  portfolio_id?: string | null
+  asset_id: string
+  action?: string | null
+  proposed_shares?: number | null
+  proposed_weight?: number | null
+  target_price?: number | null
+  urgency?: string | null
+  status?: string | null
+  priority?: number | null
+  rationale?: string | null
+  created_by?: string | null
+  created_at?: string
+  updated_at?: string | null
+  approved_by?: string | null
+  approved_at?: string | null
+  executed_at?: string | null
+  pair_trade_id?: string | null
+  pair_leg_type?: string | null
+  pair_id?: string | null
+  sharing_visibility?: string | null
+  expires_at?: string | null
+  revisit_at?: string | null
+  alert_at?: string | null
+  deleted_at?: string | null
+  deleted_by?: string | null
+  previous_state?: unknown
+  stage: string
+  outcome?: string | null
+  outcome_at?: string | null
+  outcome_by?: string | null
+  outcome_note?: string | null
+  visibility_tier?: string | null
+  archived_at?: string | null
+  origin_type?: string | null
+  origin_entity_type?: string | null
+  origin_entity_id?: string | null
+  origin_route?: string | null
+  origin_metadata?: unknown
+  context_tags?: unknown
+  stop_loss?: number | null
+  take_profit?: number | null
+  conviction?: string | null
+  time_horizon?: string | null
+  assigned_to?: string | null
+  decision_outcome?: string | null
+  decision_reason?: string | null
+  decided_by?: string | null
+  decided_at?: string | null
+  deferred_until?: string | null
+  collaborators?: unknown
+  research_depth?: number | null
+  catalyst_clarity?: number | null
+  stage_changed_at?: string | null
+  thesis_text?: string | null
+  organization_id?: string | null
+  stage_migrated_from?: string | null
+}
+
+interface TradeProposalRow {
+  id?: string
+  trade_queue_item_id: string
+  user_id: string
+  lab_id?: string | null
+  weight?: number | null
+  shares?: number | null
+  sizing_mode?: string | null
+  sizing_context?: unknown
+  notes?: string | null
+  is_active?: boolean | null
+  created_at?: string
+  updated_at?: string | null
+  portfolio_id: string
+  proposal_type?: string | null
+  analyst_input_requested?: boolean | null
+  analyst_input_requested_at?: string | null
+}
+
+interface TradeLabRow {
+  id?: string
+  portfolio_id: string
+  name?: string | null
+  description?: string | null
+  settings?: unknown
+  legacy_simulation_id?: string | null
+  created_at?: string
+  updated_at?: string | null
+  created_by?: string | null
+}
+
+interface TradeLabIdeaLinkRow {
+  id?: string
+  trade_lab_id: string
+  trade_queue_item_id: string
+  created_by?: string | null
+  created_at?: string
+  proposed_weight?: number | null
+  proposed_shares?: number | null
+}
+
+interface PairTradeRow {
+  id?: string
+  portfolio_id: string
+  name?: string | null
+  description?: string | null
+  rationale?: string | null
+  thesis_summary?: string | null
+  urgency?: string | null
+  status?: string | null
+  created_by?: string | null
+  created_at?: string
+  updated_at?: string | null
+  expires_at?: string | null
+  revisit_at?: string | null
+  alert_at?: string | null
+  deleted_at?: string | null
+  deleted_by?: string | null
+  previous_state?: unknown
+}
+
+interface TradeIdeaTables {
+  trade_queue_items: TradeQueueItemRow
+  trade_proposals: TradeProposalRow
+  trade_labs: TradeLabRow
+  trade_lab_idea_links: TradeLabIdeaLinkRow
+  pair_trades: PairTradeRow
+}
+
+/**
+ * The write client. Reads stay on `supabase`: the joined shapes this file
+ * selects are not rows of these tables, and typing them as if they were would
+ * be claiming something untrue.
+ */
+const db = typedClient<TradeIdeaTables>(supabase)
 
 /**
  * Get a trade idea by ID
@@ -954,11 +1118,13 @@ export async function snoozeTradeIdea(params: {
   const row = current as any
   if (!row) throw new Error(`Trade not found: ${tradeId}`)
 
-  const { error } = await supabase
+  const { error } = await db
     .from('trade_queue_items')
-    // `as never`: the generated Database type has no Relationships, which
-    // collapses every update argument to `never`. Documented defect, not a
-    // claim about this payload.
+    // The `as never` cast that used to be on this payload is GONE. It read
+    // "the generated Database type has no Relationships, which collapses
+    // every update argument to `never`" -- true, and the cast was the type
+    // system being told to stop looking. The contract above checks it
+    // properly, so `revisit_at` is now verified to be a real column.
     //
     // `updated_at` is deliberately NOT written here any more.
     //
@@ -973,7 +1139,7 @@ export async function snoozeTradeIdea(params: {
     // what `updated_at` means anywhere else. The proper separation is a
     // `last_worked_on_at` distinct from row mtime — noted in the backlog,
     // out of scope here.
-    .update({ revisit_at: revisitAt } as never)
+    .update({ revisit_at: revisitAt })
     .eq('id', tradeId)
 
   if (error) throw error
@@ -1267,7 +1433,7 @@ export async function createTradeIdea(params: CreateTradeParams): Promise<{ id: 
   } = params
 
   // Create the trade
-  const { data, error } = await supabase
+  const { data, error } = await db
     .from('trade_queue_items')
     .insert({
       portfolio_id: portfolioId,
@@ -1294,7 +1460,11 @@ export async function createTradeIdea(params: CreateTradeParams): Promise<{ id: 
       // Context tags
       context_tags: contextTags || [],
     })
-    .select('id')
+    // The type parameter is required: nothing can infer a row shape from a
+    // `select` string. Without it the result is `unknown` and every use of
+    // `data` downstream is a diagnostic -- which is what `guard:types:new`
+    // reported on the first run of this change.
+    .select<Array<{ id: string }>>('id')
     .single()
 
   if (error) {
@@ -1350,9 +1520,14 @@ export async function createTradeIdea(params: CreateTradeParams): Promise<{ id: 
   // Auto-link to trade lab for this portfolio (create if needed)
   if (portfolioId) {
     // Find or create trade lab for this portfolio
-    let { data: existingLab } = await supabase
+    // This read goes through `db` as well, which is the one case where that is
+    // honest: `select('id')` on `trade_labs` IS a subset of a row of that
+    // table, unlike the joined shapes elsewhere in this file. It has to, or
+    // `existingLab` infers as `null` from the untyped client and the
+    // `existingLab = newLab` assignment below does not compile.
+    let { data: existingLab } = await db
       .from('trade_labs')
-      .select('id')
+      .select<Array<{ id: string }>>('id')
       .eq('portfolio_id', portfolioId)
       .single()
 
@@ -1364,7 +1539,7 @@ export async function createTradeIdea(params: CreateTradeParams): Promise<{ id: 
         .eq('id', portfolioId)
         .single()
 
-      const { data: newLab } = await supabase
+      const { data: newLab } = await db
         .from('trade_labs')
         .insert({
           portfolio_id: portfolioId,
@@ -1372,14 +1547,14 @@ export async function createTradeIdea(params: CreateTradeParams): Promise<{ id: 
           settings: {},
           created_by: context.actorId,
         })
-        .select('id')
+        .select<Array<{ id: string }>>('id')
         .single()
 
       existingLab = newLab
     }
 
     if (existingLab) {
-      await supabase
+      await db
         .from('trade_lab_idea_links')
         .insert({
           trade_queue_item_id: data.id,
@@ -1535,7 +1710,7 @@ export async function createPairTrade(params: CreatePairTradeParams): Promise<{ 
   } = params
 
   // Create the pair trade
-  const { data: pairTrade, error: pairError } = await supabase
+  const { data: pairTrade, error: pairError } = await db
     .from('pair_trades')
     .insert({
       portfolio_id: portfolioId,
@@ -1546,7 +1721,7 @@ export async function createPairTrade(params: CreatePairTradeParams): Promise<{ 
       status: 'idea',
       created_by: context.actorId,
     })
-    .select('id')
+    .select<Array<{ id: string }>>('id')
     .single()
 
   if (pairError) {
@@ -1572,10 +1747,10 @@ export async function createPairTrade(params: CreatePairTradeParams): Promise<{ 
     pair_leg_type: leg.legType,
   }))
 
-  const { data: createdLegs, error: legsError } = await supabase
+  const { data: createdLegs, error: legsError } = await db
     .from('trade_queue_items')
     .insert(legInserts)
-    .select('id, asset_id')
+    .select<Array<{ id: string; asset_id: string }>>('id, asset_id')
 
   if (legsError) {
     throw new Error(`Failed to create pair trade legs: ${legsError.message}`)
@@ -1682,9 +1857,14 @@ export async function createPairTrade(params: CreatePairTradeParams): Promise<{ 
   // Auto-link all legs to trade lab for this portfolio (create if needed)
   if (portfolioId && createdLegs && createdLegs.length > 0) {
     // Find or create trade lab for this portfolio
-    let { data: existingLab } = await supabase
+    // This read goes through `db` as well, which is the one case where that is
+    // honest: `select('id')` on `trade_labs` IS a subset of a row of that
+    // table, unlike the joined shapes elsewhere in this file. It has to, or
+    // `existingLab` infers as `null` from the untyped client and the
+    // `existingLab = newLab` assignment below does not compile.
+    let { data: existingLab } = await db
       .from('trade_labs')
-      .select('id')
+      .select<Array<{ id: string }>>('id')
       .eq('portfolio_id', portfolioId)
       .single()
 
@@ -1696,7 +1876,7 @@ export async function createPairTrade(params: CreatePairTradeParams): Promise<{ 
         .eq('id', portfolioId)
         .single()
 
-      const { data: newLab } = await supabase
+      const { data: newLab } = await db
         .from('trade_labs')
         .insert({
           portfolio_id: portfolioId,
@@ -1704,7 +1884,7 @@ export async function createPairTrade(params: CreatePairTradeParams): Promise<{ 
           settings: {},
           created_by: context.actorId,
         })
-        .select('id')
+        .select<Array<{ id: string }>>('id')
         .single()
 
       existingLab = newLab
@@ -1717,7 +1897,7 @@ export async function createPairTrade(params: CreatePairTradeParams): Promise<{ 
         created_by: context.actorId,
       }))
 
-      await supabase
+      await db
         .from('trade_lab_idea_links')
         .insert(labLinks)
     }
@@ -2313,7 +2493,7 @@ export async function addPairTradeLeg(params: AddPairTradeLegParams): Promise<{
     throw new Error(`${symbol} is already in this pair trade`)
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await db
     .from('trade_queue_items')
     .insert({
       ...pairColumns,
@@ -2331,7 +2511,15 @@ export async function addPairTradeLeg(params: AddPairTradeLegParams): Promise<{
       created_at: now,
       updated_at: now,
     })
-    .select('id, asset_id, action, pair_leg_type, proposed_weight, proposed_shares, assets (id, symbol, company_name)')
+    .select<Array<{
+      id: string
+      asset_id: string
+      action: string
+      pair_leg_type: string
+      proposed_weight: number | null
+      proposed_shares: number | null
+      assets: { id: string; symbol: string; company_name: string } | null
+    }>>('id, asset_id, action, pair_leg_type, proposed_weight, proposed_shares, assets (id, symbol, company_name)')
     .single()
 
   if (error) {
@@ -2348,6 +2536,28 @@ export async function addPairTradeLeg(params: AddPairTradeLegParams): Promise<{
         displayName: `${pairLegType} leg`,
       },
       action: { type: 'create', category: 'lifecycle' },
+      // `state` was MISSING here, and it is required. It compiled only because
+      // the row returned by the insert was `any`, which made this whole
+      // object literal unverifiable; typing the insert surfaced it.
+      //
+      // Every other create in this file records `from: null` and a `to` that
+      // matches its insert -- including the sibling that creates the legs of a
+      // NEW pair trade. So a leg added to an existing pair was the one leg
+      // whose creation went into the audit log with no state at all. Mirrors
+      // the insert above; a literal would record a stage the row never had.
+      state: {
+        from: null,
+        to: {
+          stage,
+          outcome: null,
+          visibility_tier: 'active',
+          action,
+          leg_type: pairLegType,
+          urgency,
+          proposed_weight: proposedWeight,
+          proposed_shares: proposedShares,
+        },
+      },
       metadata: {
         pair_id: pairId,
         asset_id: assetId,
