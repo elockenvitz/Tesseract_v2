@@ -51,6 +51,7 @@ const fmtUsd = (n: number | null | undefined) => {
 
 export function ApproveExecutePreview({
   book, portfolioId, assetId, symbol, sizingInput, action, isModified, analystWeight,
+  affectedSymbols,
 }: {
   book: CurrentBook | undefined
   portfolioId: string | null | undefined
@@ -60,14 +61,43 @@ export function ApproveExecutePreview({
   action: TradeAction
   isModified: boolean
   analystWeight: number | null
+  /**
+   * Symbols the corporate-action registry named, supplied by the caller that
+   * already holds the book.
+   *
+   * A PROP rather than a fetch of its own, deliberately. This strip is
+   * presentational and its suite renders it without a query client; adding a
+   * `useQuery` here coupled it to the query infrastructure and broke twelve
+   * existing tests, which was the design telling me where this belongs.
+   *
+   * Passing it also keeps the promise in this file's header: the preview and
+   * the commit are computed from identical inputs, and the parent that reads
+   * the book is the thing that can guarantee both see the same registry
+   * answer.
+   *
+   * Omitted means the caller has no answer, which is NOT the same as a clean
+   * one. See the comment at the `affectedSymbols` use below.
+   */
+  affectedSymbols?: ReadonlySet<string>
 }) {
   const preview = useMemo(() => {
-    const basis = basisFromBook(book as never, portfolioId, assetId)
+    const basis = basisFromBook(book as never, portfolioId, assetId, {
+      /*
+       * An absent answer contributes an EMPTY set, which produces no refusal
+       * and no warning. That is not a claim the book is clean: an
+       * unreachable registry is reported at the portfolio level, and
+       * repeating it on every approval strip would warn on every decision
+       * until the batched RPC is deployed, which is how a warning becomes
+       * wallpaper.
+       */
+      affectedSymbols: affectedSymbols ?? new Set<string>(),
+      symbol,
+    })
     if (isRefusal(basis)) return { kind: 'unavailable' as const, reason: basis.reason }
     const sized = computeAcceptSizing(basis, sizingInput, action, assetId!)
     if (!sized.ok) return { kind: 'unavailable' as const, reason: sized.reason }
     return { kind: 'ok' as const, computed: sized.computed, basis }
-  }, [book, portfolioId, assetId, sizingInput, action])
+  }, [book, portfolioId, assetId, sizingInput, action, affectedSymbols, symbol])
 
   if (preview.kind === 'unavailable') {
     return (
@@ -110,6 +140,20 @@ export function ApproveExecutePreview({
       {isModified && analystWeight != null && (
         <div className="text-[10px] text-amber-600 dark:text-amber-400">
           Modified from the analyst's {fmtPct(analystWeight)}.
+        </div>
+      )}
+
+      {/*
+        Another holding in this book carries an unapplied corporate action.
+        Shown rather than suppressed, and shown WITH the numbers rather than
+        instead of them: the share delta is right for the weight requested,
+        and it is the weight's denominator that is wrong. Withholding the
+        preview here would hide a correct figure; showing it unqualified
+        would imply a book that adds up.
+      */}
+      {basis.registryWarning && (
+        <div className="text-[10px] leading-snug text-rose-600 dark:text-rose-400">
+          {basis.registryWarning}
         </div>
       )}
 
