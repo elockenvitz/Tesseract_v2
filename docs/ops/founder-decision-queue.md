@@ -1666,12 +1666,12 @@ this: the two trade-reflection paths, the two daily carry-forward routines
 forever), the holdings-diff job, the seeder, and anything added next year. No
 writer has to remember. A rolled-back write rolls back the summary with it.
 
-Proven on an isolated PostgreSQL 17.11 cluster: 14 criteria, all pass,
-including initial upload, an executed trade, a closed position, an emptied
-snapshot, a rolled-back transaction, a retry, a short position, carry-forward,
-and one statement touching two snapshots. One criterion deliberately detaches
-the triggers and confirms the summary then stays stale -- reproducing your
-production defect exactly, which is how I know the test is real.
+Proven on an isolated PostgreSQL 17.11 cluster: initial upload, an executed
+trade, a closed position, an emptied snapshot, a rolled-back transaction, a
+retry, a short position, carry-forward, and one statement touching two
+snapshots. One criterion deliberately detaches the triggers and confirms the
+summary then stays stale -- reproducing your production defect exactly, which
+is how I know the test is real.
 
 ### Item 2 of your brief: the 14 rows stay untouched
 
@@ -1686,13 +1686,81 @@ snapshots, the trigger fires and that summary becomes consistent with the
 positions at that moment. That is the invariant working, not a backfill. I am
 not adding a backfill and have not written one.
 
+### A SECOND hole, found by challenging the first fix
+
+The triggers above react to position writes. That leaves a case they cannot
+see, and it is the one the whole investigation started from.
+
+An upload is **two separate requests to the database**, so they commit
+separately. Request 1 writes the snapshot row with the uploader's claimed
+total. Request 2 writes the positions. **If request 2 fails, no position is
+ever written, so nothing fires the triggers, and the claim stands over an
+empty snapshot.** Reordering the two requests does not help, because each one
+commits on its own.
+
+Measured on the scratch cluster with only the position triggers installed:
+
+```
+HOLE CONFIRMED: orphan snapshot still claims 250000000 / 149
+                with ZERO positions
+```
+
+**Closed.** A fourth trigger now sits on the snapshot row itself and
+overwrites both figures from the positions on every write. A brand-new
+snapshot gets `0 positions, value unknown` -- the honest description of a
+snapshot with nothing under it, and what an interrupted upload now leaves
+behind instead of a $250m claim.
+
+This also makes the three uploaders' figures genuinely **ignored** rather than
+merely redundant, which is why no code needs to change and why applying the
+migration is safe in either order.
+
 ### What you need to do
 
 Apply migration `20261211210000` in your next database session. It is additive
--- one function and three triggers, no table or column changed, no data
+-- two functions and four triggers, no table or column changed, no data
 rewritten. Until it is applied, nothing changes: the three upload writers
 still set the figures exactly as they do today, so there is no ordering
 hazard and no window where the product is worse off.
+
+**The step-by-step procedure is in
+`docs/ops/apply-20261211210000-procedure.md`** -- every command, the result to
+expect at each step, a reversible one-row proof that it works, and the exact
+rollback. One step is likely to look like a failure and is not: immediately
+after applying, the 14 figures have **not** changed, because the triggers fire
+on writes and do not reach back into history.
+
+### Evidence
+
+28 criteria against a local PostgreSQL 17.11 cluster, all pass, re-run twice
+to confirm repeatability. Beyond the cases above: bulk replacement, a position
+moved between snapshots, an empty portfolio, a manual claim, concurrency from
+two simultaneous sessions with no lost update, 1000 rows in 16.681 ms, and a
+check that the figure sums market value rather than cost.
+
+Two criteria exist purely to prove the suite is not decoration: one detaches
+the triggers and confirms the summary then goes stale, and another confirms
+that moving market value *does* move the summary, after its partner confirms
+that moving cost *does not*.
+
+Plus 43 cases through the real upload service, seven of them new and asserting
+what a half-finished upload leaves behind. Removing the fourth trigger from
+that model makes two of them fail.
+
+### One way this can still fail quietly, so you know it exists
+
+The triggers run with the permissions of whoever wrote the position -- they
+hold no privilege of their own, deliberately, so they cannot become a back
+door to editing a snapshot someone could not otherwise touch.
+
+The cost of that choice: if the update permission on the snapshots table is
+ever made **narrower** than the write permissions on the positions table, the
+trigger's update will match nothing, raise no error, and the figures will go
+stale again silently.
+
+They are symmetric today -- read from the live policies and proven
+behaviourally, with the negative case confirmed as well. **If you ever change
+a holdings permission, re-check the drift count a day later.**
 
 ### Cost
 

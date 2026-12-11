@@ -198,3 +198,110 @@ create trigger trg_holdings_positions_totals_del
   referencing old table as old_rows
   for each statement
   execute function public.recompute_holdings_snapshot_totals();
+
+-- ===========================================================================
+-- The snapshot side. Without this the triggers above have a HOLE, and it is
+-- the one the whole exercise started from.
+--
+-- ── The hole, reproduced before it was closed ─────────────────────────────
+--
+-- An upload is two separate PostgREST requests, which are two separate
+-- transactions. Request 1 commits the snapshot row carrying the writer's
+-- CLAIM. Request 2 writes the positions. If request 2 fails or never
+-- happens, no position is ever written -- so the trigger above never fires,
+-- and the claim stands unchallenged over zero positions.
+--
+-- Measured on the scratch cluster with only the position triggers installed:
+--
+--     HOLE CONFIRMED: orphan snapshot still claims 250000000 / 149
+--                     with ZERO positions
+--
+-- A trigger that reacts to position writes cannot fix a case where no
+-- position is written. Reordering the two statements cannot either: whatever
+-- order they are in, each commits alone.
+--
+-- ── The fix: the claim is never accepted in the first place ───────────────
+--
+-- A BEFORE trigger on the snapshot row overwrites both columns with the
+-- derived values on every insert and every update. For a brand-new snapshot
+-- that is `0` positions and `NULL` value, which is the honest description of
+-- a snapshot with nothing under it -- and it is what an interrupted upload
+-- now leaves behind instead of a $250m claim.
+--
+-- This makes the three upload writers' payload genuinely inert rather than
+-- merely redundant. They can keep sending it; it is discarded. That is why
+-- no writer needs to change and why there is no deployment-ordering hazard
+-- in either direction.
+--
+-- ── Row level, necessarily ───────────────────────────────────────────────
+--
+-- A BEFORE trigger has to be row-level to modify NEW. That is fine here:
+-- snapshot writes are one row per portfolio per day plus the position
+-- trigger's own updates, not bulk. The position triggers stay statement-level
+-- where the row counts actually are.
+--
+-- Column defaults are applied before BEFORE triggers run, so `new.id` is
+-- populated on INSERT even when it comes from `gen_random_uuid()`.
+--
+-- ── Deliberate redundancy ────────────────────────────────────────────────
+--
+-- The position triggers compute the aggregates and UPDATE them; this trigger
+-- then recomputes the same values from the same committed state and arrives
+-- at the same answer. Two aggregations per position statement instead of
+-- one, which on a 149-symbol upload is two rather than one -- not a cost
+-- worth optimising against a correctness invariant.
+--
+-- Kept redundant on purpose: each trigger is independently correct, so
+-- neither depends on the other being present or right.
+--
+-- ── One consequence, stated rather than discovered later ─────────────────
+--
+-- A manual `UPDATE ... SET total_market_value = ...` is now silently
+-- overridden, because the summary has exactly one owner and it is the
+-- positions table. That removes the "repair the 14 rows by hand" option
+-- without disabling the trigger first -- which is moot, since the decision
+-- was to leave them, and they will become consistent on their own the next
+-- time a position under them changes.
+--
+-- It also means an unrelated update to a snapshot row -- editing `notes`,
+-- say -- recomputes the aggregates. That is the invariant applying, not a
+-- side effect to work around.
+-- ===========================================================================
+
+create or replace function public.force_holdings_snapshot_totals()
+returns trigger
+language plpgsql
+-- SECURITY INVOKER, for the same reason as the function above: it must carry
+-- no privilege of its own. It only reads positions and rewrites two fields of
+-- the row being written.
+set search_path to 'public'
+as $$
+begin
+  /*
+   * `count(*)` always yields a number -- 0 for a snapshot with no positions,
+   * which is the honest answer. `sum(market_value)` yields NULL when nothing
+   * is priced, which is also the honest answer and is why neither is
+   * coalesced into the other's shape.
+   */
+  select count(*), sum(p.market_value)
+    into new.total_positions, new.total_market_value
+    from public.portfolio_holdings_positions p
+   where p.snapshot_id = new.id;
+
+  return new;
+end;
+$$;
+
+comment on function public.force_holdings_snapshot_totals() is
+  'Overwrites portfolio_holdings_snapshots.total_positions and '
+  'total_market_value with values derived from portfolio_holdings_positions '
+  'on every insert and update, so a writer''s claim can never survive -- '
+  'including the orphan-snapshot case where no position write ever fires the '
+  'statement triggers. See migration 20261211210000.';
+
+drop trigger if exists trg_holdings_snapshot_totals_forced
+  on public.portfolio_holdings_snapshots;
+create trigger trg_holdings_snapshot_totals_forced
+  before insert or update on public.portfolio_holdings_snapshots
+  for each row
+  execute function public.force_holdings_snapshot_totals();

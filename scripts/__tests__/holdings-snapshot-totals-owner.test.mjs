@@ -68,7 +68,18 @@ const REGISTERED_WRITERS = {
 }
 
 /** Migrations are history and must not be rewritten; they are not writers. */
-const EXEMPT_PREFIXES = ['supabase/migrations/', 'docs/', 'scripts/__tests__/']
+/**
+ * Migrations are history and must not be rewritten; they are not writers.
+ *
+ * Test files are exempt too, and that exemption was EARNED rather than
+ * assumed: `holdings-upload-retry-safety.test.ts` legitimately models the
+ * triggers in its store double -- it derives `total_positions` so a test can
+ * assert what a half-finished upload leaves behind -- and the first version
+ * of this list flagged it. A double that reproduces the invariant is not a
+ * second writer of it.
+ */
+const EXEMPT_PREFIXES = ['supabase/migrations/', 'docs/']
+const isTestFile = rel => /(^|\/)__tests__\//.test(rel) || /\.test\.[cm]?[jt]sx?$/.test(rel)
 
 function sourceFiles() {
   const roots = ['src', 'supabase/functions', 'scripts']
@@ -96,9 +107,23 @@ function sourceFiles() {
 const strip = src =>
   src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
 
+/** The same, for SQL: block comments plus `--` line comments. */
+const stripSql = src =>
+  src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split(/\r?\n/)
+    .filter(line => !line.trimStart().startsWith('--'))
+    .join('\n')
+
 describe('the snapshot summary has one owner', () => {
   it('the migration exists and attaches all three triggers', () => {
-    const sql = readFileSync(path.join(REPO, MIGRATION), 'utf8')
+    /*
+     * Comments STRIPPED before counting. The first version counted
+     * `for each statement` over the raw file and got 4 for 3 triggers --
+     * the fourth was the header comment explaining why statement level was
+     * chosen. A gate that counts its own documentation is measuring prose.
+     */
+    const sql = stripSql(readFileSync(path.join(REPO, MIGRATION), 'utf8'))
 
     // All three events. A missing DELETE trigger is the case where emptying a
     // snapshot leaves its stale figures standing, which is criterion 4 of the
@@ -112,11 +137,44 @@ describe('the snapshot summary has one owner', () => {
     expect(sql).toMatch(/for each statement/i)
     expect(sql).toMatch(/referencing new table as new_rows/i)
     expect(sql).toMatch(/referencing old table as old_rows/i)
-    expect(sql.match(/for each row/gi)).toBeNull()
+    // Exactly one `for each row`, and it is the snapshot-side BEFORE trigger,
+    // which has to be row-level to rewrite NEW. The three position triggers
+    // must stay statement-level: row level there would run a full
+    // aggregation per row, 149 of them for one upload.
+    expect(sql.match(/for each row/gi)).toHaveLength(1)
+    expect(sql.match(/for each statement/gi)).toHaveLength(3)
+  })
+
+  it('also guards the snapshot side, or the orphan case stays open', () => {
+    const sql = stripSql(readFileSync(path.join(REPO, MIGRATION), 'utf8'))
+
+    /*
+     * The position triggers alone have a HOLE, measured on a scratch cluster
+     * before it was closed:
+     *
+     *   HOLE CONFIRMED: orphan snapshot still claims 250000000 / 149
+     *                   with ZERO positions
+     *
+     * An upload is two PostgREST requests, so the snapshot row commits alone
+     * carrying the writer's claim. A trigger that reacts to position writes
+     * cannot help when no position is written, and reordering the two
+     * statements cannot either -- each commits by itself.
+     */
+    expect(sql).toMatch(
+      /before insert or update on public\.portfolio_holdings_snapshots/i,
+    )
+    // BEFORE, so it can rewrite NEW; row level, because only a row-level
+    // trigger may.
+    expect(sql).toMatch(/force_holdings_snapshot_totals/)
+    expect(sql).toMatch(/into new\.total_positions,\s*new\.total_market_value/i)
   })
 
   it('derives the value with a bare sum, so all-unpriced stays NULL', () => {
-    const sql = readFileSync(path.join(REPO, MIGRATION), 'utf8')
+    // Stripped, because the two NEGATIVE assertions below would otherwise be
+    // satisfiable -- or breakable -- by a comment that merely mentions the
+    // forbidden shape. The migration's own prose discusses `coalesce` at
+    // length.
+    const sql = stripSql(readFileSync(path.join(REPO, MIGRATION), 'utf8'))
     // `sum()` over all-NULL returns NULL, which is the wanted answer. A
     // `coalesce(sum(...), 0)` would assert the book is worth nothing and give
     // a sizing surface a zero denominator.
@@ -127,12 +185,15 @@ describe('the snapshot summary has one owner', () => {
   })
 
   it('uses a LEFT JOIN so an emptied snapshot is not skipped', () => {
-    const sql = readFileSync(path.join(REPO, MIGRATION), 'utf8')
+    const sql = stripSql(readFileSync(path.join(REPO, MIGRATION), 'utf8'))
     expect(sql).toMatch(/left join/i)
   })
 
   it('carries no privilege of its own', () => {
-    const sql = readFileSync(path.join(REPO, MIGRATION), 'utf8')
+    // Stripped for the same reason: the migration explains at length WHY a
+    // definer trigger would be wrong, and an unstripped negative assertion
+    // would fail on the explanation.
+    const sql = stripSql(readFileSync(path.join(REPO, MIGRATION), 'utf8'))
     // A DEFINER trigger here would be a route to updating a snapshot the
     // caller cannot otherwise reach.
     expect(sql).not.toMatch(/security definer/i)
@@ -220,6 +281,7 @@ describe('the snapshot summary has one owner (inventory)', () => {
     const offenders = []
     for (const rel of sourceFiles()) {
       if (EXEMPT_PREFIXES.some(p => rel.startsWith(p))) continue
+      if (isTestFile(rel)) continue
       if (Object.hasOwn(REGISTERED_WRITERS, rel)) continue
       if (writesSummaryToSnapshots(strip(readFileSync(path.join(REPO, rel), 'utf8')))) {
         offenders.push(rel)
