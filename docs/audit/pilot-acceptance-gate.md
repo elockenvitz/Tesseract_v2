@@ -40,8 +40,8 @@ Legend: **PASS** observed in the running product · **UNTESTED** not yet observe
 | # | Item | Status | Evidence |
 |---|---|---|---|
 | C1 | Genuine MSFT recommendation exists end to end | VERIFIED (data) | `88758ddc`, 4.5999% `delta_weight`, analyst to PM, `pending` |
-| C2 | PM inbox shows the recommendation with reasoning | UNTESTED | |
-| C3 | Approve / Reject / Defer trio present | UNTESTED | a missing trio is the example gate, not a bug |
+| C2 | PM inbox shows the recommendation with reasoning | **PASS** | observed 2026-12-11 on production `6b170fd2`, signed in. "What deserves attention" renders "David Mitchell recommends you add MSFT in Global Equity Core", 4.6% proposed weight, Global Equity Core, Add, "Waiting 11 days", the analyst's own reasoning ("Adding on the capex timing, not on a higher terminal value. The base case moved from 540 to 505 ...") and "Open the decision". Matches C1's `88758ddc` / 4.5999% |
+| C3 | Approve / Reject / Defer trio present | PARTLY: code and data verified, runtime NOT observed | the trio exists in `AttentionCard.tsx` gated on `attention_type === 'decision_required'`, with Approve primary / Reject secondary / Defer tertiary, a two-step arm so a stray Reject cannot commit an armed Approve, and Defer deliberately personal. Produced only from `trade_queue_items.status = 'deciding'` (and `asset_list_suggestions`), same org, caller has not already voted. MEASURED 2026-12-11: **9 qualifying items in the Tesseract org, 0 already voted**, so it should render. NOT clicked: the feed card routes to "Open the decision" rather than inlining the trio, and a page load in this app can write (opening Trade Lab auto-creates a simulation), so following it is not a read-only observation. Needs one authorized click |
 | C4 | Recommendation reaches Trade Lab | UNTESTED | |
 | C5 | Research editor writes and persists | UNTESTED | |
 | C6 | Asset workspace Research tab scrolls | UNTESTED | |
@@ -188,3 +188,60 @@ configuration, so this cannot be read from here.
   gate just as blind. `Tenant policy guard` is not a required check, so this
   does not block main. Verified live deployment status and committed capture
   status are distinct and must stay labelled as such in any report.
+
+---
+
+## Observed in the running product, 2026-12-11
+
+Production `tesseract2025.netlify.app`, deploy `6b170fd2` -- still the locked
+2026-12-07 build, unchanged. Signed in under an existing session. **No writes:
+nothing submitted, no decision acted on, no irreversible control clicked.**
+
+### What a demo looks like today
+
+The dashboard renders properly for a signed-in user. "What deserves
+attention" carries a real decision (C2 above) and the feed carries trade
+ideas with author, portfolio, stage, urgency, reasoning and a three-month
+price sparkline. The core recommendation workflow is demonstrable.
+
+### The one thing that would undercut a recording
+
+**Every price on the feed is seven days old**, labelled honestly with its
+date:
+
+| Card | Price | As of |
+|---|---|---|
+| ADD MSFT | $450.00 | Dec 4 |
+| GOOGL case vs price | $285.39 | Dec 4 |
+| AAPL case vs price | $345.87 | Dec 4 |
+| AMZN target reached | $254.52 | Dec 4 |
+
+The labelling is the product working correctly; the data behind it is stale
+because daily ingestion failed four nights running. Cause, merged fix and the
+authorized trigger are in `docs/ops/market-data-readiness-2026-12-11.md`.
+**A demo recorded before that run shows week-old prices.**
+
+### Adjacent, found while observing, NOT fixed
+
+1. **Three bold zeros on the capture bands.** `CaptureActionBands.tsx:138`
+   renders `{band.count !== null && ...}`, so a count of `0` prints a literal
+   "0" beside Pipeline, Prompts and Recommend, and line 130 announces "0
+   awaiting a decision" to a screen reader. The `null` case already means
+   "render no number" and is used for "all thoughts".
+
+   **The number is correct** -- `pendingRecommendationCount` is the user's own
+   OUTBOUND recommendations awaiting a PM, and the inbound MSFT decision is a
+   different thing. So this is presentation, not arithmetic.
+
+   Worth raising only because this codebase already states the opposite rule
+   for the same phrase, in `IdeasWorkspace.tsx:512`: *"say so by saying
+   nothing, not by printing '0 awaiting a decision'"*, and guards it on line
+   523. Two components, two choices, one of them documented. Which is right is
+   a product call, so it is recorded rather than changed: three bold zeros
+   next to a full feed read as an empty product on a recording.
+
+2. **A corporate action on a researched-but-unheld name is invisible.** The
+   freshness check only asserts over held symbols. A name you cover or have
+   an open recommendation on gets its price fetched but never freshness
+   checked, so a stale price can reach a conviction card with nothing
+   flagging it. See founder decision 24.
