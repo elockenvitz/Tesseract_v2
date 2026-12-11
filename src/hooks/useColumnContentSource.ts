@@ -12,6 +12,10 @@ import { useCallback, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { useAuth } from './useAuth'
+import {
+  writeColumnContentSource,
+  clearColumnContentSource,
+} from '../lib/lists/column-content-source-write'
 
 export type ContentSourceType = 'default' | 'our_view' | 'individual' | 'combined'
 
@@ -107,38 +111,25 @@ export function useColumnContentSource(listId?: string | null) {
     mutationFn: async ({ columnId, listId: targetListId, sourceType, sourceUserIds = [] }: SetContentSourceParams) => {
       if (!user?.id) throw new Error('Not authenticated')
 
+      // Both halves live in `src/lib/lists/column-content-source-write.ts`.
+      // The write used to be an upsert with `onConflict:
+      // 'user_id,list_id,column_id'`, which names no index -- the real one has
+      // COALESCE(list_id, ...) as its second key -- so every save returned 400
+      // and the table held zero rows. See that file for the full account.
       if (sourceType === 'default') {
-        // Remove the config (revert to default)
-        let deleteQuery = supabase
-          .from('table_column_content_sources')
-          .delete()
-          .eq('user_id', user.id)
-          .eq('column_id', columnId)
-
-        if (targetListId) {
-          deleteQuery = deleteQuery.eq('list_id', targetListId)
-        } else {
-          deleteQuery = deleteQuery.is('list_id', null)
-        }
-
-        const { error } = await deleteQuery
-        if (error) throw error
+        await clearColumnContentSource({
+          userId: user.id,
+          columnId,
+          listId: targetListId || null,
+        })
       } else {
-        // Upsert the config
-        const { error } = await supabase
-          .from('table_column_content_sources')
-          .upsert({
-            user_id: user.id,
-            list_id: targetListId || null,
-            column_id: columnId,
-            source_type: sourceType,
-            source_user_ids: sourceUserIds,
-            updated_at: new Date().toISOString(),
-          }, {
-            onConflict: 'user_id,list_id,column_id',
-            ignoreDuplicates: false
-          })
-        if (error) throw error
+        await writeColumnContentSource({
+          userId: user.id,
+          columnId,
+          listId: targetListId || null,
+          sourceType,
+          sourceUserIds,
+        })
       }
     },
     onSuccess: () => {
@@ -179,7 +170,11 @@ export function useColumnContent(
   sourceType: ContentSourceType,
   sourceUserIds: string[] = []
 ) {
-  const { user } = useAuth()
+  // No `useAuth()` here on purpose: this hook reads content, and every query
+  // below is filtered by asset and section rather than by caller. The unused
+  // `const { user } = useAuth()` that used to sit here read as an authority
+  // check that was never applied -- RLS on `asset_contributions` and
+  // `contribution_summaries` is the actual boundary.
 
   // Fetch the appropriate content based on source type
   const { data: content, isLoading } = useQuery({

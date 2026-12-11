@@ -1,0 +1,180 @@
+{
+  "note": "Unique indexes on every table this repository sends a PostgREST conflict target to. Read by scripts/audit-conflict-targets.mjs. Partial indexes are excluded (indpred is not null) because ON CONFLICT cannot infer one without repeating its predicate. 'hasExpression' means at least one index key is an expression rather than a bare column, which no on_conflict column list can ever name - those entries list only the plain columns, so the names alone would read as matchable. Regenerate the WHOLE file, do not hand-edit entries. Query: with uniq as (select t.relname as table_name, i.relname as index_name, coalesce((select array_agg(a.attname order by k.ord) from unnest(ix.indkey) with ordinality k(attnum, ord) left join pg_attribute a on a.attrelid = t.oid and a.attnum = k.attnum where k.attnum <> 0), '{}') as cols, (select count(*) > 0 from unnest(ix.indkey) x where x = 0) as has_expression from pg_index ix join pg_class i on i.oid = ix.indexrelid join pg_class t on t.oid = ix.indrelid join pg_namespace n on n.oid = t.relnamespace where n.nspname = 'public' and ix.indisunique and ix.indpred is null and t.relname in (<the tables audit-conflict-targets.mjs reports>)) select json_object_agg(table_name, json_build_object('unique', idx) order by table_name) from (select table_name, json_agg(json_build_object('name', index_name, 'columns', cols, 'hasExpression', has_expression) order by index_name) as idx from uniq group by table_name) s;",
+  "project": "wfcebeagznzgeuyysbnt",
+  "capturedAt": "2026-12-10",
+  "tables": {
+    "ai_column_cache": { "unique": [
+      { "name": "ai_column_cache_column_id_asset_id_key", "columns": ["column_id", "asset_id"], "hasExpression": false },
+      { "name": "ai_column_cache_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "ai_conversation_tags": { "unique": [
+      { "name": "ai_conversation_tags_pkey", "columns": ["conversation_id", "tag_type", "tag_id"], "hasExpression": false }
+    ] },
+    "asset_checklist_items": { "unique": [
+      { "name": "asset_checklist_items_asset_id_workflow_id_stage_id_item_id_key", "columns": ["asset_id", "workflow_id", "stage_id", "item_id"], "hasExpression": false },
+      { "name": "asset_checklist_items_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "asset_list_user_state": { "unique": [
+      { "name": "asset_list_user_state_pkey", "columns": ["list_id", "user_id"], "hasExpression": false }
+    ] },
+    "asset_rounding_configs": { "unique": [
+      { "name": "asset_rounding_configs_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "asset_rounding_configs_unique", "columns": ["portfolio_id", "asset_id"], "hasExpression": false }
+    ] },
+    "asset_workflow_priorities": { "unique": [
+      { "name": "asset_workflow_priorities_asset_id_workflow_id_key", "columns": ["asset_id", "workflow_id"], "hasExpression": false },
+      { "name": "asset_workflow_priorities_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "asset_workflow_progress": { "unique": [
+      { "name": "asset_workflow_progress_asset_id_workflow_id_key", "columns": ["asset_id", "workflow_id"], "hasExpression": false },
+      { "name": "asset_workflow_progress_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "attention_user_state": { "unique": [
+      { "name": "attention_user_state_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "attention_user_state_user_id_attention_id_key", "columns": ["user_id", "attention_id"], "hasExpression": false }
+    ] },
+    "benchmark_weight_snapshots": { "unique": [
+      { "name": "benchmark_weight_snapshots_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "one_snapshot_per_source_per_day", "columns": ["portfolio_id", "source", "as_of_date"], "hasExpression": false }
+    ] },
+    "calendar_connections": { "unique": [
+      { "name": "calendar_connections_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "calendar_connections_user_id_provider_provider_account_id_key", "columns": ["user_id", "provider", "provider_account_id"], "hasExpression": false }
+    ] },
+    "checklist_task_assignments": { "unique": [
+      { "name": "checklist_task_assignments_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "unique_task_assignment", "columns": ["checklist_item_id", "assigned_user_id"], "hasExpression": false }
+    ] },
+    "connected_calendars": { "unique": [
+      { "name": "connected_calendars_connection_id_external_calendar_id_key", "columns": ["connection_id", "external_calendar_id"], "hasExpression": false },
+      { "name": "connected_calendars_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "contribution_summaries": { "unique": [
+      { "name": "contribution_summaries_asset_id_section_key", "columns": ["asset_id", "section"], "hasExpression": false },
+      { "name": "contribution_summaries_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "decision_price_snapshots": { "unique": [
+      { "name": "decision_price_snapshots_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "decision_price_snapshots_trade_queue_item_id_snapshot_type_key", "columns": ["trade_queue_item_id", "snapshot_type"], "hasExpression": false }
+    ] },
+    "decision_reviews": { "unique": [
+      { "name": "decision_reviews_decision_id_key", "columns": ["decision_id"], "hasExpression": false },
+      { "name": "decision_reviews_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "general_checklist_items": { "unique": [
+      { "name": "general_checklist_items_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "general_checklist_items_workflow_id_stage_id_item_id_key", "columns": ["workflow_id", "stage_id", "item_id"], "hasExpression": false }
+    ] },
+    "general_workflow_progress": { "unique": [
+      { "name": "general_workflow_progress_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "general_workflow_progress_workflow_id_key", "columns": ["workflow_id"], "hasExpression": false }
+    ] },
+    "list_kanban_lane_items": { "unique": [
+      { "name": "list_kanban_lane_items_board_id_asset_list_item_id_key", "columns": ["board_id", "asset_list_item_id"], "hasExpression": false },
+      { "name": "list_kanban_lane_items_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "note_collaborations": { "unique": [
+      { "name": "note_collaborations_note_id_note_type_user_id_key", "columns": ["note_id", "note_type", "user_id"], "hasExpression": false },
+      { "name": "note_collaborations_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "object_links": { "unique": [
+      { "name": "object_links_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "object_links_source_type_source_id_target_type_target_id_li_key", "columns": ["source_type", "source_id", "target_type", "target_id", "link_type"], "hasExpression": false }
+    ] },
+    "organization_ai_config": { "unique": [
+      { "name": "organization_ai_config_organization_id_key", "columns": ["organization_id"], "hasExpression": false },
+      { "name": "organization_ai_config_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "organization_memberships": { "unique": [
+      { "name": "organization_memberships_organization_id_user_id_key", "columns": ["organization_id", "user_id"], "hasExpression": false },
+      { "name": "organization_memberships_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "portfolio_benchmark_weights": { "unique": [
+      { "name": "portfolio_benchmark_weights_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "portfolio_benchmark_weights_portfolio_asset_asof_key", "columns": ["portfolio_id", "asset_id", "as_of_date"], "hasExpression": false }
+    ] },
+    "portfolio_holdings_positions": { "unique": [
+      { "name": "portfolio_holdings_positions_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "portfolio_holdings_positions_snapshot_id_symbol_key", "columns": ["snapshot_id", "symbol"], "hasExpression": false }
+    ] },
+    "portfolio_holdings_snapshots": { "unique": [
+      { "name": "portfolio_holdings_snapshots_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "portfolio_holdings_snapshots_portfolio_id_snapshot_date_key", "columns": ["portfolio_id", "snapshot_date"], "hasExpression": false }
+    ] },
+    "portfolio_workflow_progress": { "unique": [
+      { "name": "portfolio_workflow_progress_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "portfolio_workflow_progress_portfolio_id_workflow_id_key", "columns": ["portfolio_id", "workflow_id"], "hasExpression": false }
+    ] },
+    "price_history_cache": { "unique": [
+      { "name": "price_history_cache_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "price_history_cache_symbol_date_basis_key", "columns": ["symbol", "date"], "hasExpression": true }
+    ] },
+    "simulation_trades": { "unique": [
+      { "name": "idx_simulation_trades_sim_asset_unique", "columns": ["simulation_id", "asset_id"], "hasExpression": false },
+      { "name": "simulation_trades_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "stage_assignments": { "unique": [
+      { "name": "stage_assignments_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "unique_stage_assignment", "columns": ["asset_id", "workflow_id", "stage_id", "assigned_user_id"], "hasExpression": false }
+    ] },
+    "table_column_content_sources": { "unique": [
+      { "name": "idx_column_content_sources_unique", "columns": ["user_id", "column_id"], "hasExpression": true },
+      { "name": "table_column_content_sources_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "theme_workflow_progress": { "unique": [
+      { "name": "theme_workflow_progress_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "theme_workflow_progress_unique", "columns": ["theme_id", "workflow_id"], "hasExpression": false }
+    ] },
+    "trade_idea_portfolios": { "unique": [
+      { "name": "trade_idea_portfolios_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "trade_idea_portfolios_trade_queue_item_id_portfolio_id_key", "columns": ["trade_queue_item_id", "portfolio_id"], "hasExpression": false }
+    ] },
+    "trade_lab_idea_links": { "unique": [
+      { "name": "trade_lab_idea_links_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "trade_lab_idea_links_trade_lab_id_trade_queue_item_id_key", "columns": ["trade_lab_id", "trade_queue_item_id"], "hasExpression": false }
+    ] },
+    "trade_lab_simulation_items": { "unique": [
+      { "name": "trade_lab_simulation_items_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "trade_lab_simulation_items_view_id_trade_queue_item_id_key", "columns": ["view_id", "trade_queue_item_id"], "hasExpression": false }
+    ] },
+    "trade_reconciliations": { "unique": [
+      { "name": "trade_reconciliations_accepted_trade_id_snapshot_id_key", "columns": ["accepted_trade_id", "snapshot_id"], "hasExpression": false },
+      { "name": "trade_reconciliations_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "user_ai_config": { "unique": [
+      { "name": "user_ai_config_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "user_ai_config_user_id_key", "columns": ["user_id"], "hasExpression": false }
+    ] },
+    "user_asset_flags": { "unique": [
+      { "name": "user_asset_flags_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "user_asset_flags_user_id_asset_id_key", "columns": ["user_id", "asset_id"], "hasExpression": false }
+    ] },
+    "user_asset_priorities": { "unique": [
+      { "name": "user_asset_priorities_org_asset_user_key", "columns": ["organization_id", "asset_id", "user_id"], "hasExpression": false },
+      { "name": "user_asset_priorities_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "user_asset_widget_values": { "unique": [
+      { "name": "user_asset_widget_values_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "user_asset_widget_values_widget_id_user_id_key", "columns": ["widget_id", "user_id"], "hasExpression": false }
+    ] },
+    "user_onboarding_status": { "unique": [
+      { "name": "user_onboarding_status_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "user_onboarding_status_user_id_key", "columns": ["user_id"], "hasExpression": false }
+    ] },
+    "user_profile_extended": { "unique": [
+      { "name": "user_profile_extended_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "user_profile_extended_user_id_key", "columns": ["user_id"], "hasExpression": false }
+    ] },
+    "users": { "unique": [
+      { "name": "users_pkey", "columns": ["id"], "hasExpression": false }
+    ] },
+    "workflow_collaborations": { "unique": [
+      { "name": "workflow_collaborations_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "workflow_collaborations_workflow_id_user_id_key", "columns": ["workflow_id", "user_id"], "hasExpression": false }
+    ] },
+    "workflow_universe_overrides": { "unique": [
+      { "name": "workflow_universe_overrides_pkey", "columns": ["id"], "hasExpression": false },
+      { "name": "workflow_universe_overrides_workflow_id_asset_id_key", "columns": ["workflow_id", "asset_id"], "hasExpression": false }
+    ] }
+  }
+}
