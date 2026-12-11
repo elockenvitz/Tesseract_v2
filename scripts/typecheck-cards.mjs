@@ -491,7 +491,37 @@ const MAX_ERRORS = 0
 //      filename match is not an import.
 //
 // `ChartScrubSurface` and `PriceChart` have real importers and stay.
-const MAX_REPO_ERRORS = 8183
+//
+// Lowered 8183 -> 8179 on 2026-12-11 by putting the statement contracts behind
+// one reusable module, `src/lib/supabase-typed.ts`, and adopting it at the
+// `accepted_trades` writer -- one insert and three updates on the SOLE
+// canonical commit system -- plus the content-source module that first proved
+// the method.
+//
+// Four diagnostics is a small number and the count is not the point. The point
+// is that those payloads are now CHECKED: a deliberate `notional_valeu` typo
+// in the insert produced
+//
+//   TS2353: Object literal may only specify known properties, and
+//           'notional_valeu' does not exist in type 'AcceptedTradeRow'
+//
+// on a run where the aggregate total FELL, 8253 -> 8189. An aggregate ceiling
+// would have passed that; `guard:types:new` named it. Before this change a
+// misspelled column in the committed-trade insert compiled, shipped, and
+// silently dropped a financial field with no error anywhere.
+//
+// Two things went wrong on the way and are worth not repeating:
+//
+//   1. `npm exec -- tsc --noEmit -p tsconfig.app.json` reported ZERO errors
+//      against a repository holding 8,183 of them. It produced no output at
+//      all, so three "clean" verifications in a row were vacuous and only the
+//      injected typo revealed it. Use `guard:types:new`, which has a
+//      source-file floor and fails closed.
+//   2. Constraining the contract's generic to `Record<string, object>` does
+//      not work: an interface does not satisfy it, because TypeScript gives an
+//      implicit index signature to type aliases and not to interfaces. Six
+//      TS2344s, again on a run where the total fell.
+const MAX_REPO_ERRORS = 8179
 
 /**
  * A floor on real source files, now that they are counted as source files.

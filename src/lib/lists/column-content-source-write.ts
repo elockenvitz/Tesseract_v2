@@ -78,34 +78,25 @@ export interface ContentSourceWrite {
 export const UNIQUE_VIOLATION = '23505'
 
 /**
- * ── Why this module declares its own client shape ───────────────────────
+ * ── Why this module declares the rows it writes ─────────────────────────
  *
  * `createClient<Database>` resolves its schema generic to `never`:
  * `src/types/database.ts` is inert, and a table it DOES declare is typed
  * exactly as badly as one it never mentions. The effect is that every write
- * payload in this repository is checked against `never`, which produces 425
- * `TS2769: No overload matches this call` diagnostics and checks nothing.
+ * payload in this repository is checked against `never`, which checks nothing
+ * -- misspell `source_user_ids` and it compiles, ships, and drops the field.
  *
- * So the three statements this module sends are declared here. That is not a
- * dodge around the diagnostic count: it means these payloads ARE checked --
- * misspell `source_user_ids` and this stops compiling, which is true of no
- * other Supabase write in the application.
+ * So this module declares its row and gets a client restricted to it. The
+ * payload IS checked here.
  *
- * The single cast is at the seam below and is explicit about what it asserts:
- * the real client implements these three statements, which it does; only the
- * GENERATED types cannot say so. Nothing here is `any`.
+ * The builder plumbing used to live inline in this file, about forty lines of
+ * it for three statements. It now comes from `src/lib/supabase-typed.ts`,
+ * which holds the single documented cast for the whole repository, so
+ * adopting the same protection elsewhere costs a row interface rather than a
+ * copy of the plumbing. Behaviour here is unchanged -- the tests in
+ * `__tests__/column-content-source-write.test.ts` are the proof of that.
  */
-interface PostgrestResult<T> {
-  data: T | null
-  error: { code?: string; message?: string } | null
-}
-
-interface Filtered<T> extends PromiseLike<PostgrestResult<T>> {
-  eq(column: string, value: string): Filtered<T>
-  /** `.eq(col, null)` compares to NULL and matches nothing; `.is` is the filter. */
-  is(column: string, value: null): Filtered<T>
-  select(columns: string): Filtered<Array<{ id: string }>>
-}
+import { typedClient } from '../supabase-typed'
 
 interface ContentSourceRow {
   user_id: string
@@ -116,24 +107,13 @@ interface ContentSourceRow {
   updated_at: string
 }
 
-interface ContentSourceClient {
-  from(table: 'table_column_content_sources'): {
-    update(payload: Partial<ContentSourceRow>): Filtered<null>
-    insert(payload: ContentSourceRow): PromiseLike<PostgrestResult<null>>
-    delete(): Filtered<null>
-  }
+interface ContentSourceTables {
+  table_column_content_sources: ContentSourceRow
 }
 
-type Client = ContentSourceClient
+type Client = ReturnType<typeof typedClient<ContentSourceTables>>
 
-/**
- * The application client, described by the contract above.
- *
- * `as unknown as` rather than `as`: the generated type resolves to `never`, so
- * TypeScript considers the two unrelated rather than merely different. The
- * assertion is about the generated types being wrong, not about the runtime.
- */
-const appClient = defaultClient as unknown as ContentSourceClient
+const appClient = typedClient<ContentSourceTables>(defaultClient)
 
 export type ContentSourceWriteOutcome = 'updated' | 'inserted' | 'updated_after_race'
 
@@ -169,7 +149,10 @@ export async function writeColumnContentSource(
       : query.is('list_id', null)
   }
 
-  const updated = await updateExisting().select('id')
+  // The type parameter is required: nothing can infer a row shape from a
+  // `select` string, so without it the result is `{}` and `.length` below does
+  // not exist on it.
+  const updated = await updateExisting().select<Array<{ id: string }>>('id')
   if (updated.error) throw updated.error
   if (updated.data && updated.data.length > 0) return 'updated'
 
