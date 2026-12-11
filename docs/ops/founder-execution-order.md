@@ -1,0 +1,389 @@
+# Founder execution order
+
+**One list, in the order it must run.** Everything measured on 2026-12-11.
+
+Read the three rules first; they are what the ordering is protecting.
+
+1. **Step 6 must come before step 7.** Publishing the frontend without
+   migration `20261211170000` makes every trade commit return a 400. This is
+   the one ordering mistake that breaks the product for every user at once.
+2. **Step 2 must come before step 3.** The calendar kill switch has to be
+   live before the vulnerable function is deleted, or a user can reach
+   Google's consent screen and come back to a 404 holding a live
+   authorization code.
+3. **Steps 1, 4 and 5 are independent.** They can run in any order, or at the
+   same time, and none of them waits on the release.
+
+**Who does what.** Six steps need you personally, because they need a
+credential or an authorization I do not have. Four I can do as soon as you
+say so. Marked on every step.
+
+---
+
+## Step 1. Run the market-data ingestion · YOU · 2 minutes
+
+**Why first: the data is 7 days stale and every number in the product is
+wrong until this runs.** `max(date)` in `price_history_cache` is
+**2026-12-04**. Four sessions are missing: Dec 7, 8, 9, 10.
+
+```
+gh workflow run ingest.yml --repo elockenvitz/Tesseract_v2
+```
+
+**Depends on:** nothing.
+
+**Why it will work this time:** the failure was a PostgREST `on_conflict`
+naming an expression index, which it cannot do. The upsert silently degraded
+to a plain insert and died on the first already-stored row, killing all 205
+symbols. The fix is merged at `eb024480`. It landed **13:40 UTC** and the
+last attempt was **11:12 UTC**, so **it has never run.** Every failure in
+the history predates it.
+
+**Verify, and all four must hold:**
+
+```sql
+select count(*) as rows, max(date) as latest from price_history_cache;
+```
+
+| Check | Expected |
+|---|---|
+| `latest` | **2026-12-10 or later** |
+| `rows` | **greater than 51,740** |
+| the pre-existing 51,740 rows | **unchanged** (the writer is insert-only) |
+| the four missing weekdays | all present |
+
+```sql
+select date, count(*) from price_history_cache
+ where date between '2026-12-07' and '2026-12-10' group by date order by date;
+-- 4 rows expected
+```
+
+**The success that is actually a failure:** if `latest` equals **today**, an
+intraday quote was written into a daily-close field. Stop and tell me. Do
+not treat it as a win.
+
+**Expected partial failure that is not a regression:** ROKU will not ingest.
+Nasdaq halted it before the 2026-11-09 open; there are no sessions to fetch.
+
+**Rollback:** `delete from price_history_cache where date > '2026-12-04';`
+Count first. If it is far above ~820 (4 sessions x 205 symbols), something
+wrote more than four days. Stop and ask before deleting.
+
+---
+
+## Step 2. Merge the calendar kill switch · ME, on your word · 1 minute
+
+PR **#545**. Turns the Connect button off and gates `handleConnect` itself,
+so a programmatic call cannot start the flow either. Disconnect stays live.
+
+**Depends on:** nothing. All five required checks pass.
+
+**Verify:** PR shows merged; `main` contains `CALENDAR_CONNECT_ENABLED = false`.
+
+**Rollback:** revert the PR. Nothing is deployed by merging, so this is
+cheap until step 7.
+
+---
+
+## Step 3. Delete `calendar-oauth-callback` v17 · YOU · 1 minute
+
+Supabase Dashboard > Edge Functions > `calendar-oauth-callback` > delete.
+
+**Depends on: step 2 merged.** Deleting first leaves the Connect button
+sending users to Google and back to a 404.
+
+**Why delete rather than fix:** the deployed v17 is from **2026-01-24** and
+carries a reflected XSS. The fixed version has been in the repo since
+2026-12-10 but **cannot be deployed** because the function is absent from
+the `deploy-edge-function.yml` allowlist. Per your instruction, the
+vulnerable deployment is not being restored as a rollback.
+
+**Nothing is lost.** Zero rows in `calendar_connections`,
+`connected_calendars`, `external_calendar_events` and `calendar_sync_logs`.
+Zero sync logs means the flow has never completed once.
+
+**Verify:** the function is gone from the list, and `calendar_connections`
+is still 0.
+
+**Rollback: there is none, and that is deliberate.** The old build is not
+coming back. To restore the feature later: add the function to the
+allowlist, deploy `533b4017` or later through CI, apply
+`20261210120000_calendar_oauth_state.sql`, then flip
+`CALENDAR_CONNECT_ENABLED` to true. In that order.
+
+---
+
+## Step 4. Approve the ROKU and AVB delisting · YOU decide, ME to run · 2 minutes
+
+```sql
+update assets set lifecycle_status = 'delisted'
+ where symbol in ('ROKU','AVB') and lifecycle_status is null;
+```
+
+**Depends on:** nothing.
+
+Two rows. Reversible. `'delisted'` is in the column's CHECK vocabulary and
+**34 assets already carry it**, so this is a well-trodden path. I verified
+the constraint rather than inferring it from the existing NULLs, because a
+CHECK constraint passes on NULL.
+
+**What it buys:** `heldSymbols()` excludes delisted names, so both symbols
+leave the held universe for the ingestion and the freshness check at once,
+and two standing suppressions in `market-data-exceptions.mjs` retire.
+
+**Verify:** both rows read `'delisted'`.
+
+**Rollback:** set both back to `null`.
+
+**What I am NOT doing, and why:** recording the actual corporate-action rows
+is blocked by the schema, not by your decision. `corporate_actions.security_id`
+is NOT NULL and points at `securities`, which has **0 rows**, as does
+`issuers` behind it. And there is **no `cash_per_share` column**, so ROKU's
+$95.30 could only go into a prose note beside a typed share ratio. Full
+detail and the one-column migration it would need:
+`docs/ops/roku-avb-reconciliation-prepared.md`.
+
+---
+
+## Step 5. Get staging usable · SPLIT · the long pole
+
+**This is the step that needs the most from you and unblocks the most.**
+
+### 5a. Give me a staging database connection · YOU · 5 minutes
+
+**I cannot reach `pdajkwtrrjcqnjsyvyqt`.** The Supabase MCP connection is
+scoped to production, so staging's schema, users and data are unknown to me,
+and every staging claim below is a plan rather than a measurement.
+
+Add the staging project to `.mcp.json` as a second, read-only server.
+**Follow the existing `--read-only` pattern; do not paste a token into chat,
+and do not read the file to me.** Then `/mcp` will list it.
+
+**Verify:** I can run `select current_setting('transaction_read_only')`
+against staging and get `on`.
+
+### 5b. Password-protect the staging site · YOU · 2 minutes
+
+`tesseract-platform-staging.netlify.app` has `requiresPassword: false` and
+`requiresSSOTeamLogin: false`. **It is publicly reachable.** Before any
+realistic data goes in, turn on Netlify password protection or SSO.
+
+**Verify:** an incognito visit prompts for the password.
+
+### 5c. Assess the staging schema · ME, after 5a · 30 minutes
+
+Dry-run migration inventory against staging to find how far behind it is,
+then report. No writes.
+
+### 5d. Deploy the current frontend to staging · YOU · 5 minutes
+
+Staging's live deploy was built **2026-05-22** from commit `3dffdfa7`. It
+predates essentially all of this year's work. Deploy the `staging` branch
+from current `main`.
+
+**Verify by build SHA, not the deploy list** (a batch of merges deploys
+once):
+
+```
+curl -s https://tesseract-platform-staging.netlify.app/ | grep -o 'assets/index-[a-z0-9]*\.js'
+```
+
+### 5e. Seed realistic synthetic demo data · ME, after 5a and 5c
+
+`seed-pilot-data` v20 is the tool. **Structure modelled on the Tesseract
+tenant, values entirely synthetic.** No production credentials, no
+production rows, no real names copied.
+
+**Why Tesseract is the structural reference:** it holds **40 of the 56
+accepted trades in the whole database**; Tesseract Demo has 2. Trade Book,
+Outcomes and the decision chain are the product, and on two trades they have
+nothing to show. I am copying its *shape*, not its contents.
+
+**Verify:** staging has an org with 2 users (a PM and an analyst, because
+Execute is PM-only and the Decision Inbox trio is role-gated), a book with
+positions, and a decision chain deep enough to film.
+
+---
+
+## Step 6. Apply the migrations · YOU · 10 minutes
+
+**Dry run first on each. It is a required input and it defaults to true for
+a reason.** Read the plan, confirm it lists only the version you named, then
+re-run the identical command with `dry_run=false`.
+
+```
+gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
+  -f mode=apply \
+  -f version=<VERSION> \
+  -f sha=<full 40-char SHA of main> \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt \
+  -f dry_run=true \
+  -f pooler_host=aws-0-us-east-1.pooler.supabase.com
+```
+
+**`pooler_host` is not optional in practice.** The direct DB host is
+IPv6-only and a GitHub runner has no IPv6, so without it the job cannot
+connect at all.
+
+### 6a. `20261211170000` — MANDATORY before step 7
+
+`accepted-trade-service.ts` lines 463-464 are an **unconditional** insert:
+
+```
+.from('accepted_trades').insert({ ... price_basis, price_as_of, price_gated ... })
+```
+
+Literal object keys, no flag, no branch. The migration adds the columns.
+**Without it, every trade commit returns a 400.**
+
+Production is fine today: the deployed build sends only
+`price_at_acceptance`, which exists. The breaking change landed today at
+`fd0ab8b2`, after the deploy.
+
+**Verify:**
+```sql
+select column_name from information_schema.columns
+ where table_name='accepted_trades'
+   and column_name in ('price_basis','price_as_of','price_gated');
+-- must return 3
+```
+
+**Rollback:** drop the three columns. Additive, and the 56 existing rows get
+NULL, which the code reads as "the gate formed no opinion". **Do not roll it
+back while the new frontend is published** — that recreates the 400.
+
+### 6b. `20261211190000` — the corporate-action registry
+
+Creates `verified_unapplied_actions_for_assets`, which does not exist today.
+Until it does, every weight-based commit is held for review, every Trade Lab
+execute is held, and ACT AI reports `corporate_actions_verified: false` on
+every portfolio.
+
+**Verify:**
+```sql
+select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+ where n.nspname='public' and p.proname='verified_unapplied_actions_for_assets';
+-- must return 1; returns 0 today
+```
+
+**Expected result that is correct but looks wrong:** with `corporate_actions`
+at 0 rows, the honest answer becomes "clean". That is right. The registry is
+genuinely empty.
+
+**Rollback:** `drop function public.verified_unapplied_actions_for_assets(uuid[]);`
+Read-only `STABLE SECURITY DEFINER`, no dependents, returns the product to
+today's degraded-but-correct behaviour.
+
+### 6c. `20261211210000` — holdings snapshot totals
+
+Creates `recompute_holdings_snapshot_totals()` and
+`force_holdings_snapshot_totals()`. **`src` has zero callers of either**, so
+this does not block the publish. Apply it when convenient.
+
+**Verify:** both present in `pg_proc`. **Rollback:** `drop function` each.
+
+**Not in this release:** `20261207230000_demo_split_basis_correction`
+restates five Tesseract Demo holdings onto a post-split basis. It is a DML
+migration that changes numbers a user has seen, nothing is blocked on it,
+and it needs its own approval. Keep it separate.
+
+---
+
+## Step 7. Unlock Netlify and publish · YOU · 10 minutes
+
+**269 commits, 120 PRs.** Production serves deploy
+`6b170fd2dc245491eac832c3` at commit `1dc7d8e5`, published 2026-12-07 22:36
+UTC, and it is **locked**. Merging to `main` does not deploy.
+
+**Depends on: step 6a. Without exception.**
+
+Netlify > tesseract2025 > Deploys > unlock, then deploy `main`.
+
+**Verify by build SHA**, then open the five surfaces this release touches
+most: Portfolio, Decision Inbox, Trade Lab, Trade Book, Outcomes.
+
+**Rollback:** Deploys > `6b170fd2dc245491eac832c3` > Publish deploy.
+Instant. This is also why step 6 is safe: the old frontend does not read the
+new objects, so rolling the frontend back while leaving the migrations
+applied is a stable state.
+
+---
+
+## Step 8. Deploy the Edge Functions · YOU · 5 minutes
+
+All manual. `deploy-edge-function.yml` is `workflow_dispatch` only, so
+**nothing deploys on merge.** I confirmed this, which is why the merged ACT
+AI change has not altered any behaviour yet.
+
+```
+gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
+  -f function=ai-chat -f sha=<full 40-char sha on main> \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt
+```
+
+| Function | Now | Why |
+|---|---|---|
+| `ai-chat` | v44, deployed 2026-12-08 01:00 UTC | carries the corporate-action disclosure |
+| `yahoo-chart-proxy` | v19 | pin `sha=fb3a8e844b920813ae3a75cd5efc74eb2497f741` |
+
+**Verify on `ezbr_sha256`, not the version number.** `version` moves without
+a redeploy in this project. `ai-chat` is `7465cc47...` today; it must change.
+
+**For `ai-chat`:** ask ACT AI about a portfolio. With 6b applied and
+`corporate_actions` empty, it should answer weights with no qualification.
+Without 6b, it should say verification was unavailable. Either is correct.
+**The wrong answer is confident weights with no mention of either state.**
+
+**Rollback:** redeploy the previous SHA. Stateless.
+
+---
+
+## Step 9. Record the demo · YOU
+
+**Record on staging once step 5 is done.** Not production. Your instruction
+was not to exercise writable recording workflows in production, and staging
+with synthetic data is also the only version where you can click Execute
+without creating a real trade.
+
+**If you must record on production before staging is ready**, use the
+Tesseract tenant rather than Tesseract Demo (40 trades versus 2), do step 4
+first so ROKU is not a live position, and understand that it shows real
+positions, real notes and 11 real colleagues' names.
+
+---
+
+# What needs you, condensed
+
+| # | Action | Time |
+|---|---|---|
+| 1 | `gh workflow run ingest.yml` | 2 min |
+| 3 | Delete `calendar-oauth-callback` in the dashboard | 1 min |
+| 5a | Add staging to `.mcp.json` read-only | 5 min |
+| 5b | Password-protect the staging Netlify site | 2 min |
+| 5d | Deploy `staging` branch | 5 min |
+| 6 | Three `apply-migration.yml` runs, dry-run each first | 10 min |
+| 7 | Unlock Netlify, publish `main` | 10 min |
+| 8 | Two `deploy-edge-function.yml` runs | 5 min |
+
+**About 40 minutes of your time**, plus the two decisions in steps 4 and 9.
+
+# What I can do on your word
+
+| # | Action | Needs |
+|---|---|---|
+| 2 | Merge #545 | your go-ahead |
+| 4 | Run the delisting UPDATE | your approval of that statement |
+| 5c | Assess the staging schema | 5a done |
+| 5e | Seed synthetic staging data | 5a and 5c done |
+
+# Still blocked, and not by you
+
+- **Recording corporate actions.** `securities` and `issuers` are empty and
+  required; there is no `cash_per_share` column. A design decision, not a
+  task. See `roku-avb-reconciliation-prepared.md`.
+- **Restoring calendar connect.** Needs an allowlist change, a CI deploy and
+  `20261210120000`, in that order.
+- **`Tenant policy guard` and `db` CI checks.** Both fail on every PR for
+  environmental reasons. The `db` job has no staging credentials and refuses
+  to report green, which is correct. **5a may fix `db`.** Keep them
+  non-required.
