@@ -123,7 +123,10 @@ import { shareTradeSheetSnapshot } from '../lib/services/simulation-share-servic
 import { moveTradeIdea, bulkMoveTradeIdeas } from '../lib/services/trade-idea-service'
 import { FINAL_STAGE, toIdeaStage, stageIndex, IDEA_STAGES } from '../lib/ideas/stage-model'
 import type { IdeaStage } from '../lib/ideas/stage-model'
-import { executeSimVariants } from '../lib/services/execute-sim-variants-service'
+import {
+  executeSimVariants,
+  CorporateActionReviewRequiredError,
+} from '../lib/services/execute-sim-variants-service'
 import { parseSizingInput, toSizingSpec, type SizingSpec } from '../lib/trade-lab/sizing-parser'
 import { detectDirectionConflict, normalizeSizing } from '../lib/trade-lab/normalize-sizing'
 import { buildPairInfoByAsset } from '../lib/trade-lab/pair-info'
@@ -623,6 +626,22 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
   const [snapshotSubView, setSnapshotSubView] = useState<'mine' | 'shared'>('mine')
   const [proposalEditorIdea, setProposalEditorIdea] = useState<TradeQueueItemWithDetails | null>(null)
   const [confirmExecuteIdea, setConfirmExecuteIdea] = useState<TradeQueueItemWithDetails | null>(null)
+  /**
+   * An execution held because corporate-action verification is unavailable,
+   * with the retry that carries the PM's answer back.
+   *
+   * ── Why a retry closure and not an "acknowledged" flag ────────────────
+   *
+   * A flag would have to be read by the next execution, and the next
+   * execution is a different trade. Holding the retry instead means the
+   * acknowledgement can only ever reach the attempt it was given for: once
+   * this is cleared, there is nothing left that could consent to anything.
+   *
+   * Null is the only state the product can reach on its own. Nothing sets
+   * this to a cleared value, and nothing passes
+   * `acknowledgedUnverified: true` except the closure a person clicked.
+   */
+  const [caReview, setCaReview] = useState<{ reason: string; retry: () => void } | null>(null)
   const [confirmRecommendIdea, setConfirmRecommendIdea] = useState<TradeQueueItemWithDetails | null>(null)
   const [confirmLoadSnapshot, setConfirmLoadSnapshot] = useState<import('../types/trading').TradeSheet | null>(null)
   const [isLoadingSnapshot, setIsLoadingSnapshot] = useState(false)
@@ -1523,7 +1542,19 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
   // This is POST-DECISION: creates an accepted_trade, deletes the variant,
   // and advances the idea outcome. Uses the same canonical path as bulk promote.
   const executeTradeM = useMutation({
-    mutationFn: async (idea: TradeQueueItemWithDetails) => {
+    /*
+     * `acknowledgedUnverified` travels as a mutation VARIABLE, never as
+     * component state.
+     *
+     * It has to describe one specific attempt the PM actually looked at. A
+     * state flag would survive into the next execution, and an
+     * acknowledgement that outlives the thing it acknowledged is a standing
+     * waiver wearing a review's clothes.
+     */
+    mutationFn: async (
+      { idea, acknowledgedUnverified }:
+        { idea: TradeQueueItemWithDetails; acknowledgedUnverified?: boolean },
+    ) => {
       if (!user?.id || !selectedPortfolioId) throw new Error('Missing user or portfolio')
       const variant = intentVariants.find(v => v.asset_id === idea.asset_id && !v.id.startsWith('temp-'))
       if (!variant) throw new Error('No sized variant — enter sizing in the simulation before executing')
@@ -1562,6 +1593,9 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
           actorRole: 'pm',
           requestId: `execute-${Date.now()}`,
         },
+        // Undefined unless the PM cleared a review prompt for THIS attempt.
+        // Nothing in this file ever passes `true` on their behalf.
+        acknowledgedUnverified,
       })
 
       if (result.trades.length === 0) {
@@ -1570,7 +1604,7 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
       }
       return result
     },
-    onSuccess: (data, idea) => {
+    onSuccess: (data, { idea }) => {
       // Replace the previous toast with the Decision Recorded modal — this is
       // the most important moment in the product and should feel like an event.
       const variant = intentVariants.find(v => v.asset_id === idea.asset_id) as any
@@ -1592,7 +1626,26 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
       // this callback already knows, so Trade Book is not locked on arrival.
       invalidateAfterExecute(queryClient, { orgId: currentOrgId, userId: user?.id })
     },
-    onError: (err: any) => {
+    // `Error`, not `any`. The handler now branches on the error's TYPE, so
+    // the type has to mean something: `any` would let a typo in the
+    // instanceof check compile and silently never match.
+    onError: (err: Error, vars) => {
+      /*
+       * The registry could not be reached, which is the one refusal a
+       * person can settle. Ask, rather than showing a dead end.
+       *
+       * The retry re-runs THIS attempt's variables with the
+       * acknowledgement attached, so what the PM cleared is exactly what
+       * gets committed. Every other refusal still goes to the toast,
+       * because no amount of reviewing makes a wrong share count right.
+       */
+      if (err instanceof CorporateActionReviewRequiredError) {
+        setCaReview({
+          reason: err.decision.blockedReason ?? err.message,
+          retry: () => executeTradeM.mutate({ ...vars, acknowledgedUnverified: true }),
+        })
+        return
+      }
       toast.error('Execute failed', err.message)
     },
     // Closed when the commit settles, not when the button is pressed — that is
@@ -1635,6 +1688,14 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
        *  variant IDs. Passed through to executeSimVariants which writes
        *  them onto each accepted_trade.acceptance_note. */
       reasons?: Record<string, string>
+      /**
+       * Set only by the review prompt's retry, for this one attempt.
+       *
+       * A mutation variable rather than component state, so it cannot
+       * survive into a later execution. Nothing in this file ever sets it
+       * on the PM's behalf.
+       */
+      acknowledgedUnverified?: boolean
     }) => {
       if (!user?.id || !selectedPortfolioId || !tradeLab?.id || !simulation) {
         throw new Error('Missing user, portfolio, lab, or simulation')
@@ -1793,6 +1854,8 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
           actorRole: 'pm',
           requestId: `bulk-execute-${Date.now()}`,
         },
+        // Undefined unless the PM cleared a review prompt for THIS batch.
+        acknowledgedUnverified: params.acknowledgedUnverified,
       })
       return { ...result, stillSaving }
     },
@@ -1963,8 +2026,21 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
       // the table the pipeline actually writes.
       invalidateAfterExecute(queryClient, { orgId: currentOrgId, userId: user?.id })
     },
-    onError: (err: any) => {
+    // `Error`, not `any`, for the same reason as the single-trade path: the
+    // handler branches on the error's type.
+    onError: (err: Error, vars) => {
       // Nothing to roll back — we never removed variants optimistically.
+      //
+      // Same review step as the single-trade path and the Decision Inbox,
+      // from the same gate decision, so an unreachable registry reads the
+      // same way wherever a PM meets it.
+      if (err instanceof CorporateActionReviewRequiredError) {
+        setCaReview({
+          reason: err.decision.blockedReason ?? err.message,
+          retry: () => bulkExecuteM.mutate({ ...vars, acknowledgedUnverified: true }),
+        })
+        return
+      }
       toast.error('Bulk execute failed', err.message)
     },
   })
@@ -7678,6 +7754,77 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
         />
       )}
 
+      {/*
+        Corporate-action verification unavailable: the review step.
+
+        The genuine one. The gate refuses, this asks, and only a click here
+        sends `acknowledgedUnverified: true` back on a second attempt. There
+        is no path that reaches the acknowledgement without a person
+        pressing this button, and the flag lives on that one attempt's
+        mutation variables rather than in state, so it cannot leak into the
+        next trade.
+
+        Amber, not red, and no "Execute" wording on the primary action: this
+        is an uncertainty the PM may accept, not a defect they are
+        overriding. The affected-security and short-denominator refusals do
+        NOT reach here, because no amount of reviewing makes a wrong share
+        count right.
+      */}
+      {caReview && (
+        <div className="fixed inset-0 z-50 overflow-y-auto" onClick={() => setCaReview(null)}>
+          <div className="fixed inset-0 bg-black/50" />
+          <div className="flex min-h-full items-center justify-center p-4">
+            <div
+              className="relative bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-md w-full mx-auto"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="p-6">
+                <div className="flex items-center justify-center mb-4">
+                  <div className="w-12 h-12 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center">
+                    <AlertTriangle className="h-6 w-6 text-amber-600 dark:text-amber-400" />
+                  </div>
+                </div>
+                <h3 className="text-lg font-semibold text-gray-900 dark:text-white text-center mb-2">
+                  Corporate action verification unavailable
+                </h3>
+                {/* The gate's own words, so this reads the same as the
+                    Decision Inbox and the portfolio chip. */}
+                <p className="text-sm leading-snug text-gray-600 dark:text-gray-300 mb-4">
+                  {caReview.reason}
+                </p>
+                <p className="text-xs leading-snug text-gray-500 dark:text-gray-400 mb-5">
+                  Executing records that you reviewed this while verification was
+                  unavailable. It does not mark the holdings as verified.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCaReview(null)}
+                    className="flex-1 rounded-lg border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const retry = caReview.retry
+                      // Cleared FIRST, so the closure that can consent is
+                      // gone before the attempt it authorises begins. A
+                      // second click cannot re-send it.
+                      setCaReview(null)
+                      retry()
+                    }}
+                    className="flex-1 rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white hover:bg-amber-700"
+                  >
+                    I have reviewed this; proceed
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Execute Trade Confirmation Modal */}
       {confirmExecuteIdea && (() => {
         const v = intentVariants.find(vr => vr.asset_id === confirmExecuteIdea.asset_id)
@@ -7776,7 +7923,7 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
                       Cancel
                     </button>
                     <button
-                      onClick={() => executeTradeM.mutate(confirmExecuteIdea)}
+                      onClick={() => executeTradeM.mutate({ idea: confirmExecuteIdea })}
                       disabled={executeTradeM.isPending}
                       className="flex-1 px-4 py-2 text-sm font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm transition-colors disabled:opacity-50"
                     >

@@ -44,6 +44,7 @@ import { fetchUnappliedEvents } from '../market-data/unapplied-events'
 import {
   assessCorporateActionGate,
   sizingKindOf,
+  type CorporateActionGateDecision,
 } from '../portfolio/corporate-action-gate'
 import {
   recordDecisionRecorded,
@@ -571,6 +572,35 @@ export function assertSizingAgreesWithInput(v: {
 }
 
 /**
+ * The execution was refused because the corporate-action registry could not
+ * be reached, and a person can settle that by reviewing it.
+ *
+ * ── Why this is its own type ─────────────────────────────────────────────
+ *
+ * It is the ONLY refusal on this path a human decision can clear. An
+ * affected security and a weight against a short book total are facts: no
+ * amount of looking makes the share count right. An unreachable registry is
+ * an uncertainty, and a PM is entitled to accept it.
+ *
+ * So the screen needs to tell those apart, and it must not do so by reading
+ * the message. The sentences live in the gate, so a caller matching on
+ * `includes('verification is unavailable')` would start offering a review
+ * for every refusal the day someone rewords one. The type carries the
+ * decision with it, so the prompt can quote the gate's own words.
+ *
+ * Catching this is NOT consent. It permits asking. The acknowledgement has
+ * to come back from the person through a second, explicit call.
+ */
+export class CorporateActionReviewRequiredError extends Error {
+  readonly decision: CorporateActionGateDecision
+  constructor(message: string, decision: CorporateActionGateDecision) {
+    super(message)
+    this.name = 'CorporateActionReviewRequiredError'
+    this.decision = decision
+  }
+}
+
+/**
  * Refuse a Trade Lab execution that an unapplied corporate action invalidates.
  *
  * ── Why this is in the execute service and not in the UI ─────────────────
@@ -611,32 +641,32 @@ export async function assertCorporateActionAllowsExecution(
   /**
    * Whether an unreachable registry blocks this execution.
    *
-   * ── Why this is a parameter and not simply `true` ─────────────────────
+   * ── Now TRUE by default, and why that changed ─────────────────────────
    *
-   * Trade Lab has no review step yet. The Decision Inbox grew one in this
-   * same change, so there an outage holds the commitment and a person can
-   * clear it. Here there is nobody to ask, and blocking would turn Trade
-   * Lab Execute off completely for as long as the registry is unreachable,
-   * which is RIGHT NOW: the batched RPC ships in migration 20261211190000
-   * and that migration is not applied.
+   * It defaulted to `false` when Trade Lab had no way to ask a person
+   * anything. Blocking would have turned Execute off completely while the
+   * registry was unreachable, which is today's state, and a safeguard that
+   * stops all work gets deleted rather than fixed.
    *
-   * So the default is `false` and it is named for what it is, rather than
-   * Trade Lab passing `acknowledgedUnverified: true` and recording a review
-   * that nobody performed. A fake acknowledgement would be the worse
-   * outcome by far: it would look like consent in the code and in any audit
-   * built on it.
+   * Trade Lab now has a real review step, so there is somebody to ask and
+   * the honest reading of "require explicit review at commitment" is
+   * available: this throws `CorporateActionReviewRequiredError`, the screen
+   * offers the review, and the PM's answer comes back as
+   * `acknowledgedUnverified` on a SECOND call.
    *
-   * This is NOT "unknown treated as clear". The unverified state is already
-   * on screen: the portfolio surfaces carry an "Unverified" chip wherever
-   * the book is shown, from the same registry answer. What is missing is a
-   * per-execution review, and that is the remaining gap, recorded here
-   * rather than papered over.
+   * The parameter stays rather than being hardcoded, because a caller
+   * without a user to ask still exists in principle, and such a caller must
+   * say so explicitly rather than inherit a silent pass. It is named for
+   * what it does, so nothing anywhere passes
+   * `acknowledgedUnverified: true` on a person's behalf. A manufactured
+   * acknowledgement would look like consent in the code and in any audit
+   * built on it, which is worse than no check at all.
    *
-   * The cases that matter most are unaffected by this flag. A security with
-   * a verified unapplied action, and a weight-based execution against a
-   * book total known to be short, are both still refused outright.
+   * The cases that matter most ignore this flag entirely. A security with a
+   * verified unapplied action, and a weight-based execution against a book
+   * total known to be short, are refused outright either way.
    */
-  blockWhenRegistryUnavailable = false,
+  blockWhenRegistryUnavailable = true,
 ): Promise<void> {
   /*
    * The WHOLE book, not just the assets being traded.
@@ -696,9 +726,25 @@ export async function assertCorporateActionAllowsExecution(
     })
 
     if (!decision.allow) {
-      throw new Error(
-        `Refusing to execute ${v.asset?.symbol ?? 'this variant'}: ${decision.blockedReason}`,
-      )
+      const message =
+        `Refusing to execute ${v.asset?.symbol ?? 'this variant'}: ${decision.blockedReason}`
+      /*
+       * A TYPED error for the one refusal a person can actually settle, so
+       * the screen can offer the review step instead of showing a dead end.
+       *
+       * Typed rather than string-matched on purpose. A caller testing
+       * `message.includes('verification is unavailable')` would silently
+       * start offering a review for every refusal the day someone reworded
+       * a sentence, and the sentences live in the gate, not here.
+       *
+       * Every other refusal stays a plain Error, which is how the screen
+       * knows a review would not help: an affected security and a short
+       * book total are facts, not uncertainties.
+       */
+      if (decision.requiresReview) {
+        throw new CorporateActionReviewRequiredError(message, decision)
+      }
+      throw new Error(message)
     }
   }
 }

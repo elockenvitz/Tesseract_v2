@@ -527,8 +527,20 @@ describe('executing from a phone', () => {
     for (const key of ['variantIds', 'batchName', 'batchDescription', 'reasons']) {
       expect(mobile).toContain(key)
     }
-    // Exactly two call sites for the one mutation: this and onBulkPromote.
-    expect([...page.matchAll(/bulkExecuteM\.mutate\(\{/g)].length).toBe(2)
+    /*
+     * THREE call sites for the one mutation now: the mobile list, the
+     * desktop onBulkPromote, and the corporate-action review retry.
+     *
+     * The point of counting is that mobile and desktop share one mutation
+     * rather than each growing its own. The third is not a fourth surface:
+     * it is the same mutation re-run with the PM's review acknowledgement
+     * after an unreachable corporate-action registry held the first
+     * attempt, which is exactly the sharing this test protects.
+     *
+     * If this number rises again, check whether the new site is a genuine
+     * re-run or a second execute path that should have reused one of these.
+     */
+    expect([...page.matchAll(/bulkExecuteM\.mutate\(\{/g)].length).toBe(3)
   })
 
   /**

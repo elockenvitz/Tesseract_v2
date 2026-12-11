@@ -46,7 +46,17 @@ vi.mock('../../supabase', () => ({
     // The audit emitter calls `rpc`. Without it the double throws and the
     // run fills with `supabase.rpc is not a function`, which is noise that
     // could hide a real failure in the same output.
-    rpc: async () => ({ data: null, error: null }),
+    //
+    // The corporate-action registry needs `data: []`, NOT `data: null`.
+    // Trade Lab Execute reads the registry before it writes anything, and a
+    // null body is not an empty answer: the real RPC returns rows, so null
+    // means the read failed, and a failed read holds the execution for
+    // explicit review. This suite is about sibling memory, so the registry
+    // has to actually answer "nothing outstanding" rather than stay silent.
+    rpc: async (fn: string) =>
+      fn === 'verified_unapplied_actions_for_assets'
+        ? { data: [], error: null }
+        : { data: null, error: null },
     from: (table: string) => {
       const call = { table, ops: [] as Op[] }
       db.calls.push(call)
