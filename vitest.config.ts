@@ -132,6 +132,41 @@ export default defineConfig({
      * does not bind on CI, where the runner has fewer cores than this cap.
      */
     maxWorkers: 8,
+    /*
+     * ── Why the test run supplies its own Supabase env ────────────────────
+     *
+     * MEASURED on 2026-12-11: a full local `--project unit` run is 5,873 tests
+     * passed and 44 FILES that never load, every one of them on
+     * `Missing Supabase environment variables` thrown at import of
+     * `src/lib/supabase.ts`. CI does not see those 44, because
+     * `.github/workflows/ci.yml` sets `VITE_SUPABASE_URL` and
+     * `VITE_SUPABASE_ANON_KEY` to `ci-placeholder` values on every test job.
+     *
+     * So the local suite was quietly a different suite from the gating one --
+     * 44 files' worth of assertions that could only ever be checked by pushing.
+     * The same placeholders here close that gap.
+     *
+     * Deliberately the SAME placeholder host CI uses, and deliberately forced
+     * rather than defaulted. A developer with a real `.env` has it pointing at
+     * production, because production is the only Supabase project there is; a
+     * test run must not inherit that. The one escape is
+     * `VITEST_ALLOW_NETWORK=1`, which is the same single opt-out that
+     * `src/test/no-network.ts` reads, so a deliberate integration run turns
+     * both off together and nothing else can turn either off alone.
+     *
+     * Safe because of that guard, not on its own: `ci-placeholder.supabase.co`
+     * is not a local host, so a test that actually reaches a client is blocked
+     * with a named error rather than resolving DNS for a hostname that does
+     * not exist. Before the guard, this change would have pointed 44 newly
+     * loading files at the open internet.
+     */
+    env:
+      process.env.VITEST_ALLOW_NETWORK === '1'
+        ? {}
+        : {
+            VITE_SUPABASE_URL: 'https://ci-placeholder.supabase.co',
+            VITE_SUPABASE_ANON_KEY: 'ci-placeholder-anon-key',
+          },
     projects: [
       // Unit tests that need a DOM.
       {
