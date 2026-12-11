@@ -255,12 +255,22 @@ async function syncConfig(supabase: any, config: any): Promise<{
 
     if (snapErr) throw new Error(`Snapshot creation failed: ${snapErr.message}`)
 
-    // 7. Delete existing positions for this snapshot (upsert approach)
-    await supabase.from('portfolio_holdings_positions')
-      .delete()
-      .eq('snapshot_id', snapshot.id)
-
-    // 8. Insert positions
+    /*
+     * 7. Replace the positions for this snapshot -- write first, prune second.
+     *
+     * This was an UNCHECKED delete followed by an insert, which is the same
+     * defect corrected in `holdings-api` in this change and is documented at
+     * length there. In short: the destroy came first and was not atomic with
+     * the write, so a failed insert left a snapshot still advertising
+     * `total_positions` and `total_market_value` with no position rows behind
+     * it -- and because the snapshot upsert on (portfolio_id, snapshot_date)
+     * reuses the same snapshot id, that is the NORMAL same-date re-run path,
+     * not an edge case. A custodian feed that retries is exactly the caller
+     * that would hit it.
+     *
+     * `(snapshot_id, symbol)` is UNIQUE in production, so the new state is
+     * written over the old, then the symbols no longer present are removed.
+     */
     const positionRows = result.positions.map(p => ({
       snapshot_id: snapshot.id,
       portfolio_id: portfolioId,
@@ -278,9 +288,41 @@ async function syncConfig(supabase: any, config: any): Promise<{
 
     const { error: posErr } = await supabase
       .from('portfolio_holdings_positions')
-      .insert(positionRows)
+      .upsert(positionRows, { onConflict: 'snapshot_id,symbol' })
 
-    if (posErr) throw new Error(`Position insert failed: ${posErr.message}`)
+    // Nothing was destroyed, so the previous feed for this date is intact.
+    if (posErr) throw new Error(`Position write failed: ${posErr.message}`)
+
+    /*
+     * Prune by explicit list rather than `.not('symbol','in','(...)')`. A
+     * symbol comes from a custodian file; hand-quoting it into a PostgREST
+     * filter is a string-injection seam, and one containing a quote or comma
+     * would silently change which rows the delete matched.
+     */
+    const incoming = new Set(positionRows.map(p => p.symbol))
+    const { data: storedRows, error: storedErr } = await supabase
+      .from('portfolio_holdings_positions')
+      .select('symbol')
+      .eq('snapshot_id', snapshot.id)
+
+    if (storedErr) throw new Error(`Positions written, but the stale-position read failed: ${storedErr.message}`)
+
+    const stale = (storedRows ?? [])
+      .map((r: { symbol: string }) => r.symbol)
+      .filter((s: string) => !incoming.has(s))
+
+    if (stale.length > 0) {
+      const { error: pruneErr } = await supabase
+        .from('portfolio_holdings_positions')
+        .delete()
+        .eq('snapshot_id', snapshot.id)
+        .in('symbol', stale)
+
+      // Fatal so the run log records it. Every current position is already
+      // written and correct; closed positions linger until the next run. That
+      // is a recoverable state, and it must not be reported as success.
+      if (pruneErr) throw new Error(`Positions written, but ${stale.length} closed position(s) could not be removed: ${pruneErr.message}`)
+    }
 
     // 9. Update run log
     const status = result.warnings.length > 0 ? 'partial' : 'success'

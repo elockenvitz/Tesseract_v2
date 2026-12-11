@@ -203,9 +203,53 @@ serve(async (req: Request) => {
       })
     }
 
-    // 7. Replace positions for this snapshot
-    await supabase.from('portfolio_holdings_positions').delete().eq('snapshot_id', snapshot.id)
-
+    /*
+     * 7. Replace the positions for this snapshot -- write first, prune second.
+     *
+     * ── What this was, and what it cost ──────────────────────────────────
+     *
+     * This read:
+     *
+     *   await supabase.from('portfolio_holdings_positions')
+     *     .delete().eq('snapshot_id', snapshot.id)       // UNCHECKED
+     *   ...
+     *   const { error: posErr } = await ... .insert(positionRows)
+     *
+     * Two distinct failures, both silent in the worst way.
+     *
+     * The destroy came FIRST and was NOT ATOMIC with the write. Between the
+     * two statements the snapshot holds zero positions. If the insert then
+     * failed -- one bad numeric, a constraint, a timeout, a dropped
+     * connection -- the portfolio was left with a snapshot row still
+     * advertising `total_positions: N` and `total_market_value: X`, and NO
+     * position rows behind it. The previous good upload was gone. On a
+     * same-date re-upload that is the normal path, because the snapshot
+     * upsert on (portfolio_id, snapshot_date) reuses the existing snapshot id
+     * rather than making a new one.
+     *
+     * And the delete's error was discarded, so a failed destroy fell through
+     * to an insert that then collided on
+     * `portfolio_holdings_positions_snapshot_id_symbol_key` and failed the
+     * whole upload for a reason the caller could not act on.
+     *
+     * ── The fix, and why this shape ──────────────────────────────────────
+     *
+     * `(snapshot_id, symbol)` is UNIQUE in production, so the new state can
+     * be written over the old one directly:
+     *
+     *   1. UPSERT every incoming position on (snapshot_id, symbol).
+     *   2. THEN delete the rows for this snapshot whose symbol is not in the
+     *      incoming set.
+     *
+     * Still two statements, so still not a transaction -- PostgREST gives no
+     * multi-statement transaction. But the ORDER is now the safe one. A
+     * failure at step 1 leaves the previous upload untouched. A failure at
+     * step 2 leaves a superset: every current position is correct, and some
+     * positions that have since been closed linger. Both are recoverable by
+     * re-running. Neither is an empty snapshot that claims to hold value.
+     *
+     * Both errors are checked.
+     */
     const positionRows = validPositions.map((p: any) => ({
       snapshot_id: snapshot.id,
       portfolio_id: portfolioId,
@@ -221,11 +265,61 @@ serve(async (req: Request) => {
       asset_class: p.asset_class,
     }))
 
-    const { error: posErr } = await supabase.from('portfolio_holdings_positions').insert(positionRows)
+    const { error: posErr } = await supabase
+      .from('portfolio_holdings_positions')
+      .upsert(positionRows, { onConflict: 'snapshot_id,symbol' })
 
     if (posErr) {
-      return new Response(JSON.stringify({ error: `Position insert failed: ${posErr.message}` }), {
+      // Nothing was destroyed. The previous upload for this snapshot is intact.
+      return new Response(JSON.stringify({ error: `Position write failed: ${posErr.message}` }), {
         status: 500,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    /*
+     * Prune the symbols this upload no longer carries. After the write, so a
+     * failure here leaves a superset rather than a hole.
+     *
+     * Done by reading the stored symbols and deleting an explicit list, NOT
+     * by `.not('symbol', 'in', '(...)')` with a hand-built list. A symbol is
+     * caller-supplied text; hand-quoting it into a PostgREST filter is a
+     * string-injection seam, and a symbol containing a quote or comma would
+     * silently change which rows the delete matched. `.in()` with an array
+     * lets the client do the escaping.
+     */
+    const incoming = new Set(positionRows.map((p: { symbol: string }) => p.symbol))
+    const { data: storedRows, error: storedErr } = await supabase
+      .from('portfolio_holdings_positions')
+      .select('symbol')
+      .eq('snapshot_id', snapshot.id)
+
+    const stale = (storedRows ?? [])
+      .map((r: { symbol: string }) => r.symbol)
+      .filter((s: string) => !incoming.has(s))
+
+    const { error: deleteErr } = stale.length > 0
+      ? await supabase
+        .from('portfolio_holdings_positions')
+        .delete()
+        .eq('snapshot_id', snapshot.id)
+        .in('symbol', stale)
+      : { error: null }
+
+    const pruneErr = storedErr ?? deleteErr
+
+    if (pruneErr) {
+      // Reported, not fatal: every position in this upload is already written
+      // and correct. Closed positions may linger until the next run, which is
+      // why this says so rather than returning 200 in silence.
+      console.error(`[holdings-api] positions written but prune failed: ${pruneErr.message}`)
+      return new Response(JSON.stringify({
+        warning: 'Positions were written, but closed positions could not be removed. Re-run to finish.',
+        error: pruneErr.message,
+        snapshot_id: snapshot.id,
+        positions_written: positionRows.length,
+      }), {
+        status: 207,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
