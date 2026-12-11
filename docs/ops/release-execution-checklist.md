@@ -1,0 +1,380 @@
+# Release execution checklist
+
+Everything here needs a credential or an authorization I do not have. Run
+top to bottom; the order is load-bearing.
+
+**Each step gives: the command, what must be true first, what you should
+see, and how to undo it.**
+
+Two tracks, deliberately separated. **Track A** is urgent and small and can
+go today. **Track B** is the 269-commit frontend release and should not be
+rushed to keep Track A company.
+
+---
+
+# TRACK A: urgent, independent of the frontend release
+
+Nothing in Track A needs the frontend published. Each item stands alone.
+
+## A1. Delete `calendar-oauth-callback` version 17
+
+**Why urgent:** it carries a live XSS and it is the only function in the
+project with `verify_jwt: false` that reflects input. It is reachable by
+anyone with the URL.
+
+Supabase Dashboard > Edge Functions > `calendar-oauth-callback` > delete.
+
+**What must be true first:** nothing. It is not on the OAuth happy path any
+more; `calendar-oauth-start` v18 is.
+
+**Expected result:** the function disappears from the list. Calendar connect
+still works, because the start function carries the flow.
+
+**Rollback:** redeploy from the repo if calendar connect breaks:
+```
+gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
+  -f function=calendar-oauth-callback -f sha=<full 40-char sha on main>
+```
+
+**Verify:** connect a calendar in the app. If it completes, the deletion was
+safe.
+
+---
+
+## A2. Apply migration `20261211190000` (the corporate-action registry batch)
+
+**Why urgent and why first among the migrations:** this single object turns
+four safeguards from "cannot check" into a real answer. Until it exists
+`verified_unapplied_actions_for_assets` does not resolve, so:
+
+- every weight-based trade commit in the Decision Inbox is held for review
+- every Trade Lab execute is held for review
+- ACT AI reports `corporate_actions_verified: false` on every portfolio
+- the portfolio surfaces show "Unverified" rather than a verdict
+
+**Dry run first. It is a required input and it defaults to true for a
+reason.**
+
+```
+gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
+  -f mode=apply \
+  -f version=20261211190000 \
+  -f sha=<full 40-char SHA of main> \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt \
+  -f dry_run=true \
+  -f pooler_host=aws-0-us-east-1.pooler.supabase.com
+```
+
+**`pooler_host` is not optional in practice.** The direct database host is
+IPv6-only and a GitHub runner has no IPv6, so without it the job cannot
+connect at all.
+
+Read the dry-run plan. If it lists only this version, re-run the identical
+command with `dry_run=false`.
+
+**Expected result, and how to check it without trusting the log:**
+
+```sql
+select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname = 'public'
+   and p.proname = 'verified_unapplied_actions_for_assets';
+```
+Must return **1**. It returns **0** today.
+
+Then, in the app: open a portfolio. The "Unverified" chip should be gone.
+Open the Decision Inbox and start an approval: the share count should appear
+without a review prompt.
+
+**Rollback:** `drop function public.verified_unapplied_actions_for_assets(uuid[]);`
+This is safe to drop. It is a read-only `STABLE SECURITY DEFINER` function
+that no other object depends on, and dropping it returns the product to
+exactly today's behaviour, which is degraded but correct.
+
+**Expected side effect you should NOT be alarmed by:** with
+`corporate_actions` holding **0 rows**, the honest answer becomes "clean".
+That is correct. The registry is genuinely empty until A4.
+
+---
+
+## A3. Run the market-data ingestion
+
+**The outage:** price data is **7 days stale**. `max(date)` in
+`price_history_cache` is **2026-12-04**; today is 2026-12-11. Four trading
+sessions are missing: Dec 7, 8, 9, 10.
+
+**Root cause, found and fixed:** a PostgREST `on_conflict` named an
+expression index, which it cannot do. The upsert silently degraded to a
+plain insert and raised a duplicate-key error on the first already-stored
+row, which killed all 205 symbols. **The fix is merged at `eb024480` and
+has never run** — it landed at 13:40 UTC and the last attempt was 11:12 UTC.
+
+```
+gh workflow run ingest.yml --repo elockenvitz/Tesseract_v2
+```
+
+**What must be true first:** nothing. Independent of A1, A2 and the
+frontend.
+
+**Baseline to compare against, taken 2026-12-11:**
+
+| Measure | Now |
+|---|---|
+| `count(*) from price_history_cache` | **51,740** |
+| `max(date)` | **2026-12-04** |
+
+**Expected result. All four must hold:**
+
+```sql
+select count(*) as rows, max(date) as latest from price_history_cache;
+```
+
+1. `latest` reaches **2026-12-10 or later**. Not today's date.
+2. `rows` is **greater than 51,740**.
+3. The pre-existing 51,740 rows are **unchanged**. The writer is
+   insert-only by design, so any change to an existing row means something
+   overwrote history.
+4. All four missing weekdays appear:
+   ```sql
+   select date, count(*) from price_history_cache
+    where date between '2026-12-07' and '2026-12-10'
+    group by date order by date;
+   ```
+   Four rows expected.
+
+**The trap, stated because it would look like success:** if `latest` equals
+**today**, an intraday quote was written into a daily-close field. That is a
+data-integrity defect, not a win. Stop and tell me.
+
+**Rollback:** the writer only inserts, so recovery is a delete of the new
+rows:
+```sql
+delete from price_history_cache where date > '2026-12-04';
+```
+Check the count first. If it is far above roughly 4 x 205 = 820, something
+wrote more than four sessions and you should stop and ask before deleting.
+
+**Expected partial failure that is NOT a regression:** ROKU will not
+ingest. It was acquired by Fox, the merger closed 2026-11-06 and Nasdaq
+halted the ticker before the 2026-11-09 open, so no sessions exist. It is
+recorded in `scripts/market-data-exceptions.mjs` so the freshness check
+stops reporting it as a failure.
+
+---
+
+## A4. Decide ROKU, then authorize the event records
+
+**Decision needed from you.** ROKU: 0.9799 FOX shares plus $95.30 cash per
+share, verified against the filings, not inferred from a price gap.
+
+Exposure measured: **34 of 35 affected holding rows are seeded demo data.
+One is in the Tesseract tenant. No real client money is misstated.**
+
+| Option | What it does | Cost |
+|---|---|---|
+| **(a) Record and reconcile** | event in `corporate_actions`, holdings restated to FOX + cash | correct, most work |
+| **(b) Retire the asset** | `assets.lifecycle_status`, holdings untouched | fast, position stays visibly wrong |
+| **(c) Leave it** | exception keeps the check green | demo books show a dead ticker |
+
+**My recommendation: (a) for the one Tesseract tenant row, (b) for the 34
+demo rows.** Real-money accuracy is not at stake in the demo corpus and it
+is not worth a reconciliation; the tenant row is.
+
+AVB has a similar exception recorded earlier that was never acted on. Decide
+it at the same time.
+
+**Then:** `corporate_actions`, `corporate_action_applications` and
+`securities` all exist and all hold **0 rows**. Recording ROKU means
+INSERTing into production. **Tell me to prepare the statements and I will
+write the exact INSERTs with a filing citation for each, for your review,
+and apply nothing.** I have not written them yet because A4's answer changes
+what they should say.
+
+---
+
+# TRACK B: the frontend release
+
+**269 commits, 120 PRs, 143 source files.** Production is serving deploy
+`6b170fd2dc245491eac832c3` at commit `1dc7d8e5`, published 2026-12-07
+22:36 UTC, and it is **locked**. Merging to `main` does not deploy.
+
+## B1. Apply the remaining two migrations
+
+Same command shape as A2, same `pooler_host`, same dry-run-first rule.
+
+| Version | Creates | Verify with | Rollback |
+|---|---|---|---|
+| `20261211170000` | `accepted_trades.price_basis` | `select count(*) from information_schema.columns where table_name='accepted_trades' and column_name='price_basis'` must be 1 | `alter table accepted_trades drop column price_basis;` safe, additive column, 56 existing rows get NULL |
+| `20261211210000` | `recompute_holdings_snapshot_totals()`, `force_holdings_snapshot_totals()` | both present in `pg_proc` | `drop function` each; they are derivation helpers with no dependents |
+
+**Dependencies:** neither depends on the other, nor on `20261211190000`.
+Both are independent of A2, so A2 does not have to wait for these.
+
+**Why these are required rather than optional:** merged frontend code reads
+both. Publishing B2 without them gives you code calling objects that do not
+exist, which fails silently rather than loudly. That is the whole reason
+migrations come before publish.
+
+## B2. Unlock Netlify and publish
+
+**Order is the point of this step.** Do B1 first. Publishing before the
+migrations means the new frontend immediately calls functions and columns
+that are absent.
+
+Netlify > tesseract2025 > Deploys > unlock, then deploy `main`.
+
+**Expected result:** verify by BUILD SHA, not by the deploy list. A batch of
+merges deploys once, so the list is misleading:
+
+```
+curl -s https://<site>/ | grep -o 'assets/index-[a-z0-9]*\.js'
+```
+Compare to the new build. Then open the app and check the five surfaces the
+release touches most: Portfolio, Decision Inbox, Trade Lab, Trade Book,
+Outcomes.
+
+**Rollback:** Netlify > Deploys > `6b170fd2dc245491eac832c3` > "Publish
+deploy". Instant, and it is why B1 is reversible too: the old frontend does
+not read the new objects, so rolling the frontend back while leaving the
+migrations applied is a safe state.
+
+## B3. Deploy the Edge Functions
+
+All manual. `deploy-edge-function.yml` is `workflow_dispatch` only, so
+**nothing here deploys on merge** — I confirmed this, and it is why #542
+being merged has not changed ACT AI's behaviour.
+
+```
+gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
+  -f function=ai-chat -f sha=<full 40-char sha on main>
+```
+
+| Function | Current | Why |
+|---|---|---|
+| `ai-chat` | v44, deployed 2026-12-08 01:00 UTC | carries the corporate-action disclosure from #542 |
+| `yahoo-chart-proxy` | v19 | pin `sha=fb3a8e844b920813ae3a75cd5efc74eb2497f741` |
+
+**Verify, and do not trust the version number:** `version` moves without a
+redeploy in this project. Pin on `ezbr_sha256` instead, from
+`list_edge_functions`. `ai-chat` is `7465cc47...` today; it must change.
+
+**For `ai-chat` specifically:** ask ACT AI about a portfolio. If
+`20261211190000` is applied and `corporate_actions` is empty, it should
+answer weights normally with no qualification. If that migration is NOT
+applied, it should say verification was unavailable. Either is correct; the
+wrong answer is confident weights with no mention of either state.
+
+**Rollback:** redeploy the previous SHA. The function is stateless.
+
+---
+
+# Kept separate on purpose: historical data modifications
+
+**Do not batch these with Track A or B.** They change numbers a user has
+already seen, which is a different kind of risk from shipping code.
+
+## `20261207230000_demo_split_basis_correction`
+
+Restates **five** Tesseract Demo holdings onto the post-split basis. NOW
+(5-for-1, effective 2025-12-17) and BKNG (25-for-1, distributed 2026-04-02)
+are real, verified splits confirmed against the issuers' own filings.
+
+**It is a DML migration against production.** It needs your approval as its
+own decision, not as the fifth item in a batch of five. It is also the
+lowest priority of the unapplied migrations: nothing is blocked on it, and
+`scripts/audit-price-basis-mismatch.mjs` already reports the mismatch and
+deliberately refuses to correct it.
+
+**The thing to hold onto:** the price divergence is NOT the evidence and
+must never be. A carrying price far from today's close is ordinarily a gain
+or a loss. 28 of this book's 30 positions diverge and are fine.
+
+## The ROKU and AVB holdings reconciliation
+
+See A4. Same rule: separate approval, separate statement.
+
+---
+
+# Staging, for authenticated acceptance and recording
+
+**The project exists:** `tesseract-platform-staging`, id
+`9fbcd940-f556-456d-9e8d-65dd30a4f841`, on the Free plan. **Using it adds no
+cost.**
+
+**What I cannot do and why:** the Supabase MCP connection is scoped to the
+production project, so I cannot read or configure staging through it. Giving
+me a staging connection, or running the steps below yourself, are the two
+ways forward.
+
+**What it needs before it can host an authenticated acceptance pass:**
+
+1. **Schema.** Apply the full migration set, not a subset. Staging's schema
+   is unknown to me, so the first real step is a dry-run inventory against
+   it to find out how far behind it is.
+2. **A test organization and users.** At least a PM and an analyst, because
+   Execute is PM-only and the Decision Inbox trio is role-gated. Signup is
+   currently open and unverified, so creating these is quick but it is also
+   a pilot blocker in its own right (see below).
+3. **Seed data that is not the demo corpus.** The demo corpus is largely
+   junk, and a recording made on it will show junk. `seed-pilot-data` v20
+   exists and is the right tool.
+4. **Its own env vars in a Netlify deploy context**, so the staging frontend
+   points at staging rather than production. **Note:** `localhost`
+   currently points at PRODUCTION, which is a real foot-gun for acceptance
+   testing and the reason this step matters more than it looks.
+5. **Market data.** Staging has no ingestion. For a recording, seeded closes
+   are fine; for acceptance testing of the valuation paths they must be
+   dated consistently or every weight will read as stale.
+
+**What I would NOT do:** point staging at the production database to save
+time. There is no staging database today and production is never a
+substitute for one.
+
+---
+
+# Genuine pilot blockers, separated from technical debt
+
+## Genuine blockers: a pilot cannot succeed without these
+
+| Blocker | Why it blocks | State |
+|---|---|---|
+| **Market data 7 days stale** | every weight, every outcome, every ACT AI answer is wrong | fix merged, A3 runs it |
+| **Signup is open and unverified, and dead-ends** | a prospect who signs up lands nowhere; anyone can create an account | needs a product decision, not code |
+| **Nothing is deployed** | 269 commits of fixes are invisible to a user | B1 + B2 |
+| **Demo corpus is junk** | a recording or a pitch made on it shows junk | `seed-pilot-data` exists; needs a decision on what the canonical demo book is |
+| **ROKU is a dead ticker in the books** | visible in any demo that opens a portfolio | A4 |
+
+## Not blockers: real debt that a pilot survives
+
+- **8,026 type diagnostics** and `database.ts` being inert. Ugly, bounded,
+  ratcheted, and no user can see it.
+- **`Tenant policy guard` and `db` CI checks failing.** Both fail on every
+  PR for environmental reasons, not correctness. The `db` job has no staging
+  credentials and refuses to report green, which is the right behaviour.
+  Keep them non-required.
+- **The Trade Lab review prompt has no component test.** `SimulationPage` is
+  7,900 lines with no render harness. The service contract is tested.
+  Applying `20261211190000` makes the prompt rare rather than constant.
+- **`ai_artifacts` does not exist** while ACT AI 2.3 probes for it. A
+  documented dead end, not a live failure.
+- **`CaptureActionBands.tsx:138` prints a literal "0".** Cosmetic.
+- **Freshness check only asserts over held symbols.** Correct for today's
+  purpose, narrow for tomorrow's.
+- **`chart_annotations` is dead and drifted**, hook has zero callers.
+- **Duplicate portfolio membership tables.** Blocks two pairs, not the
+  pilot.
+
+---
+
+# What I did not do
+
+- No production write, deploy, publish or schema change.
+- No ingestion run. One command, in A3, yours.
+- No corporate-action INSERTs. A4.
+- No holdings correction.
+- No staging configuration. I cannot reach it, and configuring it is
+  authorization-gated.
+- No new recurring cost. Staging is Free-plan and already exists.
+
+Every figure in this file comes from a read-only query against
+`wfcebeagznzgeuyysbnt`, the GitHub Actions workflow definitions, the Edge
+Function inventory, or the repository.

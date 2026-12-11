@@ -178,6 +178,56 @@ describe('a HELD but UNTRADED holding is affected', () => {
   })
 })
 
+describe('only the LATEST holdings snapshot counts', () => {
+  /*
+   * ── Why this is not just tidiness ─────────────────────────────────────
+   *
+   * `portfolio_holdings` is a series of dated snapshots, so an unfiltered
+   * read returns every date the portfolio has ever had. A position sold
+   * three snapshots ago is still in those rows.
+   *
+   * Without the filter, a corporate action on a security the portfolio NO
+   * LONGER HOLDS would block a trade. That is a false refusal on a real
+   * commit path, and the kind that is very hard to diagnose from the
+   * message: it names a symbol the PM cannot see in their book.
+   *
+   * The card-layout CI guard caught the unfiltered read. These assert the
+   * behaviour rather than trusting that the guard stays green.
+   */
+  beforeEach(() => {
+    registryState = { ok: true, symbols: ['ROKU'] }
+    bookRows = [
+      // Current snapshot: AAPL only. ROKU was sold.
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1', date: '2026-12-04' },
+      // An older snapshot that still carries ROKU.
+      { asset_id: 'a-ROKU', assets: { symbol: 'ROKU' }, portfolio_id: 'p1', date: '2026-11-20' },
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1', date: '2026-11-20' },
+    ] as never
+  })
+
+  it('does NOT block on a holding that is only in an older snapshot', async () => {
+    await expect(run([variant('AAPL', '5')])).resolves.toBeUndefined()
+  })
+
+  it('still blocks when the affected holding IS in the current snapshot', async () => {
+    bookRows = [
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1', date: '2026-12-04' },
+      { asset_id: 'a-ROKU', assets: { symbol: 'ROKU' }, portfolio_id: 'p1', date: '2026-12-04' },
+    ] as never
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(/ROKU/)
+  })
+
+  it('keeps undated rows when a portfolio has no dated rows at all', async () => {
+    // Snapshots predating the date column must not empty the book, or the
+    // gate would stop seeing affected holdings for older tenants.
+    bookRows = [
+      { asset_id: 'a-ROKU', assets: { symbol: 'ROKU' }, portfolio_id: 'p1' },
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1' },
+    ] as never
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(/ROKU/)
+  })
+})
+
 describe('the registry could not be reached', () => {
   /*
    * ── Now consistent with the Decision Inbox ────────────────────────────

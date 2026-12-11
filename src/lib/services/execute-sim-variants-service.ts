@@ -41,6 +41,7 @@ import { parseSizingInput } from '../trade-lab/sizing-parser'
 import { nearlyEqual } from '../mobile/exploration'
 import { assertBookablePrice } from '../market-data/sizing-price'
 import { fetchUnappliedEvents } from '../market-data/unapplied-events'
+import { latestSnapshotRows } from '../holdings/latest-snapshot'
 import {
   assessCorporateActionGate,
   sizingKindOf,
@@ -683,14 +684,33 @@ export async function assertCorporateActionAllowsExecution(
    */
   const { data: holdings } = await supabase
     .from('portfolio_holdings')
-    .select('asset_id, assets(symbol)')
+    .select('asset_id, portfolio_id, date, assets(symbol)')
     .eq('portfolio_id', portfolioId)
 
+  /*
+   * ── The LATEST snapshot only, not every dated row ─────────────────────
+   *
+   * `portfolio_holdings` is a series of dated snapshots, so an unfiltered
+   * read returns every date this portfolio has ever had. The card-layout
+   * guard flagged this, correctly.
+   *
+   * It is not a summing bug here, because this collects distinct asset ids
+   * rather than adding anything up. But filtering is the MORE correct
+   * answer regardless: an asset held three snapshots ago and sold since
+   * would otherwise be asked about, and a corporate action on a position
+   * the portfolio no longer holds would block a trade for no reason.
+   *
+   * `latestSnapshotRows` groups per portfolio rather than taking one global
+   * max date, which matters because portfolios are uploaded on different
+   * schedules.
+   */
   const bookAssets = new Map<string, string | null>()
-  for (const h of (holdings ?? []) as unknown as Array<{
+  for (const h of latestSnapshotRows((holdings ?? []) as unknown as Array<{
     asset_id: string | null
+    portfolio_id?: string | null
+    date?: string | null
     assets?: { symbol?: string | null } | null
-  }>) {
+  }>)) {
     if (h.asset_id) bookAssets.set(h.asset_id, h.assets?.symbol ?? null)
   }
   // The traded assets too: a variant can open a position the book does not
