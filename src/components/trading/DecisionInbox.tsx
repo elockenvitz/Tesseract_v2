@@ -40,7 +40,7 @@ import {
   useRevertDecisionAccept,
 } from '../../hooks/useDecisionRequests'
 import type { DecisionRequest, DecisionRequestStatus, DeferralTrigger, TradeAction } from '../../types/trading'
-import { useCurrentBook, weightOf } from '../../hooks/useCurrentBook'
+import { useBookRegistry, useCurrentBook, weightOf } from '../../hooks/useCurrentBook'
 import { ApproveExecutePreview } from './ApproveExecutePreview'
 import { usePilotMode } from '../../hooks/usePilotMode'
 import { usePilotProgress } from '../../hooks/usePilotProgress'
@@ -1815,6 +1815,14 @@ function PortfolioRow({
    * means the book has not loaded yet.
    */
   const { data: currentBookData } = useCurrentBook()
+  /*
+   * The registry answer for THIS request's book, read beside the book so the
+   * preview refuses exactly where the commit refuses. `ok` is checked rather
+   * than the set alone: an unreachable registry also returns an empty set,
+   * and treating that as "clean" is the defect this safeguard exists for.
+   */
+  const { data: bookRegistry } = useBookRegistry(currentBookData, request.portfolio_id)
+  const affectedSymbols = bookRegistry?.ok ? bookRegistry.symbols : undefined
   const currentWeight = weightOf(
     currentBookData,
     request.portfolio_id,
@@ -2263,6 +2271,7 @@ function PortfolioRow({
               action={(request.requested_action || request.trade_queue_item?.action || 'buy') as TradeAction}
               isModified={overrideWeight != null && analystWeight != null && parseFloat(overrideWeight) !== analystWeight}
               analystWeight={analystWeight}
+              affectedSymbols={affectedSymbols}
             />
           )}
 

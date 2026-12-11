@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { useOrganizationOptional } from '../contexts/OrganizationContext'
 import { currentBook, type CurrentBook, type HoldingRow } from '../lib/holdings/portfolio-context'
+import { fetchUnappliedEvents } from '../lib/market-data/unapplied-events'
 
 /**
  * The one current book every decision surface reads.
@@ -63,6 +64,53 @@ export function useCurrentBook(options?: { enabled?: boolean }) {
       // caller to pre-filter is what produced 22 of 27 drifted query sites.
       return currentBook((data ?? []) as unknown as HoldingRow[])
     },
+  })
+}
+
+/**
+ * Which of this book's symbols carry a verified unapplied corporate action.
+ *
+ * ── Why this is a hook beside the book and not a fetch inside a component ──
+ *
+ * The surface that needs this answer is the approval preview, which is
+ * presentational and is tested without a query client. Fetching inside it
+ * coupled a display component to the query infrastructure and broke its
+ * whole suite.
+ *
+ * It also belongs here for a correctness reason rather than a tidiness one:
+ * the preview and the commit must refuse in the same places. Reading the
+ * registry next to the book means one answer is passed to the preview and
+ * the same question is asked server-side on commit, instead of two surfaces
+ * each deciding for themselves.
+ *
+ * ── What an empty set means ──────────────────────────────────────────────
+ *
+ * Nothing, on its own. `ok: false` from the registry also produces an empty
+ * set, and callers that need to tell "nothing is outstanding" from "nothing
+ * is known" must read `ok`. That distinction is the whole reason ROKU sat
+ * mispriced for 35 days behind a safeguard that was working.
+ */
+export function useBookRegistry(
+  book: CurrentBook | undefined,
+  portfolioId?: string | null,
+) {
+  const positions = (book?.positions ?? []).filter(
+    p => !portfolioId || p.portfolioId === portfolioId,
+  )
+  /*
+   * Keyed on the asset ids actually being asked about, so switching
+   * portfolios re-asks rather than serving another book's answer. Sorted,
+   * because an unsorted key would make the same question look like a
+   * different one on every render and refetch forever.
+   */
+  const key = positions.map(p => p.assetId).sort().join(',')
+
+  return useQuery({
+    queryKey: ['book-unapplied-events', portfolioId ?? 'all', key],
+    enabled: positions.length > 0,
+    staleTime: 5 * 60 * 1000,
+    queryFn: () =>
+      fetchUnappliedEvents(positions.map(p => ({ id: p.assetId, symbol: p.symbol }))),
   })
 }
 

@@ -28,6 +28,13 @@ const SHOP: AcceptSizingBasis = {
   isNewPosition: false,
   priceBasis: 'book_mark',
   priceAsOf: '2026-09-29',
+  /*
+   * Required rather than optional on `AcceptSizingBasis`, so every
+   * construction site has to state it. An optional field would default to
+   * "no warning" for a caller that forgot it, which is the fail-open shape
+   * that let the registry answer go unread in the first place.
+   */
+  registryWarning: null,
 }
 
 const ASSET = '26003bd1-aff7-48ce-962a-068ad092298b'

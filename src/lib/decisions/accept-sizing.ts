@@ -40,6 +40,7 @@
 
 import { supabase } from '../supabase'
 import { currentBook, type HoldingRow } from '../holdings/portfolio-context'
+import { fetchUnappliedEvents } from '../market-data/unapplied-events'
 import { normalizeSizing, type NormalizationContext } from '../trade-lab/normalize-sizing'
 import { parseSizingInput, toSizingSpec } from '../trade-lab/sizing-parser'
 import type { TradeAction, ComputedValues, SizingSpec } from '../../types/trading'
@@ -70,6 +71,29 @@ export interface AcceptSizingBasis {
    */
   priceBasis: PriceBasis
   priceAsOf: string | null
+  /**
+   * Set when ANOTHER holding in this book carries a verified corporate
+   * action that has not been applied to its share count.
+   *
+   * Not a refusal, and the distinction is the whole of it. This asset's own
+   * share count and price are sound, so `target = current + delta` still
+   * closes in the money it is measured in. What is off is the DENOMINATOR:
+   * the affected holding's share count is wrong, so `portfolioTotalValue` is
+   * wrong, so the target WEIGHT this trade is expressed as is a share of a
+   * book that does not add up.
+   *
+   * The PM is told in words rather than having the number withheld, because
+   * the share delta is still the right one for the weight they asked for.
+   * When the asset being sized is ITSELF affected this path REFUSES instead:
+   * a delta cannot be derived from a base that is provably wrong.
+   *
+   * Null when the registry could not be reached. That is deliberate and is
+   * not the same as "clean": an unreachable registry is reported at the
+   * portfolio level by `assessValuationReliability`, and repeating it on
+   * every sizing attempt would put a warning on every approval until the
+   * batched RPC is deployed, which is how a warning becomes wallpaper.
+   */
+  registryWarning: string | null
 }
 
 export type AcceptSizingRefusal = {
@@ -142,7 +166,14 @@ export async function resolveAcceptSizingBasis(
 ): Promise<AcceptSizingBasis | AcceptSizingRefusal> {
   const { data, error } = await supabase
     .from('portfolio_holdings')
-    .select('portfolio_id, asset_id, shares, price, date')
+    /*
+     * `assets(symbol)` is joined so the registry can be asked about the whole
+     * book, not just the asset being sized. The registry answers by SYMBOL,
+     * and without this join `currentBook` leaves every `symbol` null, so a
+     * corporate action on another holding in the same book would be
+     * unaskable: the denominator would be wrong with nothing able to say so.
+     */
+    .select('portfolio_id, asset_id, shares, price, date, assets(symbol, asset_type)')
     .eq('portfolio_id', portfolioId)
     // Newest first so a truncating limit drops the OLDEST rows. Unordered,
     // `limit` cut a nondeterministic set and "latest snapshot" became
@@ -163,6 +194,65 @@ export async function resolveAcceptSizingBasis(
     return {
       ok: false,
       reason: 'This portfolio has no valued holdings snapshot, so a target weight cannot be converted into shares.',
+    }
+  }
+
+  /*
+   * ── Ask the corporate-action registry before sizing anything ───────────
+   *
+   * This path had no registry consultation at all, which mattered because it
+   * is a commitment boundary: `createAcceptedTrade` is the only insert that
+   * writes a share count, a notional and an assumed execution price.
+   *
+   * One batched call for the whole book. The two outcomes are deliberately
+   * different, because they are different problems:
+   *
+   *   the sized asset is affected   REFUSE. `target = current + delta` needs
+   *                                 a trustworthy `current`, and a share
+   *                                 count a verified event has not been
+   *                                 applied to is wrong by exactly the
+   *                                 ratio. A delta off that base is a
+   *                                 confidently wrong order.
+   *
+   *   another holding is affected   WARN. This asset's own figures are
+   *                                 sound, so the share delta is right for
+   *                                 the weight the PM asked for. What is
+   *                                 wrong is the denominator the weight is a
+   *                                 share of, and the honest answer is to
+   *                                 say so rather than withhold a number
+   *                                 that is correct on its own terms.
+   *
+   * A registry that does not answer changes nothing here. That is not a
+   * judgement that all is well: an unreachable registry is reported at the
+   * portfolio level, and repeating it on every sizing attempt would warn on
+   * every approval until the batched RPC is deployed, which is how a warning
+   * becomes wallpaper and stops being read.
+   */
+  const bookPositions = book.positions.filter(p => p.portfolioId === portfolioId)
+  const registry = await fetchUnappliedEvents(
+    bookPositions.map(p => ({ id: p.assetId, symbol: p.symbol })),
+  )
+
+  let registryWarning: string | null = null
+  if (registry.ok && registry.symbols.size > 0) {
+    const sizedSymbol = symbol ?? bookPositions.find(p => p.assetId === assetId)?.symbol ?? null
+    if (sizedSymbol && registry.symbols.has(sizedSymbol)) {
+      return {
+        ok: false,
+        reason:
+          `${sizedSymbol} has a verified corporate action that has not been applied to ` +
+          'its share count, so the current position is wrong by the event ratio and a ' +
+          'target weight cannot be converted into a share delta. Apply the corporate ' +
+          'action to this holding first.',
+      }
+    }
+    const others = [...registry.symbols].filter(s => s !== sizedSymbol).sort()
+    if (others.length > 0) {
+      registryWarning =
+        `${others.join(', ')} ${others.length === 1 ? 'has' : 'have'} a verified corporate ` +
+        'action that has not been applied, so this book total is wrong and the target ' +
+        'weight is a share of a book that does not add up. The share delta below is ' +
+        'correct for the weight requested.'
     }
   }
 
@@ -199,6 +289,7 @@ export async function resolveAcceptSizingBasis(
        * means something else.
        */
       priceAsOf: null,
+      registryWarning,
     }
   }
 
@@ -242,6 +333,7 @@ export async function resolveAcceptSizingBasis(
     isNewPosition: true,
     priceBasis: 'stored_close',
     priceAsOf: (closeRow as { date?: string } | null)?.date ?? null,
+    registryWarning,
   }
 }
 
@@ -276,9 +368,39 @@ export function basisFromBook(
   } | undefined,
   portfolioId: string | null | undefined,
   assetId: string | null | undefined,
+  /**
+   * The registry's answer, when the caller has it.
+   *
+   * ── Why the PREVIEW has to be told, not just the commit ────────────────
+   *
+   * This function's whole reason for existing is that the preview and the
+   * commit must be computed from identical inputs. If the commit path
+   * refuses an affected asset and the preview does not know about the
+   * registry, the PM is shown a confident share count and then handed a
+   * refusal when they act on it. That is a more subtle version of exactly
+   * the defect this file was written to fix.
+   *
+   * `symbol` is needed alongside the set because the registry answers by
+   * symbol while this function is addressed by asset id.
+   *
+   * Omitted means the caller has no registry answer, which is NOT the same
+   * as a clean one. It produces no warning here because an unreachable
+   * registry is reported at the portfolio level; see `registryWarning`.
+   */
+  registry?: { affectedSymbols: ReadonlySet<string>; symbol: string | null },
 ): AcceptSizingBasis | AcceptSizingRefusal {
   if (!book || !portfolioId || !assetId) {
     return { ok: false, reason: 'Reading the current book…' }
+  }
+  const sizedSymbol = registry?.symbol ?? null
+  if (sizedSymbol && registry?.affectedSymbols.has(sizedSymbol)) {
+    return {
+      ok: false,
+      reason:
+        `${sizedSymbol} has a verified corporate action that has not been applied to its ` +
+        'share count, so the current position is wrong by the event ratio and a target ' +
+        'weight cannot be converted into a share delta.',
+    }
   }
   const totals = book.byPortfolio.get(portfolioId)
   if (!totals || !(totals.totalValue > 0)) {
@@ -325,6 +447,23 @@ export function basisFromBook(
     // Null for a book mark, which is undated by construction: the snapshot
     // date is when the book asserted the mark, not when it was true.
     priceAsOf: position.markAsOf ?? null,
+    /*
+     * Another holding in this book is affected. Same split as the server
+     * path: this asset's own figures are sound, so the delta is right for
+     * the weight requested, but the denominator it is a share of is not.
+     */
+    registryWarning: (() => {
+      const others = [...(registry?.affectedSymbols ?? [])]
+        .filter(s => s !== sizedSymbol)
+        .sort()
+      if (others.length === 0) return null
+      return (
+        `${others.join(', ')} ${others.length === 1 ? 'has' : 'have'} a verified corporate ` +
+        'action that has not been applied, so this book total is wrong and the target ' +
+        'weight is a share of a book that does not add up. The share delta shown is ' +
+        'correct for the weight requested.'
+      )
+    })(),
   }
 }
 
