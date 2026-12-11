@@ -1,5 +1,27 @@
 # Overnight handoff — 2026-12-11
 
+> ## Correction, added 2026-12-11 after this was merged
+>
+> **Two things below are wrong. The original text is left exactly as written.**
+>
+> **1. "The daily market-data job repairs itself tonight."** It did not. A run
+> had ALREADY fired on the fixed code before I wrote that, and failed -- run
+> 48770847230 at 11:12 UTC, `409 23505`, duplicate key on the expression
+> index. `resolution=ignore-duplicates` with no conflict target does not emit
+> a bare `ON CONFLICT DO NOTHING`, which is what the fix assumed. Both price
+> writers carried that assumption. Corrected in **#515**, which needs no
+> deployment for the nightly half. **Do not treat freshness as repaired until
+> a run shows `rows NEWLY INSERTED` above zero and the newest bar moves** --
+> it is still 2026-12-04, last written 2026-12-05 03:11 UTC.
+>
+> **2. "Six PRs merged."** Eight: **#507 to #514**. This was written before
+> #513 (itself) and #514 merged. #514 made `guard:unit` pass locally for the
+> first time -- 840 files, 14,627 tests.
+>
+> The authoritative ingestion trace is now
+> `docs/ops/market-data-ingestion-map.md`, and the four actions that actually
+> need you are in `docs/ops/founder-action-package.md`.
+
 Read this section and nothing else if you have two minutes:
 
 **The daily market-data job repairs itself tonight on its own, at 22:00 UTC.
