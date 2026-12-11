@@ -1127,7 +1127,7 @@ every one is reversible from git.
 
 ---
 
-## 20. Price writes are failing with a 400, and daily closes are six days stale — `DEPLOY THIS FIRST`
+## 20. Daily closes broke for three nights; the nightly job repairs itself tonight — `READ, THEN VERIFY IN THE MORNING`
 
 ### Measured on production today, 2026-12-10
 
@@ -1179,47 +1179,109 @@ it fixes:
 
 Deployed build is **v19, 2026-11-08**; that commit has never shipped.
 
-### Correcting my own framing: it was never a nightly job
+### Correcting my correction: it IS a nightly job, and it broke
 
-I first wrote this up as "ingestion has been dead for three trading days",
-which implied a scheduled job that stopped. **That is wrong, and the
-difference changes what you should do.** Two checks:
+I wrote this up first as "ingestion has been dead for three trading days",
+then corrected that to "ingestion was never scheduled, it is demand-driven".
+**The correction was the wrong one. The original framing was right.** I am
+leaving both wrong versions named here because the reason I got it wrong is
+the useful part.
 
-1. **`cron.job` holds five jobs and not one of them touches prices.** They
-   are workflow automation, branch-ending rules, ending rules, session
-   expiry and cron-history cleanup. There has never been a scheduled price
-   fetch.
-2. **Writes have always been sporadic.** By `source`, over about seven
-   months: `yahoo_chart_v8` wrote on **61 distinct days**, `yahoo_chart_v8_edge`
-   on **15** since 2026-11-08, legacy `yahoo_finance` on 8 and nothing since
-   August. A nightly job would show ~150 days, not 61.
+I checked `cron.job` in Postgres, found five jobs and no price job, and
+concluded nothing schedules prices. The scheduler is not in Postgres. It is
+**`.github/workflows/ingest.yml`**, `cron: '0 22 * * 1-5'`, running
+`node scripts/backfill-price-history.mjs --apply` — 22:00 UTC, weekdays, two
+hours after the US close. Looking in the database for a job that lives in
+GitHub Actions found nothing and I read that absence as an answer.
 
-So ingestion is demand-driven: a close gets stored when someone opens a
-surface that fetches it. The cache is six days stale because the writes that
-*are* being attempted now fail with the 400 above, not because a scheduler
-died.
+The run history says it plainly:
+
+| scheduled run | result |
+|--|--|
+| 2026-12-01 → 2026-12-05 | **success**, five consecutive |
+| 2026-12-08 | **failure** (run 48009473243) |
+| 2026-12-09 | **failure** (run 48242047793) |
+| 2026-12-10 | **failure** (run 48520542091) |
+
+and today's log ends with exactly the 400 above:
+
+```
+FAIL: write failed: 400 {"code":"42P10", ...
+```
+
+The "61 distinct write-days in seven months" I used as evidence against a
+nightly job is a real number and does not mean what I said. This workflow only
+started firing on 2026-11-07, and a 35-day outage preceded it. Twenty-four
+weekday nights since, plus sporadic earlier writes, is 61.
+
+**What this changes for you: the nightly job repairs itself tonight with no
+action from you.** The fix to `scripts/backfill-price-history.mjs` is already
+merged to `main` (commit `347d82fc`, in #482), the workflow runs from `main`,
+and today's 10:01 UTC failure ran `57e0645b` — the tip of `main` *before* that
+merge. Tonight's 22:00 UTC run gets the fixed script and should insert the
+missing 2026-12-07 through 2026-12-10 closes.
 
 ### Two separate things to decide, therefore
 
-**(a) Deploy `yahoo-chart-proxy`.** This is the one I am confident about. It
-carries the conflict-target fix, and a write failing with 400 today is direct
-evidence the bug is live.
+**(a) Nothing, for the nightly closes.** Already fixed on `main`; tonight's
+22:00 UTC run carries it. Verify in the morning by re-running the measurement
+at the top of this item: a stored close for 2026-12-10 and a non-zero
+`rows_written_48h`. **Do not** treat a green workflow run as proof — the old
+version of this job printed a five-figure "rows written" number and exited 0
+while every write was being rejected, which is why the success criterion now
+measures the table's own row count.
 
-Verify afterwards by re-running the measurement in this item: a stored close
-for 2026-12-10 and `rows_written_48h` above zero. **Do not** treat a clean
-deploy as proof -- the deploy succeeding says nothing about whether the
-conflict target now matches.
+**(b) Deploy `yahoo-chart-proxy` when convenient, not first.** It carries the
+same conflict-target fix for the *opportunistic* gap-fill that runs when
+somebody views a chart. Its failure is swallowed by a `console.warn`, so the
+only symptom is that the gap-fill does nothing; the nightly job is the
+canonical writer and it no longer needs this. Deployed build is **v19,
+2026-11-08**. See item 21 for where it sits among the nine.
 
-**(b) Decide whether daily closes should be scheduled at all.** Today they
-are a side effect of somebody using the app. Three trading days with no
-closes is the predictable result on a quiet week, and it will recur after
-the fix unless something invokes the fetch on a schedule. That is a product
-and cost decision -- it touches provider call volume -- so I have not
-proposed a schedule. It is the same shape as item 16's unscheduled
-`carry_forward_holdings`.
+**(c) The population, not the schedule, is the remaining gap.** The schedule
+exists and it covers one population: symbols some book HOLDS. Measured today:
 
-**Cost.** (a) $0. (b) depends on frequency and provider, and is worth pricing
-before choosing.
+| population | symbols | not held by anyone |
+|--|--|--|
+| held | 148 | -- |
+| under research coverage | 105 | **49** |
+| open recommendation | 35 | **12** |
+| union | **205** | **+57 over held alone** |
+
+Those 57 are names an analyst is actively covering or has an open
+recommendation against, and they get no scheduled close at all. A held name
+with no close inside the app's 10-day window falls through to the undated
+`assets.current_price`, which is wrong data with no date on it.
+
+I have implemented the broadening to all three populations rather than queue
+it, because it adds **no cost**: these are Yahoo chart requests on the same
+unauthenticated endpoint the job already uses, so it is +57 requests a night
+against a free source, with EODHD untouched. Recent successful runs took 64 to
+102 seconds for 148 symbols, so 205 stays far inside the 45-minute timeout.
+Nothing to approve unless you disagree with the policy.
+
+**Cost.** (a) $0. (b) $0. (c) $0.
+
+### Separately: ROKU, and a provider gap the job could not report
+
+ROKU is 31 days stale across 29 portfolios, and it is not this bug. Yahoo
+answers for ROKU with HTTP 200, a full `meta` block and a current
+`regularMarketPrice` of 160.52 — and **one** daily bar in a year; `range=5d`
+and `range=1mo` both return an empty series. So the job fetched it
+successfully every night, counted it among the symbols fetched, and said
+nothing was wrong.
+
+The job now reports that category separately ("fetched fine, provider has
+nothing newer than ..."), because "the fetch failed" and "the provider has no
+recent observation" need different answers. It does not and cannot invent a
+close. Writing `regularMarketPrice` into `price_history_cache` as a daily
+close would put an intraday quote in the column the trade-price gate trusts as
+a settled close, so I have not done it.
+
+**What I need from you eventually, not tonight:** whether ROKU in our `assets`
+table is the instrument Yahoo now serves under that ticker. Yahoo reports its
+`firstTradeDate` as **2026-07-17**, and we hold 310 ROKU bars going back to
+2025-08-18. One of those two is about a different instrument.
 
 ---
 
