@@ -107,7 +107,13 @@ export interface ProFormaBaseline {
   pending_commitments: PendingCommitment[]
   /** L2 — merged pro-forma view, one row per asset touched by L0 ∪ L1. */
   pro_forma_positions: ProFormaPosition[]
-  /** Convenience aggregate. */
+  /**
+   * L0 total, SUMMED from `live_positions`, not read from the snapshot's
+   * cached `total_market_value` column -- which disagrees with its own
+   * positions for 14 of 32 production portfolios. Null means no position
+   * carries a known market value; it never means zero. See
+   * `sumLivePositions`.
+   */
   total_market_value: number | null
 }
 
@@ -125,14 +131,20 @@ async function fetchPortfolioMode(portfolioId: string): Promise<HoldingsSource> 
   return (data?.holdings_source as HoldingsSource) || 'paper'
 }
 
+/*
+ * `total_market_value` is deliberately NOT selected. It was, and it was
+ * returned as this service's baseline total; it disagrees with the snapshot's
+ * own positions for 14 of 32 portfolios in production. The reasoning is in
+ * `sumLivePositions`. Not selecting it means the next person cannot
+ * accidentally reach for it again.
+ */
 async function fetchLatestSnapshot(portfolioId: string): Promise<{
   id: string
   snapshot_date: string
-  total_market_value: number | null
 } | null> {
   const { data, error } = await supabase
     .from('portfolio_holdings_snapshots')
-    .select('id, snapshot_date, total_market_value')
+    .select('id, snapshot_date')
     .eq('portfolio_id', portfolioId)
     .order('snapshot_date', { ascending: false })
     .order('created_at', { ascending: false })
@@ -314,10 +326,60 @@ export async function getProFormaBaseline(portfolioId: string): Promise<ProForma
     live_positions: livePositions,
     pending_commitments: pendingCommitments,
     pro_forma_positions: proFormaPositions,
-    total_market_value: snapshot?.total_market_value != null
-      ? Number(snapshot.total_market_value)
-      : null,
+    total_market_value: sumLivePositions(livePositions),
   }
+}
+
+/**
+ * The baseline total, SUMMED from the positions, not read from the snapshot's
+ * cached `total_market_value`.
+ *
+ * ── Why the cached column is not the answer ───────────────────────────────
+ *
+ * Measured on production 2026-12-11: of 32 portfolios that have any snapshot,
+ * the LATEST snapshot of 14 of them carries a `total_market_value` that
+ * disagrees with the sum of that same snapshot's own positions by more than a
+ * dollar. The largest book claims 250,001,554.45 against positions summing to
+ * 246,251,520.58.
+ *
+ * I did NOT establish what wrote those rows. Ten of them claim the identical
+ * 33,625,507.07 across ten different portfolios and dates, which points at
+ * seeding rather than at any live write path, and this repository's own notes
+ * warn that the demo corpus is largely junk. So this is not a claim that a
+ * writer is corrupting customer data -- it is the narrower, verified claim
+ * that the column and the positions disagree today, and that this function
+ * already holds the positions.
+ *
+ * `livePositions` IS `fetchSnapshotPositions(snapshot.id)` -- the detail rows
+ * of the very snapshot whose cached aggregate was being returned. Preferring
+ * the cache over detail that is already in hand is the shape this codebase
+ * has paid for before: a wrong baseline denominator converted a target weight
+ * at the wrong total and produced about 23% too many shares.
+ *
+ * The count side of this was already fixed, deliberately, in
+ * `holdings-position-counts.ts` -- which counts rows rather than trusting
+ * `total_positions` and says so at length. This is the same decision for the
+ * value side, which that change did not cover.
+ *
+ * ── Null, not zero ────────────────────────────────────────────────────────
+ *
+ * No positions, or no position with a known `market_value`, yields null. Zero
+ * would assert that the book is worth nothing, and a sizing surface dividing
+ * by it gets either an infinity or a silent zero-share order. Null forces the
+ * caller to handle "not known", which is what it is. A position with a null
+ * `market_value` among others that have one contributes nothing rather than
+ * poisoning the whole sum -- partial is more useful than absent here, and the
+ * position count is returned alongside so a caller can tell.
+ */
+function sumLivePositions(positions: readonly BaselinePosition[]): number | null {
+  let total = 0
+  let known = 0
+  for (const p of positions) {
+    if (p.market_value == null) continue
+    total += Number(p.market_value)
+    known += 1
+  }
+  return known > 0 ? total : null
 }
 
 /**

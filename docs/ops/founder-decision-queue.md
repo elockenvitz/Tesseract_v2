@@ -1595,3 +1595,78 @@ Those three I have not examined.
 ### Cost
 
 $0 for all three options.
+
+---
+
+## 23. Fourteen of thirty-two portfolios claim a market value their own holdings do not add up to — `NEEDS YOUR CALL`
+
+### In plain language
+
+Every holdings upload writes two things: the individual positions, and a
+summary row that says "this book holds N positions worth $X". For 14 of the
+32 portfolios that have any holdings at all, the latest summary row says a
+different dollar figure than the positions underneath it add up to.
+
+The largest book is one of them. Its summary says **$250,001,554.45**. Its
+positions add up to **$246,251,520.58**. That is a gap of **$3.75 million**,
+about 1.5%.
+
+### Measured, 2026-12-11
+
+| | |
+|---|---|
+| Portfolios with any holdings snapshot | 32 |
+| Latest snapshot whose dollar total disagrees with its own positions | **14** |
+| Latest snapshot whose position COUNT disagrees | 2 |
+| Latest snapshot with no positions at all | 0 |
+
+### What I fixed, and what I did not
+
+**Fixed in code (PR open):** the one service that read that summary figure
+now adds up the positions instead. It already had them in hand -- it fetched
+the positions and then reported the summary row anyway. So nothing in the
+product will show the disagreeing number.
+
+**Not fixed:** the 14 rows themselves. Correcting them means writing to the
+production database, which I do not do without your say-so. They are also
+not obviously wrong *because of a bug* -- see below.
+
+### What I could not establish, and will not guess
+
+I do not know what wrote those rows. Ten of the 14 claim the **identical**
+figure, $33,625,507.07, across ten different portfolios and ten different
+dates. A live bug does not produce the same number ten times; seeded test
+data does. The project notes already say the demo corpus is largely junk.
+
+So the honest statement is: the summary column and the positions disagree,
+I have made the product stop trusting the summary, and I cannot tell you
+whether the 14 rows are junk test data or real uploads that went wrong.
+
+### One real code weakness I found while looking, NOT fixed
+
+Both holdings writers save the summary row BEFORE the positions it describes.
+If the position write then fails, the summary has already been updated to
+describe an upload that never landed. The code comment at that point says
+"the previous upload for this snapshot is intact" -- true of the positions,
+not true of the summary row sitting above them.
+
+The fix is to write the summary figures last, after the positions, so a
+failure leaves the figure blank ("unknown") rather than wrong. That is a
+separate change and I have not made it.
+
+### Your options
+
+1. **Leave the 14 rows alone.** The product no longer reads them. Cost: $0,
+   risk: none to what users see. The rows stay wrong in the database.
+2. **Tell me which portfolios are real**, and I will prepare one statement
+   per row that sets the summary to match its positions, for you to run and
+   approve individually. No bulk update.
+3. **Ask me to fix the writer order first**, so no future upload can create
+   this state, and decide about the existing rows later.
+
+I recommend 3 then 1: stop making new bad rows, and leave data I cannot
+attribute alone.
+
+### Cost
+
+$0 for all three options.
