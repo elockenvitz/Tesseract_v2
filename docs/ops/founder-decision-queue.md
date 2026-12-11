@@ -1398,3 +1398,113 @@ above is empty. Worth knowing so a red mark on `main` is not mistaken for a
 new regression -- today's own Deno work added four entries to it.
 
 **Cost.** $0 for all nine.
+
+---
+
+## 22. `auto-archive` cannot run at all, and it is not one of the nine — `NEEDS YOUR CALL`
+
+**Not a production incident.** `auto-archive` has never been deployed. No
+scheduled job calls it and no user path reaches it. Everything below is a
+latent defect in source, and I am saying that first because the list reads
+alarming out of context.
+
+It matters because the function IS registered in
+`supabase/functions/authz-registry.json`, and the deployment posture guard
+reports it as `in authz-registry.json but is not deployed`. Anyone working
+from that warning would reasonably conclude the fix is to deploy it. It is
+not.
+
+### Four defects, each verified against production tonight
+
+**1. `trade_plans` does not exist, and never has.**
+
+The function's whole second half archives trade plans:
+
+```
+.from('trade_plans').select('id, name, status, portfolio_id, deleted_at')
+```
+
+`pg_class` has no `trade_plans` relation. The creating migration exists in the
+repository -- `20260201100003_create_trade_plans.sql` -- but
+`supabase_migrations.schema_migrations` holds no row for `20260201100003`, nor
+for `20260201200000_create_trade_labs_architecture.sql`. Neither was ever
+applied. Nothing under `src/` references `trade_plans`; the only two
+references in the whole tree are this function and `seed-pilot-data`, both
+undeployed.
+
+So `archiveTradePlans` throws `Failed to find trade plans` on its first query,
+and `getTrashStatus` fails the same way. The function was written against a
+design that never shipped.
+
+**2. `audit_events.org_id` is `uuid`. The function writes the string
+`'default-org'`.**
+
+```
+org_id: 'default-org',
+```
+
+Postgres rejects that as invalid uuid input (22P02). `audit_events` holds
+3,162 rows and not one carries that value, which is what you would expect of
+an insert that has never succeeded.
+
+**3. `audit_events.checksum` is `NOT NULL` with no default, and the function
+never supplies it.**
+
+A not-null violation (23502) on every attempt, independent of defect 2.
+
+**4. The insert's error is never read.**
+
+```
+await supabase.from('audit_events').insert({ ... })
+```
+
+No `const { error }`, no check. If the function were deployed and
+`trade_plans` existed, it would archive rows and silently emit no record of
+having done so. An archive sweep with no audit trail of what it archived is
+worse than one that fails loudly.
+
+### Why I did not simply fix it
+
+Defects 1, 2 and 4 are small. Defect 3 is not, and the reason is worth your
+attention.
+
+The canonical write path is `record_audit_event()`, and `authenticated` no
+longer holds INSERT on `audit_events` at all -- deliberately, so that no
+browser session can assert who did what in which organization. That function
+derives the actor from `auth.uid()` and the org from the caller's current
+organization. `auto-archive` runs as `service_role` on a schedule with no user
+session, so both are null and the RPC cannot serve it.
+
+Writing the row directly therefore means reproducing the checksum, which is a
+`sha256` over a `jsonb_build_object` of nine fields computed inside the
+database. Reimplementing that in TypeScript to be byte-identical is exactly
+the kind of coupling that breaks silently later. The database's own comment
+says the column "does NOT make the row tamper-evident" -- it is a consistency
+column and nothing in the codebase verifies it -- so a differently-computed
+hash of the same logical fields would be acceptable. But that is a judgement
+about your audit trail, not a typing fix, and it is yours to make.
+
+### Three options
+
+1. **Delete `auto-archive`.** Nothing calls it, half of it targets a table
+   that never existed, and the trash-retention behaviour it implements is not
+   recorded anywhere as shipped. My recommendation, unless trash retention is
+   a commitment you intend to keep.
+2. **Keep it and fix it properly.** Drop the `trade_plans` half, derive
+   `org_id` from `trade_queue_items.organization_id` (which does exist, as
+   `uuid`), add a system-actor audit path, check every error. A reviewable
+   change, and I would want your answer on the checksum question first.
+3. **Keep it as-is and mark it not-for-deploy.** Cheapest, and it at least
+   stops the posture warning being read as "deploy this".
+
+### What this does not change
+
+Item 21 is unaffected: `auto-archive` is not one of the nine. The nine all
+have deployed builds that are behind their source. `auto-archive` has no
+deployed build at all -- and nor do `holdings-api`, `attention` and
+`holdings-sftp-sync`, which the posture guard warns about in the same breath.
+Those three I have not examined.
+
+### Cost
+
+$0 for all three options.
