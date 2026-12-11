@@ -37,7 +37,7 @@ Absence of evidence in one scheduler is not evidence of absence.
 
 | | |
 |--|--|
-| **Trigger** | `schedule` cron `0 22 * * 1-5`, plus `workflow_dispatch`. Runs only from `main` -- GitHub registers schedules from the default branch only |
+| **Trigger** | `schedule` cron `0 22 * * 1-5`, plus `workflow_dispatch`. Runs only from `main` -- GitHub registers schedules from the default branch only. **The cron is a request, not a start time**: measured 2026-12-11, the last twelve scheduled starts were 03:10, 10:50, 21:12, 17:03, 10:14, 03:35, 07:18, 06:13, 10:00 and 11:12 UTC. Drift of hours is normal. Never reason about freshness from the cron expression; read the run list |
 | **Concurrency** | `group: ingest`, `cancel-in-progress: false`. Never two at once |
 | **Script** | `node scripts/backfill-price-history.mjs --apply` |
 | **Provider** | `https://query1.finance.yahoo.com/v8/finance/chart/<SYMBOL>?range=1y&interval=1d` |
