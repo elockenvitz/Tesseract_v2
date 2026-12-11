@@ -1053,7 +1053,26 @@ strict, and the comment explaining why it was relaxed comes out.
 
 ---
 
-## 19. 250 dead files: which are parked, and which are superseded? — `NEEDS YOUR CALL`
+## 19. 218 dead files: which are parked, and which are superseded? — `NEEDS YOUR CALL`
+
+> **Updated 2026-12-11.** The `components/dashboard` cluster is done: 31 of its
+> 32 files deleted, a measured 20 diagnostics paid down, type ceiling lowered
+> 8251 -> 8233. It was the one cluster with affirmative evidence of
+> supersession and it was my own "delete now" candidate below, so I did it
+> rather than hold it behind the whole question. **Every other cluster is
+> untouched and still needs your call**, because for those I cannot tell
+> parked from superseded.
+>
+> One finding came out of doing it, and it changes how the rest must be
+> handled: **an unreached file can be imported by other unreached files.**
+> `ExecutionSnapshotCard.tsx` is unreached, but four other dead modules import
+> `ExecutionStats` and `computeExecutionStats` from it, and tsc checks every
+> file in the program whether the app reaches it or not. Deleting it alone made
+> the aggregate go DOWN while adding six new TS2307 errors. `guard:types:new`
+> caught that; the ceiling alone could not have. So the remaining clusters have
+> to be deleted as import closures rather than as directories -- and that
+> closure sometimes reaches a module live tests `vi.mock`, which is exactly why
+> that one file is still on disk.
 
 ### The measurement
 
@@ -1062,9 +1081,15 @@ strict, and the comment explaining why it was relaxed comes out.
 `src/main.tsx` and follows both static and dynamic imports. After deleting
 `ClientOnboardingWizard` and `WorkflowsPage_backup`:
 
-**250 files, 59,122 lines, 1,135 diagnostics** are unreached by the app, by
-the tests, and by the build scripts. That is **13.8 percent of the repo's
-8,253 type errors sitting in code that never runs.**
+**218 files, 51,257 lines, 1,116 diagnostics** are unreached by the app, by
+the tests, and by the build scripts. That is **13.6 percent of the repo's
+8,233 type errors sitting in code that never runs.**
+
+*(Was 250 files / 59,122 lines / 1,135 diagnostics before the
+`components/dashboard` cluster went. Note that 31 files carrying 19 of the
+counted diagnostics paid down 20 -- a deleted file can also remove a
+diagnostic in a file that stays, so the per-cluster figures in the table below
+are an estimate of the gain, not a promise of it.)*
 
 ### Why I am not just deleting them
 
@@ -1084,7 +1109,7 @@ is.
 
 | area | files | lines | diagnostics | what I think it is |
 |--|--|--|--|--|
-| `components/dashboard` | 32 | 7,865 | 19 | **superseded.** `components/dashboard-next` is the Dashboard rebuilt as the Ideas feed, and `desktop/convergence.test.ts` records that the launcher's "Dashboard (new)" door is gone because the new one converged into the default. The old components look like what it replaced. |
+| ~~`components/dashboard`~~ | ~~32~~ | ~~7,865~~ | ~~19~~ | **DONE 2026-12-11.** Was superseded: `components/dashboard-next` is the Dashboard rebuilt as the Ideas feed, and `desktop/convergence.test.ts` records that the launcher's "Dashboard (new)" door is gone because the new one converged into the default. 31 deleted; `ExecutionSnapshotCard.tsx` kept, see the note at the top of this item. Measured 20 diagnostics, not the 19 predicted here. |
 | `components/ideas` | 21 | 3,902 | 31 | mixed -- some widgets, some feed surfaces. Needs your read. |
 | `components/trading` | 14 | 3,996 | 42 | mixed. Includes `CreateSimulationModal`, `AddPairTradeModal`, `ShareSimulationModal` -- plausible parked Trade Lab work. |
 | `components/projects` | 12 | 3,459 | 76 | unclear. Timeline, Kanban and activity views. |

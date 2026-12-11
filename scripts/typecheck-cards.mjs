@@ -456,7 +456,22 @@ const MAX_ERRORS = 0
 // One documented `as unknown as` at the seam, no `any`. The same move would
 // work at the other write sites; see the note above for why that belongs in
 // its own change.
-const MAX_REPO_ERRORS = 8251
+// Lowered 8251 -> 8233 on 2026-12-11 by deleting 31 of the 32 unreached files
+// in `src/components/dashboard/`, superseded by `components/dashboard-next`.
+// Founder queue item 19's cluster table predicted 19 diagnostics; the measured
+// drop is 20. The measured number is the one recorded here.
+//
+// The 32nd file, `ExecutionSnapshotCard.tsx`, is KEPT and the reason is worth
+// reading, because it is the trap in deleting from an unreached list. It is
+// unreached, but four OTHER unreached modules import `ExecutionStats` and
+// `computeExecutionStats` from it. tsc checks every file in the program whether
+// the app reaches it or not, so deleting it alone produced six new TS2307s --
+// the aggregate went DOWN while new diagnostics appeared, which is precisely
+// the shape `guard:types:new` exists to catch, and it caught it. Deleting the
+// four importers as well would reach `useCockpitFeed`, which six live test
+// files `vi.mock`, so that closure is a separate change rather than a bigger
+// version of this one.
+const MAX_REPO_ERRORS = 8233
 
 /**
  * A floor on real source files, now that they are counted as source files.
