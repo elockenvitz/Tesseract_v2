@@ -9,7 +9,11 @@ name: deploy-edge-function
 #     echoed, and `supabase functions deploy` does not print it (req 2, 9).
 #  3. `function` is a fixed choice allowlist (ai-chat / calendar-sync / eodhd-market-data /
 #     fetch-url-metadata / market-events / market-news / seed-pilot-data / yahoo-chart-proxy),
-#     re-checked at runtime; auto-archive and holdings-sftp-sync are deliberately absent (req 3).
+#     re-checked at runtime; holdings-sftp-sync is deliberately absent (req 3).
+#     auto-archive was also absent, and is now REMOVED from the repository: its
+#     trade-idea half duplicated `autoArchiveDeletedTradeIdeas` in
+#     trade-idea-service.ts, and its other half wrote `trade_plans`, which has
+#     never existed. See the removal commit for the evidence.
 #
 #     eodhd-market-data was added 2026-11-30. It had never been on this allowlist, so the only
 #     way to ship it was a laptop deploy, and production shows exactly that: v9 carries an

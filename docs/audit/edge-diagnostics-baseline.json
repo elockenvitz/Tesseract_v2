@@ -1,15 +1,6 @@
 {
-  "total": 47,
+  "total": 30,
   "fingerprints": {
-    "supabase/functions/auto-archive/index.ts\u0000TS2339\u0000Property 'deleted_at' does not exist on type 'never'.": 2,
-    "supabase/functions/auto-archive/index.ts\u0000TS2339\u0000Property 'length' does not exist on type 'never'.": 4,
-    "supabase/functions/auto-archive/index.ts\u0000TS2339\u0000Property 'map' does not exist on type 'never'.": 2,
-    "supabase/functions/auto-archive/index.ts\u0000TS2345\u0000Argument of type 'SupabaseClient<any, \"public\", \"public\", any, any>' is not assignable to parameter of type 'SupabaseClient<unknown, { PostgrestVersion: string; }, never, never, { PostgrestVersion: string; }>'.": 1,
-    "supabase/functions/auto-archive/index.ts\u0000TS2345\u0000Argument of type '{ visibility_tier: string; archived_at: string; updated_at: string; }' is not assignable to parameter of type 'never'.": 2,
-    "supabase/functions/auto-archive/index.ts\u0000TS2353\u0000Object literal may only specify known properties, and 'occurred_at' does not exist in type 'never[]'.": 2,
-    "supabase/functions/auto-archive/index.ts\u0000TS2488\u0000Type 'never' must have a '[Symbol.iterator]()' method that returns an iterator.": 2,
-    "supabase/functions/auto-archive/index.ts\u0000TS7006\u0000Parameter 'p' implicitly has an 'any' type.": 1,
-    "supabase/functions/auto-archive/index.ts\u0000TS7006\u0000Parameter 't' implicitly has an 'any' type.": 1,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2322\u0000Type '{ organization_id: string; user_id: string; role: string; status: string; is_org_admin: boolean; }' is not assignable to type 'never'.": 1,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2322\u0000Type '{ organization_id: string; user_id: string; role: string; status: string; is_org_admin: false; }' is not assignable to type 'never'.": 2,
     "supabase/functions/seed-pilot-data/index.ts\u0000TS2322\u0000Type '{ portfolio_id: string; user_id: string; role: string; }' is not assignable to type 'never'.": 3,
