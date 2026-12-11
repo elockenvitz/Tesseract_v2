@@ -13,9 +13,14 @@
  * `refetchInterval: 30000` call sites that had no idea whether anyone was
  * looking:
  *
- *   src/components/charts/AdvancedChart.tsx:209
- *   src/components/charts/FinancialChart.tsx:36
+ *   src/components/charts/AdvancedChart.tsx:209    (deleted 2026-12-11)
+ *   src/components/charts/FinancialChart.tsx:36    (deleted 2026-12-11)
  *   src/components/tabs/AssetTab.tsx:2327
+ *
+ * The first two were removed as unreachable -- nothing imported them, not
+ * even dynamically. Their line references are kept because they are the
+ * provenance for the measurement above, and a citation to a deleted file is
+ * still the honest record of where the number came from. `git log` has them.
  *
  * The six-minute burst spacing is the 30-second timer meeting
  * `browser-client`'s five-minute in-memory cache: the timer fires ten times,

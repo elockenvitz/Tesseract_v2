@@ -234,11 +234,30 @@ describe('the gate is not decoration', () => {
   const SRC = resolve(__dirname, '../../..')
   const read = (p: string) => readFileSync(resolve(SRC, p), 'utf8')
 
+  /*
+   * `components/charts/AdvancedChart.tsx` and
+   * `components/charts/FinancialChart.tsx` were in this list and were deleted
+   * on 2026-12-11 as unreachable -- nothing imported them, not even
+   * dynamically. Two of the three original call sites are therefore gone, and
+   * the incident's remaining one is `AssetTab`.
+   *
+   * Removed from the list rather than left to fail: an assertion that a
+   * deleted file does not carry a bare interval is true for a reason that has
+   * nothing to do with the gate. The floor below is what keeps this from
+   * becoming an empty loop.
+   */
   const GATED_CALL_SITES = [
-    'components/charts/AdvancedChart.tsx',
-    'components/charts/FinancialChart.tsx',
     'components/tabs/AssetTab.tsx',
   ]
+
+  it('still has call sites to check', () => {
+    // Without this, deleting the last entry would leave every case below
+    // iterating over nothing and reporting green.
+    expect(GATED_CALL_SITES.length).toBeGreaterThan(0)
+    for (const p of GATED_CALL_SITES) {
+      expect(() => read(p), `${p} is listed but does not exist`).not.toThrow()
+    }
+  })
 
   it('an ungated 30s interval would fail the cases above', () => {
     // The old behaviour, modelled: a constant, regardless of the world.

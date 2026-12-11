@@ -9,6 +9,7 @@ import {
 } from 'recharts'
 import { BarChart3 } from 'lucide-react'
 import { usePriceHistory } from '../../hooks/usePriceHistory'
+import { classifyQuotingCurrency, displayMoney } from '../../lib/market-data/currency'
 import { ChartScrubSurface } from './ChartScrubSurface'
 
 interface SimpleChartProps {
@@ -48,7 +49,25 @@ export function SimpleChart({ symbol, height = 400, className = '' }: SimpleChar
     )
   }
 
-  const formatPrice = (value: number) => `$${value.toFixed(2)}`
+  /*
+   * ── This rendered a hardcoded `$` on every price ───────────────────────
+   *
+   * It read `` `$${value.toFixed(2)}` ``. This component IS reached, through
+   * `import('../charts/SimpleChart')` in `SmartInputRenderer.tsx`, so that was
+   * live output: a GBp-quoted asset showed a dollar sign on a pence figure,
+   * and a JPY one showed cents that do not exist.
+   *
+   * `usePriceHistory` already returns the series' `currency`, so no new
+   * plumbing was needed. `displayMoney` converts to major units where the unit
+   * says to, and when no currency is stated it renders a BARE NUMBER rather
+   * than guessing dollars.
+   *
+   * Found by the enumerating gate in `market-data/__tests__/currency.test.ts`
+   * on its first run after it stopped naming chart files individually. The
+   * file-named version of that gate never looked at this component.
+   */
+  const unit = classifyQuotingCurrency(history?.currency)
+  const formatPrice = (value: number) => displayMoney(value, unit).text
   const formatDate = (dateStr: string | number) => {
     const date = new Date(dateStr)
     return date.toLocaleDateString()
@@ -65,12 +84,16 @@ export function SimpleChart({ symbol, height = 400, className = '' }: SimpleChar
         <div className="text-sm">
           <div>
             <span className="text-gray-600 dark:text-gray-400">Current:</span>
-            <span className="ml-1 font-medium">${(history?.currentPrice ?? 0).toFixed(2)}</span>
+            {/* Second hardcoded `$`, same defect as formatPrice above. */}
+            <span className="ml-1 font-medium">{formatPrice(history?.currentPrice ?? 0)}</span>
           </div>
           {/* The move over the 30 days being drawn, so the figure and the line
               describe the same period. */}
           <div className={`${(history?.windowChange ?? 0) >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-            {(history?.windowChange ?? 0) >= 0 ? '+' : ''}${(history?.windowChange ?? 0).toFixed(2)}
+            {/* Signed, so the sign is rendered separately from the magnitude
+                -- `displayMoney` formats a number, it does not carry a sign
+                convention. */}
+            {(history?.windowChange ?? 0) >= 0 ? '+' : '-'}{formatPrice(Math.abs(history?.windowChange ?? 0))}
             ({(history?.windowChange ?? 0) >= 0 ? '+' : ''}{(history?.windowChangePercent ?? 0).toFixed(2)}%)
           </div>
         </div>
@@ -139,13 +162,13 @@ export function SimpleChart({ symbol, height = 400, className = '' }: SimpleChar
         <div>
           <div className="text-gray-600 dark:text-gray-400">High</div>
           <div className="font-medium">
-            ${Math.max(...chartData.map(d => d.value)).toFixed(2)}
+            {formatPrice(Math.max(...chartData.map(d => d.value)))}
           </div>
         </div>
         <div>
           <div className="text-gray-600 dark:text-gray-400">Low</div>
           <div className="font-medium">
-            ${Math.min(...chartData.map(d => d.value)).toFixed(2)}
+            {formatPrice(Math.min(...chartData.map(d => d.value)))}
           </div>
         </div>
       </div>

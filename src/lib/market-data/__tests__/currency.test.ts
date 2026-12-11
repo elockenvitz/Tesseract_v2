@@ -8,7 +8,7 @@
  * in the same breath, and the result looks like an ordinary price.
  */
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   classifyQuotingCurrency,
@@ -224,48 +224,63 @@ describe('no chart renders a hardcoded dollar sign on a price', () => {
   const read = (p: string) =>
     stripComments(readFileSync(resolve(__dirname, '../../..', p), 'utf8'))
 
-  it('AdvancedChart formats prices through the shared helper', () => {
-    const src = read('components/charts/AdvancedChart.tsx')
-    const fn = /const formatValue = useCallback[\s\S]*?\n {2}\}, \[[^\]]*\]\)/.exec(src)?.[0] ?? ''
-    expect(fn, 'formatValue was not found').not.toBe('')
-    expect(fn.length).toBeGreaterThan(150)
-    expect(fn).toContain('displayMoney')
-    // The default branch must not reinstate a dollar sign.
-    expect(fn).not.toMatch(/`\$\$\{/)
-    expect(fn).not.toMatch(/'\$'/)
+  /*
+   * ── This block used to name two files, and both were deleted ────────────
+   *
+   * It asserted the property against `AdvancedChart.tsx` and
+   * `FinancialChart.tsx` by path. On 2026-12-11 both were removed as
+   * unreachable, which turned four cases red -- not because the property
+   * broke, but because the subject was gone.
+   *
+   * Naming files is what made that possible. The gate now ENUMERATES the
+   * chart directory, so it covers whatever charts exist: a new one is
+   * governed the day it lands, and deleting one cannot quietly shrink the
+   * gate to nothing. The floor below is what stops that.
+   *
+   * The two deleted files' specific assertions are not reproduced. They
+   * pinned identifiers (`currentQuote.price`, `[chartData, displayUnit]`)
+   * that existed only in those files, and an assertion about a file that does
+   * not exist proves nothing. The general rules they were instances of are
+   * kept.
+   */
+  const chartDir = resolve(__dirname, '../../..', 'components/charts')
+  const chartFiles = readdirSync(chartDir).filter((f) => f.endsWith('.tsx'))
+
+  it('is actually looking at some charts', () => {
+    // The floor. Without it, a directory that lost every file would make every
+    // case below pass against an empty list -- the exact way a gate becomes
+    // decoration.
+    expect(chartFiles.length).toBeGreaterThanOrEqual(3)
+    expect(chartFiles).toContain('ChartScrubSurface.tsx')
+    expect(chartFiles).toContain('PriceChart.tsx')
+    expect(chartFiles).toContain('SimpleChart.tsx')
   })
 
-  it('AdvancedChart declares the unit above the effect that depends on it', () => {
+  it.each(chartFiles)('%s renders no hardcoded currency symbol on a price', (file) => {
+    const src = read(`components/charts/${file}`)
+
+    // A literal `$` in JSX text or immediately before an interpolated price.
+    // GBp is pence and JPY has no minor unit, so a baked-in `$` is wrong
+    // output, not a style preference.
+    expect(src, `${file} renders a bare '$'`).not.toMatch(/'\$'/)
+    expect(src, `${file} prefixes an interpolated price with '$'`)
+      .not.toMatch(/\$\$\{[^}]*(price|Price|value|Value|close|Close)/)
+    expect(src).not.toMatch(/>\s*\$\s*\{/)
+  })
+
+  it.each(chartFiles)('%s declares every unit binding above its first use', (file) => {
     /*
-     * A temporal dead zone check, not a style check. The statistics effect
-     * lists `displayUnit` as a dependency, and a dependency array is built
-     * during render — so a `const displayUnit` declared after it throws on
-     * every render. That exact failure once broke the feed in banner code.
+     * A temporal dead zone check, not a style check. A `const` declared after
+     * a dependency array that names it throws on every render, because the
+     * array is built during render. That exact failure once broke the feed in
+     * banner code, which is why it is asserted rather than assumed.
      */
-    const src = read('components/charts/AdvancedChart.tsx')
+    const src = read(`components/charts/${file}`)
     const declaration = src.indexOf('const displayUnit =')
-    const depUse = src.indexOf('[chartData, displayUnit]')
-    expect(declaration).toBeGreaterThan(-1)
-    expect(depUse).toBeGreaterThan(-1)
-    expect(declaration, 'displayUnit is read from inside its temporal dead zone')
-      .toBeLessThan(depUse)
-  })
+    if (declaration === -1) return // this chart does not resolve a unit
 
-  it('FinancialChart formats its quote through the shared helper', () => {
-    const src = read('components/charts/FinancialChart.tsx')
-    expect(src).toContain('displayMoney')
-    // The two sites that carried a literal `$` before a price.
-    expect(src).not.toMatch(/\$\{currentQuote\.price\.toFixed/)
-    expect(src).not.toMatch(/'\$'\}\{currentQuote/)
-    expect(src).not.toMatch(/\}\$\{currentQuote\.change\.toFixed/)
-  })
-
-  it('FinancialChart declares the unit above its first use', () => {
-    const src = read('components/charts/FinancialChart.tsx')
-    const declaration = src.indexOf('const displayUnit =')
-    const use = src.indexOf('const priceDisplay =')
-    expect(declaration).toBeGreaterThan(-1)
-    expect(use).toBeGreaterThan(-1)
-    expect(declaration).toBeLessThan(use)
+    const firstOtherUse = src.indexOf('displayUnit')
+    expect(firstOtherUse, `${file} reads displayUnit inside its temporal dead zone`)
+      .toBe(declaration + 'const '.length)
   })
 })
