@@ -128,7 +128,35 @@ alter table public.accepted_trades
     or (target_shares is null and delta_shares is null)
     -- Constrained: a positive price on a trade that moves a position.
     or (
-      price_basis in ('live_quote', 'stored_close', 'book_mark')
+      /*
+       * ── `is not null` FIRST, and it is the whole constraint ─────────────
+       *
+       * Without this clause the constraint accepted the very row it was
+       * written to reject. `price_basis in (...)` with a NULL basis evaluates
+       * to NULL, not false. So the whole expression came out
+       * `false or false or false or NULL` = NULL -- and a CHECK constraint
+       * PASSES on NULL. A priced, position-moving trade with no provenance at
+       * all went straight in.
+       *
+       * It also made `not valid` pointless: `VALIDATE CONSTRAINT` succeeded
+       * against a table holding exactly such a row, because that row
+       * evaluated to NULL too. The marker looked load-bearing and was
+       * carrying nothing.
+       *
+       * Found by applying this migration to an isolated PostgreSQL 17.11
+       * cluster and inserting the row it is supposed to refuse. It reported
+       * `INSERT 0 1`. The suite that shipped with it asserted on the SQL
+       * TEXT -- that `not valid` appeared, that the column names appeared --
+       * and every one of those assertions was true of a constraint that
+       * checked nothing. Three-valued logic does not announce itself in
+       * source.
+       *
+       * The three clauses below are already NULL-safe (`is null`,
+       * `is not null`, `is true`). It was only the set membership that
+       * leaked.
+       */
+      price_basis is not null
+      and price_basis in ('live_quote', 'stored_close', 'book_mark')
       -- Anything but a book mark must say when the price was true.
       and (price_basis = 'book_mark' or price_as_of is not null)
       -- A book mark is undated by construction, and always gated.

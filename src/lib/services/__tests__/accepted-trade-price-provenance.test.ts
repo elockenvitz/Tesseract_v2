@@ -64,9 +64,19 @@ function insertPayload(src: string): string {
   return src.slice(start, end)
 }
 
-/** Strip `--` comments, so a column named only in prose does not count. */
+/**
+ * Strip BOTH comment forms, so a column or keyword named only in prose does
+ * not count.
+ *
+ * `/* *\/` blocks were missing, and it bit immediately: documenting the
+ * three-valued-logic bug inside the constraint meant the prose said "VALIDATE
+ * CONSTRAINT", and the assertion that the migration never validates started
+ * failing on an explanation of why it must not. A text assertion that reads
+ * comments is measuring the wrong thing twice over.
+ */
 function strippedSql(src: string): string {
   return src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
     .split(/\r?\n/)
     .filter(line => !line.trimStart().startsWith('--'))
     .join('\n')
@@ -105,9 +115,44 @@ describe('the migration and the write path agree', () => {
     }
   })
 
+  it('guards the missing-basis case against three-valued logic', () => {
+    /*
+     * ── THE DEFECT THIS SUITE SHIPPED WITH ─────────────────────────────────
+     *
+     * The constraint accepted the exact row it was written to reject. With a
+     * NULL `price_basis`, `price_basis in ('live_quote', ...)` evaluates to
+     * NULL rather than false, so the whole expression came out
+     * `false or false or false or NULL` = NULL -- and a CHECK constraint
+     * PASSES on NULL. A priced, position-moving trade with no provenance went
+     * straight in: `INSERT 0 1`.
+     *
+     * Every assertion in this file passed while that was true, including the
+     * `not valid` one just below, because they all read the SQL TEXT. The
+     * words were all present. Three-valued logic does not announce itself in
+     * source.
+     *
+     * Found by applying the migration to an isolated PostgreSQL 17.11 cluster
+     * and inserting the row -- not by reading it. The behavioural proof lives
+     * in `supabase/tests/accepted-trade-price-provenance-constraint.sql`,
+     * which is where it belongs, because only a database can answer this.
+     *
+     * This assertion is a PROXY and is honest about it: the unit lane has no
+     * database, so it pins the one clause whose absence produced the bug.
+     * It is not evidence that the constraint works. The SQL suite is.
+     */
+    expect(sql).toMatch(/price_basis\s+is\s+not\s+null\s+and\s+price_basis\s+in\s*\(/i)
+  })
+
   it('leaves the existing rows alone', () => {
     // 52 priced trades have unknown provenance. Validating the constraint
     // would need either a backfilled lie or a deleted trade.
+    //
+    // `not valid` was ALSO doing nothing until the guard above landed:
+    // `VALIDATE CONSTRAINT` succeeded against a table holding a
+    // provenance-less row, because that row evaluated to NULL too. Measured
+    // on the isolated cluster: before the fix `ALTER TABLE`, after it
+    // "check constraint ... is violated by some row". So this assertion is
+    // only meaningful in company with the one above.
     expect(sql).toMatch(/not valid/)
     expect(sql).not.toMatch(/validate constraint/i)
     // And nothing may invent a basis for them.
