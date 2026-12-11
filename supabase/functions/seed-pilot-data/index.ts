@@ -522,7 +522,17 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
    * person twice. Clear this portfolio's seat rows first, then insert. Only
    * the three demo seat ids are touched, never a real member's row. */
   const seatIds = [pmId, analystId, ...(cioId ? [cioId] : [])]
-  await admin.from('portfolio_team').delete().eq('portfolio_id', portfolio_id).in('user_id', seatIds)
+  // Checked. Unchecked, a failed clear is invisible and the insert below then
+  // creates the duplicate seat rows this clear exists to prevent -- so the
+  // protection would silently not happen, which is worse than not having it.
+  const { error: seatClearErr } = await admin
+    .from('portfolio_team')
+    .delete()
+    .eq('portfolio_id', portfolio_id)
+    .in('user_id', seatIds)
+  if (seatClearErr) {
+    throw new Error(`Failed to clear existing demo seats: ${seatClearErr.message}`)
+  }
 
   const { error: teamErr } = await admin.from('portfolio_team').insert([
     { portfolio_id, user_id: pmId, role: 'pm' },
@@ -531,69 +541,34 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
   ])
   if (teamErr) throw new Error(`Failed to add demo seats to the portfolio team: ${teamErr.message}`)
 
-  // ── 5. Set user_capabilities ──────────────────────────────────
-
-  await admin.from('user_capabilities').insert([
-    {
-      user_id: pmId,
-      portfolio_id,
-      can_create_trade_ideas: true,
-      can_move_trade_ideas: true,
-      can_delete_trade_ideas: true,
-      can_restore_trade_ideas: true,
-      can_create_shared_views: true,
-      can_manage_portfolio_working_set: true,
-      can_create_trade_plans: true,
-      can_send_to_desk: true,
-      can_approve_trade_plans: true,
-      can_view_archived_activity: true,
-      can_export_activity: true,
-      is_portfolio_admin: true,
-      is_org_admin: false,
-    },
-    {
-      user_id: analystId,
-      portfolio_id,
-      can_create_trade_ideas: true,
-      can_move_trade_ideas: true,
-      can_delete_trade_ideas: false,
-      can_restore_trade_ideas: false,
-      can_create_shared_views: true,
-      can_manage_portfolio_working_set: false,
-      can_create_trade_plans: true,
-      can_send_to_desk: false,
-      can_approve_trade_plans: false,
-      can_view_archived_activity: false,
-      can_export_activity: false,
-      is_portfolio_admin: false,
-      is_org_admin: false,
-    },
-    /*
-      Leadership seat. Oversight, not execution: it can see and export
-      the record but cannot create, move or approve trade plans, and
-      cannot send to desk. Execution stays with the portfolio manager,
-      which is the product's existing rule rather than a demo concession.
-      No capability here is wider than one the two existing seats
-      already hold.
-    */
-    ...(cioId ? [{
-      user_id: cioId,
-      portfolio_id,
-      can_create_trade_ideas: false,
-      can_move_trade_ideas: false,
-      can_delete_trade_ideas: false,
-      can_restore_trade_ideas: false,
-      can_create_shared_views: true,
-      can_manage_portfolio_working_set: false,
-      can_create_trade_plans: false,
-      can_send_to_desk: false,
-      can_approve_trade_plans: false,
-      can_view_archived_activity: true,
-      can_export_activity: true,
-      is_portfolio_admin: false,
-      is_org_admin: false,
-    }] : []),
-  ])
+  /*
+   * ── Step 5 was a write to a table that does not exist ───────────────────
+   *
+   * It inserted three rows of 14 boolean capability flags into
+   * `user_capabilities`, with NO error check, and discarded the result.
+   *
+   * `user_capabilities` is not in production. `pg_class` has no such
+   * relation; its creating migration
+   * `20260201100004_create_user_capabilities.sql` has no row in
+   * `supabase_migrations.schema_migrations`, and neither does
+   * `20260201200000_create_trade_labs_architecture.sql` which also declares
+   * it. Nothing under `src/` reads it -- the only references in the entire
+   * tree were this function and those two never-applied migrations.
+   *
+   * So the insert returned an error on every seeding run since this function
+   * was deployed, the error was thrown away, and the demo seats were created
+   * without the capabilities this block appeared to grant. The adjacent
+   * `portfolio_team` insert immediately above DOES check its error, which is
+   * what made the omission visible.
+   *
+   * Removed rather than repaired. Creating the table would be inventing a
+   * permission model that nothing reads, and the flags it carried
+   * (`can_approve_trade_plans`, `can_send_to_desk`) describe product rules
+   * that are enforced elsewhere -- `trade_queue_items` and `portfolio_team`
+   * role -- not here. If a per-user capability table is ever wanted, the two
+   * migrations above are still in the repository and state the intended
+   * shape.
+   */
 
   // ── 6. Resolve asset IDs from symbols ─────────────────────────
 
@@ -621,10 +596,16 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
    * seat ids and this portfolio, so a real member's idea is never touched.
    * The research seeder already does the equivalent via deleteResearchRows;
    * trade ideas are seeded here and had no such step. */
-  await admin.from('trade_queue_items')
+  // Checked, for the same reason as the seat clear above: a silent failure
+  // here stacks a second copy of every seeded trade idea.
+  const { error: ideaClearErr } = await admin
+    .from('trade_queue_items')
     .delete()
     .eq('portfolio_id', portfolio_id)
     .in('created_by', seatIds)
+  if (ideaClearErr) {
+    throw new Error(`Failed to clear existing demo trade ideas: ${ideaClearErr.message}`)
+  }
 
   const tradeIdeaRows = resolvedTradeIdeas.map(idea => ({
     portfolio_id,
@@ -891,28 +872,74 @@ async function handleCleanup(body: Record<string, unknown>, admin: ReturnType<ty
   */
   await deleteResearchRows(admin, organization_id, demoUserIds)
 
-  await admin.from('accepted_trade_comments').delete().in('created_by', demoUserIds)
-  await admin.from('decision_requests').delete().in('requested_by', demoUserIds)
-  await admin.from('accepted_trades').delete().in('accepted_by', demoUserIds)
-  await admin.from('lab_variants').delete().in('created_by', demoUserIds)
-  await admin.from('simulation_trades').delete().in('created_by', demoUserIds)
-  await admin.from('trade_queue_items').delete().in('created_by', demoUserIds)
-  await admin.from('user_capabilities').delete().in('user_id', demoUserIds)
-  await admin.from('portfolio_team').delete().in('user_id', demoUserIds)
-  await admin.from('organization_memberships').delete().in('user_id', demoUserIds)
+  /*
+   * ── Every one of these used to be unchecked, and then the auth user was
+   *    deleted anyway ──────────────────────────────────────────────────────
+   *
+   * Nine `await ... .delete()` calls with no `const { error }`, followed
+   * unconditionally by `admin.auth.admin.deleteUser(userId)` and a
+   * `success: true` response.
+   *
+   * So a single failed delete -- a foreign key this list does not cover, a
+   * table that is not there, a transient 503 -- left rows referencing a user
+   * that was then removed from `auth.users`, and reported success. Orphaned
+   * demo rows attributed to a user id that no longer resolves is the worst
+   * outcome available here: worse than failing, because a reset that reports
+   * success is one nobody re-runs.
+   *
+   * Now: collect the failures, and if there are any, delete NO auth users and
+   * say so. The rows are still there to retry against, which is the
+   * recoverable state.
+   */
+  const deleteFailures: string[] = []
+  const purge = async (
+    table: string,
+    column: string,
+  ): Promise<void> => {
+    const { error } = await admin.from(table).delete().in(column, demoUserIds)
+    if (error) deleteFailures.push(`${table}.${column}: ${error.message}`)
+  }
 
-  // Delete auth users
+  await purge('accepted_trade_comments', 'created_by')
+  await purge('decision_requests', 'requested_by')
+  await purge('accepted_trades', 'accepted_by')
+  await purge('lab_variants', 'created_by')
+  await purge('simulation_trades', 'created_by')
+  await purge('trade_queue_items', 'created_by')
+  await purge('portfolio_team', 'user_id')
+  await purge('organization_memberships', 'user_id')
+
+  if (deleteFailures.length > 0) {
+    // Deliberately BEFORE any auth deletion. The demo rows remain, so this is
+    // retryable; removing the users first would make it permanent.
+    console.error(`[seed-pilot-data] teardown aborted: ${deleteFailures.join('; ')}`)
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'Teardown aborted before removing any demo user, because demo rows could not be deleted.',
+      failures: deleteFailures,
+      removed: 0,
+      processedAt: new Date().toISOString(),
+    }), {
+      status: 500,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    })
+  }
+
+  // Delete auth users. Only reached when every row above is gone.
+  const authFailures: string[] = []
   for (const userId of demoUserIds) {
-    await admin.auth.admin.deleteUser(userId)
+    const { error } = await admin.auth.admin.deleteUser(userId)
+    if (error) authFailures.push(`${userId}: ${error.message}`)
   }
 
   return new Response(JSON.stringify({
-    success: true,
-    removed: demoUsers.length,
+    success: authFailures.length === 0,
+    removed: demoUsers.length - authFailures.length,
     removed_user_ids: demoUserIds,
+    ...(authFailures.length > 0 ? { auth_failures: authFailures } : {}),
     processedAt: new Date().toISOString(),
   }), {
-    status: 200,
+    status: authFailures.length === 0 ? 200 : 500,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   })
 }
