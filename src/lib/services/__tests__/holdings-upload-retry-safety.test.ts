@@ -60,6 +60,61 @@ const dupError = (constraint: string) => ({
   message: `duplicate key value violates unique constraint "${constraint}"`,
 })
 
+/**
+ * The store models migration `20261211210000`, because without it the
+ * interesting half of a partial failure is invisible.
+ *
+ * ── Why the double has to grow a trigger ──────────────────────────────────
+ *
+ * This suite already proves the service REPORTS each failure distinctly. What
+ * it could not see is what the failure LEAVES BEHIND, and that is where the
+ * production defect lived: an upload is two separate PostgREST requests, so
+ * request 1 commits the snapshot row carrying the writer's claim, and if
+ * request 2 never lands the claim stands over zero positions. Measured on a
+ * scratch cluster before the fix:
+ *
+ *     HOLE CONFIRMED: orphan snapshot still claims 250000000 / 149
+ *                     with ZERO positions
+ *
+ * The migration closes it in the database: a BEFORE INSERT OR UPDATE trigger
+ * on the snapshot overwrites both summary columns with values derived from
+ * the positions, and three statement-level triggers on the positions table
+ * re-derive them after any write there.
+ *
+ * So the store does the same two things. It is NOT emulating Postgres -- it
+ * is modelling exactly the invariant the migration installs, so that a test
+ * can assert the state a half-finished upload leaves. If the migration were
+ * reverted, these assertions would still pass here and fail in production,
+ * which is why the behavioural proof of the trigger itself lives in
+ * `supabase/tests/holdings-snapshot-totals-derived.sql` against a real
+ * cluster. This models it; that proves it.
+ */
+const deriveTotals = (snapshotId: string) => {
+  const own = store.positions.filter(p => p.snapshot_id === snapshotId)
+  const priced = own.filter(p => p.market_value !== null && p.market_value !== undefined)
+  return {
+    total_positions: own.length,
+    // NULL, not 0, when nothing is priced -- `sum()` over all-NULL is NULL in
+    // Postgres, and zero would assert the book is worth nothing.
+    total_market_value: priced.length
+      ? priced.reduce((t, p) => t + Number(p.market_value), 0)
+      : null,
+  }
+}
+
+/** The BEFORE INSERT OR UPDATE trigger on the snapshots table. */
+const forceTotals = (snapshot: Row) => {
+  Object.assign(snapshot, deriveTotals(snapshot.id))
+}
+
+/** The three AFTER statement triggers on the positions table. */
+const recomputeTouched = (snapshotIds: Iterable<string>) => {
+  for (const id of new Set(snapshotIds)) {
+    const snap = store.snapshots.find(s => s.id === id)
+    if (snap) Object.assign(snap, deriveTotals(id))
+  }
+}
+
 vi.mock('../../supabase', () => {
   const table = (name: string) => {
     const filters: Array<[string, unknown]> = []
@@ -99,6 +154,11 @@ vi.mock('../../supabase', () => {
         const keep = rows().filter(r => !filters.every(([c, v]) => r[c] === v))
         rows().length = 0
         rows().push(...keep)
+        // AFTER DELETE, statement level. Read from the removed rows, which is
+        // the OLD transition table.
+        if (name === 'portfolio_holdings_positions') {
+          recomputeTouched(removed.map(r => r.snapshot_id))
+        }
         return { data: removed, error: null }
       }
 
@@ -127,10 +187,14 @@ vi.mock('../../supabase', () => {
             }
           }
           Object.assign(clash, row)
+          // BEFORE UPDATE: the writer's claim is discarded.
+          forceTotals(clash)
           return { data: clash, error: null }
         }
         const created = { id: `snap-${store.nextId++}`, ...row }
         store.snapshots.push(created)
+        // BEFORE INSERT: a brand-new snapshot has no positions, so 0 / NULL.
+        forceTotals(created)
         return { data: created, error: null }
       }
 
@@ -189,6 +253,8 @@ vi.mock('../../supabase', () => {
         for (const row of incoming) {
           store.positions.push({ id: `pos-${store.nextId++}`, ...row })
         }
+        // AFTER INSERT, statement level.
+        recomputeTouched(incoming.map(r => r.snapshot_id))
         return { data: incoming, error: null }
       }
 
@@ -254,15 +320,30 @@ import {
 } from '../holdings-snapshot-write'
 import type { HoldingsSnapshotWriteResult } from '../holdings-snapshot-write'
 
-function positions(symbols: Array<[string, number]>) {
+/**
+ * `price` is a parameter rather than a constant 100 so the unpriced case can
+ * use this helper too.
+ *
+ * It was a constant, and `upload()` takes `ReturnType<typeof positions>` --
+ * so the all-unpriced case, which overrides both price fields to null,
+ * produced
+ *
+ *   TS2345: ... '{ price: null; market_value: null; ... }' is not assignable
+ *           to '{ ...; price: number; market_value: number; ... }'
+ *
+ * on a run whose total had not risen. The fix is the type telling the truth
+ * about the column, which is nullable, rather than a cast at the one call
+ * site that needs it.
+ */
+function positions(symbols: Array<[string, number]>, price: number | null = 100) {
   return symbols.map(([symbol, shares]) => ({
     portfolio_id: PORTFOLIO,
     organization_id: ORG,
     asset_id: `asset-${symbol}`,
     symbol,
     shares,
-    price: 100,
-    market_value: shares * 100,
+    price,
+    market_value: price === null ? null : shares * price,
     cost_basis: null,
     weight_pct: null,
     sector: null,
@@ -797,5 +878,143 @@ describe('what the person uploading actually reads', () => {
       expect(message.length, `reason ${r.reason} has an empty message`).toBeGreaterThan(20)
       expect(message).not.toContain('undefined')
     }
+  })
+})
+
+/**
+ * What a half-finished upload LEAVES BEHIND, not just what it reports.
+ *
+ * ── The gap these close ───────────────────────────────────────────────────
+ *
+ * Everything above proves the service reports each failure distinctly. None
+ * of it could see the snapshot ROW left behind, and that is where the
+ * production defect lived.
+ *
+ * An upload is two separate PostgREST requests, which are two separate
+ * transactions. Request 1 commits the snapshot row carrying the writer's
+ * claimed total. Request 2 writes the positions. A trigger that reacts to
+ * position writes cannot help when no position is ever written -- and
+ * reordering the two statements cannot either, because each commits alone.
+ *
+ * Measured on a scratch cluster with only the position triggers installed:
+ *
+ *     HOLE CONFIRMED: orphan snapshot still claims 250000000 / 149
+ *                     with ZERO positions
+ *
+ * Migration `20261211210000` closes it on the snapshot side, and the store
+ * models both halves (see `deriveTotals`). These cases assert the state, so
+ * the two compose.
+ */
+describe('a failed upload leaves no misleading summary', () => {
+  it('reports the failure AND leaves 0 / NULL behind, not the claim', async () => {
+    store.failPositionsInsertWith = 'connection reset'
+    const result = await upload(THREE)
+
+    // Reported, as before.
+    expect(result).toMatchObject({ ok: false, reason: 'positions_failed' })
+
+    // And the row it left is honest. Before the migration this said
+    // 60000 / 3 with nothing underneath it.
+    const snap = store.snapshots.find(s => s.portfolio_id === PORTFOLIO)
+    expect(snap).toBeDefined()
+    expect(store.positions).toHaveLength(0)
+    expect(snap!.total_positions).toBe(0)
+    expect(snap!.total_market_value).toBeNull()
+  })
+
+  it('is not vacuous: the claim the writer sent really was 60000 / 3', async () => {
+    /*
+     * Without this, the case above would pass against a service that simply
+     * stopped sending the figures -- a different change with a different risk
+     * profile. The writer still sends them; they are DISCARDED.
+     */
+    store.failPositionsInsertWith = 'connection reset'
+    await upload(THREE)
+    const sent = THREE.reduce((s, r) => s + (r.market_value ?? 0), 0)
+    expect(sent).toBe(60000)
+    expect(store.snapshots[0].total_market_value).not.toBe(sent)
+  })
+
+  it('a successful upload produces an internally consistent record', async () => {
+    const result = await upload(THREE)
+    expect(result).toMatchObject({ ok: true })
+
+    const snap = store.snapshots[0]
+    const own = store.positions.filter(p => p.snapshot_id === snap.id)
+    expect(snap.total_positions).toBe(own.length)
+    expect(snap.total_market_value).toBe(
+      own.reduce((t, p) => t + Number(p.market_value), 0),
+    )
+    expect(snap.total_market_value).toBe(60000)
+  })
+
+  it('a REPLACEMENT that fails mid-way leaves 0 / NULL, not the old totals', async () => {
+    /*
+     * This writer replaces by DELETE then INSERT, so there is a window with
+     * no positions. If the insert fails the window never closes.
+     *
+     * The honest record for that state is "no positions, value unknown" --
+     * which is what it now says. Reporting the OLD totals would be worse
+     * than reporting the new claim: it would describe a book that is no
+     * longer there.
+     */
+    await upload(THREE)
+    expect(store.snapshots[0].total_market_value).toBe(60000)
+
+    store.failPositionsInsertWith = 'statement timeout'
+    const result = await upload(positions([['AAPL', 1]]), { replaceExisting: true })
+
+    expect(result).toMatchObject({ ok: false, reason: 'positions_failed' })
+    expect(store.positions).toHaveLength(0)
+    expect(store.snapshots[0].total_positions).toBe(0)
+    expect(store.snapshots[0].total_market_value).toBeNull()
+  })
+
+  it('the RETRY after that failure lands a consistent record', async () => {
+    await upload(THREE)
+    store.failPositionsInsertWith = 'statement timeout'
+    await upload(positions([['AAPL', 1]]), { replaceExisting: true })
+
+    // Same payload again, nothing stubbed to fail.
+    const retry = await upload(positions([['AAPL', 1]]), { replaceExisting: true })
+    expect(retry).toMatchObject({ ok: true })
+
+    const snap = store.snapshots[0]
+    expect(store.snapshots).toHaveLength(1)
+    expect(snap.total_positions).toBe(1)
+    expect(snap.total_market_value).toBe(100)
+    expect(store.positions).toHaveLength(1)
+  })
+
+  it('a clear that RLS silently blocks leaves the old record intact and consistent', async () => {
+    /*
+     * The non-admin case: DELETE matches nothing and reports no error. The
+     * service detects it by counting returned rows and refuses with
+     * `clear_forbidden`. The record must still describe the positions that
+     * are genuinely there -- the OLD ones, because nothing was removed.
+     */
+    await upload(THREE)
+    store.deleteIsSilentlyBlocked = true
+    const result = await upload(positions([['AAPL', 1]]), { replaceExisting: true })
+
+    expect(result).toMatchObject({ ok: false, reason: 'clear_forbidden' })
+    const snap = store.snapshots[0]
+    expect(store.positions).toHaveLength(3)
+    expect(snap.total_positions).toBe(3)
+    expect(snap.total_market_value).toBe(60000)
+  })
+
+  it('an all-unpriced upload reports NULL value, never zero', async () => {
+    const unpriced = positions([['AAPL', 10], ['MSFT', 20]], null)
+    expect(unpriced.every(r => r.market_value === null)).toBe(true)
+    const result = await upload(unpriced)
+    expect(result).toMatchObject({ ok: true })
+
+    const snap = store.snapshots[0]
+    expect(snap.total_positions).toBe(2)
+    // Zero would assert the book is worth nothing and give a sizing surface a
+    // zero denominator.
+    expect(snap.total_market_value).toBeNull()
+    expect(snap.total_market_value).not.toBe(0)
   })
 })
