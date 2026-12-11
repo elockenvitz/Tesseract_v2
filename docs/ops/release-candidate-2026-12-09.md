@@ -1,5 +1,10 @@
 # Release candidate — 2026-12-09
 
+> **SUPERSEDED by `release-candidate-2026-12-11.md`.** Two things in this
+> document are now known to be wrong: the candidate is 99 commits further on,
+> and the live `a1` 400s cited here as user impact were a Node process using
+> fixture data, not users. Read the 12-11 document instead.
+
 Supersedes `release-candidate-2026-12-08.md`, which named `0a52c135` and is
 now stale by seven PRs. Re-verified from scratch rather than amended, because
 every number in it had moved.
