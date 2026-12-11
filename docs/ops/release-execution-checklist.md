@@ -296,28 +296,73 @@ what they should say.
 `6b170fd2dc245491eac832c3` at commit `1dc7d8e5`, published 2026-12-07
 22:36 UTC, and it is **locked**. Merging to `main` does not deploy.
 
-## B1. Apply the remaining two migrations
+## B1. Apply `20261211170000` BEFORE you publish. This one is not optional.
 
-Same command shape as A2, same `pooler_host`, same dry-run-first rule.
+**I first listed this as one of a flat pair of "required" migrations and
+said missing them "fails silently rather than loudly". Both halves of that
+were wrong, in opposite directions.** Measured:
 
-| Version | Creates | Verify with | Rollback |
-|---|---|---|---|
-| `20261211170000` | `accepted_trades.price_basis` | `select count(*) from information_schema.columns where table_name='accepted_trades' and column_name='price_basis'` must be 1 | `alter table accepted_trades drop column price_basis;` safe, additive column, 56 existing rows get NULL |
-| `20261211210000` | `recompute_holdings_snapshot_totals()`, `force_holdings_snapshot_totals()` | both present in `pg_proc` | `drop function` each; they are derivation helpers with no dependents |
+### `20261211170000` is BLOCKING, and it fails loudly
 
-**Dependencies:** neither depends on the other, nor on `20261211190000`.
-Both are independent of A2, so A2 does not have to wait for these.
+`src/lib/services/accepted-trade-service.ts` lines 463-464 are an
+unconditional insert:
 
-**Why these are required rather than optional:** merged frontend code reads
-both. Publishing B2 without them gives you code calling objects that do not
-exist, which fails silently rather than loudly. That is the whole reason
-migrations come before publish.
+```
+.from('accepted_trades')
+.insert({ ... price_basis: ..., price_as_of: ..., price_gated: ... })
+```
+
+Those three are literal object keys. They are **always** sent, with no
+conditional and no feature flag. The migration is what adds the columns.
+
+**So if you publish the frontend without this migration, every trade commit
+fails with a PostgREST 400 saying the column does not exist.** Not degraded,
+not silent: the product's primary write path stops working, for every user,
+immediately.
+
+This is the single most important ordering constraint in this document.
+
+```
+gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
+  -f mode=apply -f version=20261211170000 \
+  -f sha=<full 40-char SHA of main> \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt -f dry_run=true \
+  -f pooler_host=aws-0-us-east-1.pooler.supabase.com
+```
+
+**Verify:**
+```sql
+select column_name from information_schema.columns
+ where table_name='accepted_trades'
+   and column_name in ('price_basis','price_as_of','price_gated');
+```
+Must return **3 rows**.
+
+**Rollback:** `alter table accepted_trades drop column price_basis, drop
+column price_as_of, drop column price_gated;` Safe and additive: the 56
+existing rows simply get NULL, and the code treats NULL as "the gate formed
+no opinion" rather than as "not gated". **But do not roll this back while
+the new frontend is published**, because that recreates the 400.
+
+### `20261211210000` is NOT blocking. Nothing calls it.
+
+It creates `recompute_holdings_snapshot_totals()` and
+`force_holdings_snapshot_totals()`. I grepped `src` for both:
+**zero callers outside tests.** Publishing without it breaks nothing.
+
+Apply it when convenient. **Verify:** both present in `pg_proc`.
+**Rollback:** `drop function` each; they are derivation helpers with no
+dependents.
+
+**Dependencies:** none of the three migrations depends on another. A2 does
+not have to wait for either of these, and this one does not have to wait
+for A2.
 
 ## B2. Unlock Netlify and publish
 
-**Order is the point of this step.** Do B1 first. Publishing before the
-migrations means the new frontend immediately calls functions and columns
-that are absent.
+**Order is the point of this step. Do `20261211170000` first, without
+exception.** Publishing before it means every trade commit returns a 400
+from the moment the deploy goes live. See B1.
 
 Netlify > tesseract2025 > Deploys > unlock, then deploy `main`.
 
