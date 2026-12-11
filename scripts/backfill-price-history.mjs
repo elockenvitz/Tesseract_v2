@@ -54,6 +54,11 @@
  */
 
 import { partitionSettled } from './lib/bar-settlement.mjs'
+import {
+  collectRefreshSymbols,
+  REFRESH_SOURCES,
+  REFRESH_SQL,
+} from './lib/refresh-population.mjs'
 
 const APPLY = process.argv.includes('--apply')
 const RANGE = (process.argv.find(a => a.startsWith('--range=')) ?? '--range=1y').split('=')[1]
@@ -139,58 +144,40 @@ const rest = (path, init = {}) =>
     },
   })
 
-/** Every symbol any book holds, across every org. Market data is not scoped. */
-async function heldSymbols() {
-  // CASH_USD is a book line, not a listed instrument. Requesting it would
-  // return an interstitial and look like a provider failure.
-  /**
-   * `current_symbol` first.
-   *
-   * A renamed instrument still trades — under a different ticker. Fetching by
-   * the ticker in the holdings file returns 404 forever, which is why SQ and
-   * ZOOM had zero price rows while both were held. `coalesce` keeps every
-   * unrenamed name working unchanged, and a delisted one still 404s, which is
-   * correct: there is nothing to fetch.
-   */
+/**
+ * Every symbol on a scheduled daily refresh, across every org. Market data is
+ * not tenant-scoped.
+ *
+ * THREE populations now, not one: held, under research coverage, and carrying
+ * an open recommendation. The rules, the counts and the reason each population
+ * qualifies live in `scripts/lib/refresh-population.mjs`, which is pure and
+ * unit-tested; this function only supplies the credential path.
+ */
+async function refreshSymbols() {
   if (USE_MGMT) {
-    const rows = await sql(`
-      select distinct upper(coalesce(a.current_symbol, a.symbol)) as symbol
-        from portfolio_holdings h join assets a on a.id = h.asset_id
-       where coalesce(a.current_symbol, a.symbol) is not null
-         and a.symbol <> 'CASH_USD'
-         and coalesce(a.lifecycle_status, 'active') <> 'delisted'
-       order by 1`)
+    const rows = await sql(REFRESH_SQL)
     return rows.map(r => r.symbol)
   }
-  /**
-   * Paginated. `limit=20000` does NOT defeat PostgREST's max-rows cap, which
-   * is 1,000 on this project — and `portfolio_holdings` holds 1,086.
-   *
-   * The first version returned the right answer anyway, purely because the 86
-   * dropped rows happened to contain no symbol the first 1,000 lacked. That is
-   * luck, not correctness, and it is exactly the silent truncation that made
-   * the benchmark capture find two portfolios instead of seven.
-   */
-  const out = new Set()
-  const PAGE = 1000
-  for (let from = 0; ; from += PAGE) {
-    const r = await rest('portfolio_holdings?select=assets(symbol,current_symbol,lifecycle_status)', {
-      headers: { Range: `${from}-${from + PAGE - 1}`, 'Range-Unit': 'items' },
+
+  const readPage = async (path, from, to) => {
+    const r = await rest(path, {
+      headers: { Range: `${from}-${to}`, 'Range-Unit': 'items' },
     })
-    if (!r.ok) throw new Error(`holdings query failed: ${r.status} ${await r.text()}`)
-    const rows = await r.json()
-    for (const row of rows) {
-      const a = row?.assets
-      if (!a?.symbol || a.symbol === 'CASH_USD') continue
-      // Delisted names have nothing to fetch; asking anyway burns a request
-      // per night to be told 404 forever.
-      if (a.lifecycle_status === 'delisted') continue
-      out.add(String(a.current_symbol || a.symbol).toUpperCase())
-    }
-    // A short page is the last page.
-    if (rows.length < PAGE) break
+    if (!r.ok) throw new Error(`symbol query failed for ${path}: ${r.status} ${await r.text()}`)
+    return r.json()
   }
-  return [...out].sort()
+
+  const { symbols, perSource, sourceErrors } = await collectRefreshSymbols(readPage)
+  for (const source of REFRESH_SOURCES) {
+    const count = perSource[source.key]
+    console.log(
+      `  ${source.key.padEnd(20)}: ${count === null ? 'QUERY FAILED' : `${count} symbol(s)`}`,
+    )
+  }
+  // Printed rather than thrown: see collectRefreshSymbols. A partial universe
+  // is a smaller failure than no prices, but it must not be invisible.
+  for (const e of sourceErrors ?? []) console.log(`  !! ${e}`)
+  return symbols
 }
 
 /**
@@ -348,9 +335,10 @@ async function rowCount() {
 }
 
 const main = async () => {
-  const symbols = await heldSymbols()
   console.log(`credential path               : ${USE_MGMT ? 'management API' : 'service role'}`)
-  console.log(`symbols held across all books : ${symbols.length}`)
+  console.log('scheduled populations:')
+  const symbols = await refreshSymbols()
+  console.log(`symbols on daily refresh      : ${symbols.length} (deduplicated)`)
   console.log(`range                         : ${RANGE}`)
   console.log(`mode                          : ${APPLY ? 'APPLY' : 'dry run (writes nothing)'}`)
 
@@ -361,6 +349,35 @@ const main = async () => {
   let offered = 0
   let heldBack = 0
   const failures = []
+  /**
+   * Symbols the provider answered for, with history that stops well short of
+   * today.
+   *
+   * ── Why this is its own category ────────────────────────────────────────
+   *
+   * ROKU, measured 2026-12-10: Yahoo returns HTTP 200, a full `meta` block and
+   * a current `regularMarketPrice` of 160.52 -- and ONE daily bar in a year.
+   * `range=5d` and `range=1mo` both return an empty `timestamp` array. So this
+   * job fetched it successfully every night, offered its single stored bar,
+   * counted it among the symbols FETCHED, and reported nothing wrong, while
+   * the newest ROKU close in the table stayed at 2026-11-09 -- 31 days, across
+   * 29 portfolios, falling through to the undated `assets.current_price`.
+   *
+   * "Fetch failed" and "the provider has no recent observation" need different
+   * answers: the first is retried, the second is a data question about the
+   * instrument. Until now they were indistinguishable in this job's output.
+   *
+   * It does NOT fail the run. There is nothing this job can do about a
+   * provider with no bars, and the alert for data the product reads being
+   * stale belongs to `market-data-freshness.yml`, which already catches ROKU.
+   * This makes the run that fetched it say so.
+   */
+  const noRecentObservation = []
+  /** A weekend plus a holiday is four days, so five is the first suspicious gap. */
+  const RECENT_DAYS = 5
+  const newestAllowed = new Date(NOW.getTime() - RECENT_DAYS * 86400_000)
+    .toISOString()
+    .slice(0, 10)
 
   for (const symbol of symbols) {
     const { rows, error } = await fetchDailyCloses(symbol, RANGE)
@@ -369,6 +386,13 @@ const main = async () => {
       continue
     }
     fetched += 1
+
+    const newestBar = rows.reduce((max, r) => (r.date > max ? r.date : max), '')
+    if (newestBar < newestAllowed) {
+      noRecentObservation.push(
+        `${symbol}: provider's newest daily bar is ${newestBar} (${rows.length} bar(s) in ${RANGE})`,
+      )
+    }
 
     // The current session's bar is withheld until the close has settled,
     // because the write is insert-only and a partial print would be permanent.
@@ -405,6 +429,8 @@ const main = async () => {
   }
   console.log(`symbols failed                : ${failures.length}`)
   for (const f of failures.slice(0, 20)) console.log(`  ${f}`)
+  console.log(`symbols with no recent bar    : ${noRecentObservation.length} (fetched fine, provider has nothing newer than ${newestAllowed})`)
+  for (const s of noRecentObservation.slice(0, 20)) console.log(`  ${s}`)
 
   /**
    * ── Why the success criterion is two tests, not one ──────────────────────
