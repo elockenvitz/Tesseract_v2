@@ -338,10 +338,90 @@ substitute for one.
 | Blocker | Why it blocks | State |
 |---|---|---|
 | **Market data 7 days stale** | every weight, every outcome, every ACT AI answer is wrong | fix merged, A3 runs it |
-| **Signup is open and unverified, and dead-ends** | a prospect who signs up lands nowhere; anyone can create an account | needs a product decision, not code |
+| **~~Signup is open and unverified~~** | **I was wrong about this. See below.** | **measured 2026-12-11: already fixed** |
 | **Nothing is deployed** | 269 commits of fixes are invisible to a user | B1 + B2 |
-| **Demo corpus is junk** | a recording or a pitch made on it shows junk | `seed-pilot-data` exists; needs a decision on what the canonical demo book is |
+| **Which book you record on** | neither candidate is clean, and they are dirty differently | measured below; needs your decision |
 | **ROKU is a dead ticker in the books** | visible in any demo that opens a portfolio | A4 |
+
+### Which book to record on, measured
+
+I had been repeating that the demo corpus is junk and you should reseed. I
+measured both candidates instead, and the picture is more specific than
+that. **Tesseract Demo is not the better demo book.**
+
+| | **Tesseract** (your real org) | **Tesseract Demo** |
+|---|---|---|
+| Portfolios | 9 | 2 |
+| Holding rows | 102 | 129 |
+| Distinct assets | 68 | 60 |
+| **Accepted trades** | **40** | **2** |
+| Asset notes | 53 | 30 |
+| Price targets | 14 | 13 |
+| Outcomes recorded | 27 | 15 |
+| Members | 11 | 4 |
+| **ROKU held** | **yes, 1 position** | **no** |
+| NOW / BKNG pre-split basis | no | **yes, 5 positions** |
+
+**Tesseract holds 40 of the 56 accepted trades in the entire database.**
+Trade Book, Outcomes and the decision chain are the product; on 2 trades
+they have nothing to show. So the richer book is your real one, and the
+demo org is the thinner of the two.
+
+**Each book has exactly one visible data problem, and they are different
+problems:**
+
+- **Tesseract** has the ROKU position. One holding, a ticker that stopped
+  trading on 2026-11-09.
+- **Tesseract Demo** has the five NOW and BKNG positions on a pre-split
+  basis, which is what migration `20261207230000` restates.
+
+**My recommendation: record on Tesseract, and fix the one ROKU position
+first.** It is a single holding against 102, the fix is one decision rather
+than a five-row restatement, and everything the product is actually about
+lives in that book. Recording on Demo means demonstrating a decision
+platform on two decisions.
+
+**The caveat you should weigh, because it is not a technical one:**
+Tesseract is your live working tenant with 11 members. A recording made
+there shows real positions, real notes and real colleagues' names. If the
+recording is going to prospects, that may be a reason to prefer Demo and
+accept the thinner book, or to reseed Demo properly with
+`seed-pilot-data` v20. **That is your call and I have not made it.**
+
+### Retracted: signup verification. It works, and I had carried the
+### opposite claim forward without re-measuring it.
+
+An earlier note said signup was "open and unverified and dead-ends". I
+checked it today instead of repeating it, and **email confirmation is
+working.**
+
+How I could tell, since every user reads as confirmed either way: Supabase
+sets `email_confirmed_at` immediately when confirmation is DISABLED, so
+"100% confirmed" is equally consistent with no verification at all. The
+discriminator is the **gap** between `created_at` and `email_confirmed_at`.
+
+| Gap | Users | Dates | Means |
+|---|---|---|---|
+| under 1 second | **29** | 2025-06-30 to 2026-10-02 | auto-confirmed, verification OFF |
+| over 1 minute | **3** | all 2026-11-29 | a person opened an email and clicked |
+
+**Verification was turned on around 2026-11-29.** The three users since then
+each took between a minute and two hours to confirm, which is a human
+checking their inbox, and all three then got an organization and came back
+the following day. That is the whole funnel completing.
+
+**The dead-end was real but is historical.** Four users have no
+organization and so had nowhere to land. All four signed up between
+2026-04-26 and 2026-08-14, every one of them auto-confirmed, so all four
+predate the fix. One confirmed and never signed in at all. **No signup since
+verification was enabled has been left without an organization.**
+
+**What I would still watch, which is not a blocker:** of the twelve most
+recent users, nine have a last-seen date equal to their signup date. They
+looked once and did not return. The three who returned are the three who
+signed up after the onboarding fix. That is a retention question for after
+the pilot starts, and with n=3 it is an encouraging coincidence rather than
+evidence.
 
 ## Not blockers: real debt that a pilot survives
 
