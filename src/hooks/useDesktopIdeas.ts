@@ -22,7 +22,11 @@ import {
   weightsByAsset, buildBook, currentRows,
   type HoldingRow, type Book, type BookMarks,
 } from '../lib/portfolio/holdings'
-import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
+import {
+  fetchBookMarks,
+  marksAssetsOf,
+  type RawHoldingRow,
+} from '../lib/portfolio/book-marks'
 import { maturityOf, type IdeaEnrichment, type IdeaRow } from '../lib/desktop-ideas'
 import { isParked } from '../lib/memory/obligations'
 import { useOrganization } from '../contexts/OrganizationContext'
@@ -641,12 +645,13 @@ export function useIdeaDetail(idea: IdeaRow | null) {
          * `book_mark` with its real age, which is the same degradation this
          * surface always had, except visible.
          */
-        const closes = await fetchLatestClosesForAssets(
-          held.map(r => r.assets ?? {}),
-        ).catch(() => null)
         // One clock for every book, so the same asset in two portfolios
-        // cannot be judged against two different "now"s.
-        const marks: BookMarks = { closes, now: Date.now() }
+        // cannot be judged against two different "now"s -- and now the
+        // corporate-action registry is asked on that same clock, instead of
+        // its absence being read as "no verified event stands in the way".
+        const marks: BookMarks = await fetchBookMarks(
+          marksAssetsOf(held as unknown as RawHoldingRow[]),
+        )
 
         /*
          * The largest single-book stake, not a sum across books: 25.3% of one

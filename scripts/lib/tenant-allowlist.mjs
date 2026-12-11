@@ -626,6 +626,61 @@ export const REVIEWED_RPCS = new Set([
    * misbehaviour available to it rather than a cross-org mutation.
    */
   'verified_unapplied_actions_for_asset',
+
+  /*
+   * `verified_unapplied_actions_for_assets` -- the BATCHED form. NOT APPLIED.
+   *
+   * Ships in migration 20261211190000. It exists because the singular form
+   * above could not be wired in at any cost the product would tolerate: one
+   * RPC per asset meant up to 149 round trips per book build on the largest
+   * production book, across five surfaces. So the safeguard stayed
+   * disconnected -- `fetchUnappliedEvents` had ZERO callers -- and
+   * `holdings.ts` read the registry's absence as "no verified event stands in
+   * the way".
+   *
+   * ── Two corrections to the entry above, which this one inherits ──────────
+   *
+   * First, 20261207120000 IS NOW APPLIED. Confirmed 2026-12-11 in
+   * `supabase_migrations.schema_migrations`, and
+   * `verified_unapplied_actions_for_asset` is present in `pg_proc` as
+   * SECURITY DEFINER with `authenticated` EXECUTE and `anon` denied -- which
+   * is what the entry above predicted from the migration text, now read off
+   * production instead. The three registry tables are applied too, RLS on,
+   * four policies each, and hold ZERO rows.
+   *
+   * Second, the entry above and the old loader both argued that a batched
+   * variant "would have to take a caller-supplied array of ids, which is the
+   * shape that invites passing another org's". That does not hold. The
+   * singular function ALSO takes a caller-supplied id. Arity is not
+   * authorization: in both forms the org comes from `current_org_id()` inside
+   * the function, and in neither can a caller name an organization at all.
+   *
+   * ── What this entry claims, and on what evidence ─────────────────────────
+   *
+   * This is a reading of the MIGRATION TEXT, not of production, because the
+   * function is not applied yet. Treat it as weaker evidence and re-read it
+   * against the live database once applied.
+   *
+   *   SECURITY DEFINER, search_path pinned to 'public'
+   *   EXECUTE revoked from public and anon EXPLICITLY, granted to
+   *   authenticated only
+   *
+   * Its signature is (p_asset_ids uuid[], p_as_of date) and takes NO
+   * organization id. The predicate is copied verbatim from the singular
+   * function, including the `not exists` subquery pinned to
+   * `current_org_id()`. A caller passing another org's asset ids learns only
+   * whether a VERIFIED corporate action exists for that listing -- global
+   * reference data about an issuer, CLAUDE.md's documented org-less exception
+   * -- and nothing about whether any org has applied it.
+   *
+   * The loader asserts the call passes only `p_asset_ids`, asks once for 149
+   * assets rather than 149 times, and de-duplicates
+   * (src/lib/market-data/__tests__/unapplied-events.test.ts).
+   *
+   * It is a READ. It cannot write, so a privilege error is the worst
+   * misbehaviour available to it rather than a cross-org mutation.
+   */
+  'verified_unapplied_actions_for_assets',
   'verify_domain',
 ])
 

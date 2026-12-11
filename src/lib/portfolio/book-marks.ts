@@ -28,7 +28,8 @@
  */
 
 import { buildBook, type Book, type BookMarks, type HoldingRow, type Position } from './holdings'
-import type { ClosesLookupRow } from '../market-data/latest-closes'
+import { fetchLatestClosesForAssets, type ClosesLookupRow } from '../market-data/latest-closes'
+import { fetchUnappliedEvents } from '../market-data/unapplied-events'
 
 /*
  * ── Why the input types are loose here ──────────────────────────────────────
@@ -50,6 +51,18 @@ export type RawHoldingRow = Record<string, unknown>
 export interface RawBookMarks {
   closes?: ReadonlyMap<string, { close: number | string | null; date: string }> | null
   now?: number
+  /**
+   * Verified unapplied corporate actions, by symbol.
+   *
+   * This field was MISSING from this interface, and `narrowMarks` therefore
+   * dropped it. That mattered more than it looks: this file is the canonical
+   * book accessor, so every surface routed through `bookFor` or
+   * `booksByPortfolio` lost the registry answer even when it had one, and
+   * `holdings.ts` saw `undefined` and read it as "no verified event stands in
+   * the way". A narrowing function that silently discards a field is a place
+   * where a safeguard goes to die.
+   */
+  unappliedEvents?: ReadonlySet<string> | null
 }
 
 function narrowRows(rows: readonly RawHoldingRow[] | null | undefined): readonly HoldingRow[] {
@@ -60,6 +73,7 @@ function narrowMarks(marks: RawBookMarks | null | undefined): BookMarks {
   return {
     closes: marks?.closes ?? undefined,
     now: marks?.now,
+    unappliedEvents: marks?.unappliedEvents ?? undefined,
   } as unknown as BookMarks
 }
 
@@ -71,6 +85,130 @@ function narrowMarks(marks: RawBookMarks | null | undefined): BookMarks {
  */
 export function assetsOf(rows: readonly RawHoldingRow[] | null | undefined): ClosesLookupRow[] {
   return (rows ?? []).map(r => (r.assets ?? {}) as ClosesLookupRow)
+}
+
+/** The identity fields BOTH marks reads need. A superset of `ClosesLookupRow`. */
+export interface MarksLookupRow extends ClosesLookupRow {
+  id?: string | null
+}
+
+/** `assetsOf`, keeping the `id` the registry lookup needs to scope itself. */
+export function marksAssetsOf(
+  rows: readonly RawHoldingRow[] | null | undefined,
+): MarksLookupRow[] {
+  return (rows ?? []).map(r => (r.assets ?? {}) as MarksLookupRow)
+}
+
+export interface BookMarksResult extends RawBookMarks {
+  now: number
+  /**
+   * Whether the registry answered. `false` means `unappliedEvents` is empty
+   * because the read FAILED, not because nothing is outstanding.
+   */
+  registryOk: boolean
+}
+
+/**
+ * Closes and verified unapplied corporate actions, on ONE clock reading.
+ *
+ * ── Why this function exists ──────────────────────────────────────────────
+ *
+ * The corporate-action safeguard was built end to end and connected nowhere.
+ * Measured on 2026-12-11:
+ *
+ *   - `corporate_actions`, `corporate_action_applications` and `securities`
+ *     are applied, RLS on, four policies each, `authenticated` SELECT and
+ *     `anon` denied. All three hold ZERO rows.
+ *   - `verified_unapplied_actions_for_asset` is live, SECURITY DEFINER,
+ *     `authenticated` EXECUTE, `anon` denied.
+ *   - `fetchUnappliedEvents` reads it and degrades safely. It had ZERO
+ *     callers.
+ *   - `holdings.ts` consumes `marks.unappliedEvents` to set
+ *     `hasUnappliedEvent`. It was set only in a test fixture, so in production
+ *     it was `false` for every position, always.
+ *   - and `RawBookMarks` above did not carry the field at all, so even a
+ *     caller that fetched it lost it on the way through this file.
+ *
+ * `holdings.ts` says of the registry that "silence from an authority that has
+ * been asked is an answer". The authority had never been asked, and silence
+ * from an authority nobody consulted is not an answer -- it is an assumption.
+ *
+ * What kept it disconnected was cost. Every caller built its own
+ * `{ closes, now }` and would have needed a second fetch, and the registry
+ * lookup was one RPC per asset: up to 149 extra round trips per book build on
+ * the largest production book, across the dashboard, the asset page, the ideas
+ * feed, the decisions surface and the portfolio tab, on a first load already
+ * measured at 377 requests. So the lookup was batched first (migration
+ * 20261211190000) and the assembly was given one home, here, beside the
+ * accessor that already owns "one marks object so two portfolios cannot be
+ * valued at two different clock readings".
+ *
+ * ── What this does NOT change ─────────────────────────────────────────────
+ *
+ * No valuation moves today. The registry holds zero rows, so the event set
+ * comes back empty and `hasUnappliedEvent` stays `false` for every position,
+ * exactly as before. What changes is that the answer is READ instead of
+ * assumed, so the day a verified split is recorded the safeguard fires without
+ * another deploy.
+ *
+ * ── Failure posture, deliberately asymmetric ──────────────────────────────
+ *
+ *   - A failed close read yields `closes: null`, and every line falls back to
+ *     its carrying value reporting `book_mark` with its real age.
+ *   - A failed registry read yields an EMPTY event set, so nothing is blocked.
+ *
+ * The second is the counter-intuitive one, and it is on purpose. A false empty
+ * mis-values the few positions with a genuine unapplied event -- today zero. A
+ * false non-empty refuses to value positions that are fine, which on a
+ * transient error is every position in the book, and reads to a user as a
+ * total outage of the product's core number.
+ *
+ * `registryOk` carries that distinction out. Nothing consumes it yet; it is
+ * returned rather than dropped because a surface that wants to tell a user "no
+ * corporate action is outstanding" needs to know which of the two it has.
+ *
+ * ONE `Date.now()`, taken here. Two readings on one card describe the position
+ * at two different moments.
+ *
+ * `allSettled`, not `all`: a rejection in either read must not take the other
+ * down with it.
+ *
+ * RLS posture: unchanged. `fetchLatestClosesForAssets` reads
+ * `price_history_cache`, which carries no `organization_id` and is not
+ * org-scoped by design. `fetchUnappliedEvents` calls a SECURITY DEFINER
+ * function whose org scope comes from `current_org_id()` server-side, never
+ * from an argument.
+ *
+ * DEPLOYMENT ORDER: `verified_unapplied_actions_for_assets` ships in
+ * 20261211190000 and is NOT applied. Until it is, the registry read fails and
+ * returns an empty set with `registryOk: false` -- the same posture as any
+ * transient failure, so nothing is blocked and no valuation changes. Apply the
+ * migration before this code reaches users.
+ */
+export async function fetchBookMarks(
+  rows: readonly MarksLookupRow[],
+): Promise<BookMarksResult> {
+  const now = Date.now()
+
+  const [closesResult, registryResult] = await Promise.allSettled([
+    fetchLatestClosesForAssets(rows),
+    fetchUnappliedEvents(
+      rows.map(r => ({ id: r.id ?? '', symbol: r.symbol ?? null })),
+    ),
+  ])
+
+  const closes = closesResult.status === 'fulfilled' ? closesResult.value : null
+
+  // A rejection and a returned `ok: false` mean the same thing to a caller:
+  // the registry did not answer. Both land on an empty set.
+  const registry = registryResult.status === 'fulfilled' ? registryResult.value : null
+
+  return {
+    closes,
+    now,
+    unappliedEvents: registry?.symbols ?? null,
+    registryOk: registry?.ok ?? false,
+  }
 }
 
 /** One book, priced through the canonical authority. */

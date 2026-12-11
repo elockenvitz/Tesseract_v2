@@ -32,7 +32,11 @@ import {
   buildBook, weightsByAsset, currentRows,
   type HoldingRow, type BookMarks,
 } from '../lib/portfolio/holdings'
-import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
+import {
+  fetchBookMarks,
+  marksAssetsOf,
+  type RawHoldingRow,
+} from '../lib/portfolio/book-marks'
 import { useOrganization } from '../contexts/OrganizationContext'
 import type { EnrichmentMap, TodayEnrichment } from '../lib/today'
 import type { TodayItem } from '../lib/today'
@@ -216,10 +220,13 @@ export function useTodayEnrichment(items: TodayItem[]) {
          * A failed close read falls back to carrying values, with every line
          * reporting `book_mark` and its real age.
          */
-        const closes = await fetchLatestClosesForAssets(
-          currentRows(rows).map(r => r.assets ?? {}),
-        ).catch(() => null)
-        const marks: BookMarks = { closes, now: Date.now() }
+        // `fetchBookMarks`, not `fetchLatestClosesForAssets`: it asks the
+        // corporate-action registry alongside the closes, on one clock
+        // reading. The registry answer used to be absent here, which
+        // `holdings.ts` read as "no verified event stands in the way".
+        const marks: BookMarks = await fetchBookMarks(
+          marksAssetsOf(currentRows(rows) as unknown as RawHoldingRow[]),
+        )
 
         const built = new Map<string, ReturnType<typeof buildBook>>()
         const bookFor = (id: string) => {

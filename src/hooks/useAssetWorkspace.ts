@@ -36,7 +36,11 @@ import {
   buildBook, unrealised, currentRows,
   type HoldingRow, type Position,
 } from '../lib/portfolio/holdings'
-import { fetchLatestClosesForAssets } from '../lib/market-data/latest-closes'
+import {
+  fetchBookMarks,
+  marksAssetsOf,
+  type RawHoldingRow,
+} from '../lib/portfolio/book-marks'
 import {
   selectCurrentLadders, type TargetRow, type CurrentLadder, type LadderCase,
 } from '../lib/signals/current-ladder'
@@ -470,10 +474,10 @@ export function useAssetWorkspace(
         // One set of marks and one clock for every book, so the weight and
         // the market value this workspace shows for the SAME position in two
         // books are measured at the same moment.
-        const closes = await fetchLatestClosesForAssets(
-          currentRows(rows).map(r => r.assets ?? {}),
-        ).catch(() => null)
-        const marks = { closes, now: Date.now() }
+        // Also asks the corporate-action registry, on that same clock.
+        const marks = await fetchBookMarks(
+          marksAssetsOf(currentRows(rows) as unknown as RawHoldingRow[]),
+        )
 
         for (const portfolioId of books) {
           const book = buildBook(portfolioId, rows, marks)
