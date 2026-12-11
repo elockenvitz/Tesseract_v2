@@ -18,28 +18,104 @@ Nothing in Track A needs the frontend published. Each item stands alone.
 
 ## A1. Delete `calendar-oauth-callback` version 17
 
-**Why urgent:** it carries a live XSS and it is the only function in the
-project with `verify_jwt: false` that reflects input. It is reachable by
-anyone with the URL.
+**Correction to what I first wrote here.** My first draft said deleting it
+was safe because the function "is not on the OAuth happy path any more".
+**That was wrong.** `calendar-oauth-start` line 101 sets:
+
+```
+redirect_uri = `${SUPABASE_URL}/functions/v1/calendar-oauth-callback`
+```
+
+Google redirects the user to that exact URL after they grant consent, so
+**deleting it does disable calendar connect.** Not a no-op. I had even
+written "redeploy if calendar connect breaks" as the rollback, which means
+I half-suspected it and published the confident version anyway.
+
+**Deleting it is still the right call, and here is the actual reason.**
+Nobody has ever connected a calendar:
+
+| Table | Rows |
+|---|---|
+| `calendar_connections` | **0** |
+| `connected_calendars` | **0** |
+| `external_calendar_events` | **0** |
+| `calendar_sync_logs` | **0** |
+
+Zero sync logs means the sync has never run even once. The 8 rows in
+`calendar_events` are the app's own internal events, not synced ones. So the
+feature being switched off has no users at all, and switching it off removes
+a reflected XSS from a public endpoint.
+
+**Why the endpoint is public, which is not the defect:** `verify_jwt: false`
+is *required* here. Google's redirect cannot carry a Supabase JWT. The
+defect is the reflection, not the missing JWT check.
+
+**The deployed version is 11 months old.** v17 was created **2026-01-24**.
+Its `entrypoint_path` is under `/tmp/user_fn_...`, which is how a laptop
+deploy is distinguishable from a CI one, so it was never shipped through the
+reviewed gate.
+
+**The fix already exists in the repository** and has since 2026-12-10
+(`533b4017`). It double-escapes: `JSON.stringify` plus replacing `<` with
+`<` to close the `</script>` breakout. There is a test asserting it.
+
+**So why not just deploy the fix instead of deleting?** Because it cannot be
+deployed. `calendar-oauth-callback` is **not on the `deploy-edge-function.yml`
+allowlist**, so the only route to production is a laptop deploy, which is
+exactly the ungated path that workflow exists to replace. See A1b.
 
 Supabase Dashboard > Edge Functions > `calendar-oauth-callback` > delete.
 
-**What must be true first:** nothing. It is not on the OAuth happy path any
-more; `calendar-oauth-start` v18 is.
+**What must be true first:** nothing.
 
-**Expected result:** the function disappears from the list. Calendar connect
-still works, because the start function carries the flow.
+**Expected result:** the function disappears from the list. **Calendar
+connect stops working** — the Connect button will fail after Google's
+consent screen. Given 0 connections, no user notices.
 
-**Rollback:** redeploy from the repo if calendar connect breaks:
-```
-gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
-  -f function=calendar-oauth-callback -f sha=<full 40-char sha on main>
-```
+**Rollback:** redeploy from the repo. This needs A1b first, because the
+function is not currently deployable through CI.
 
-**Verify:** connect a calendar in the app. If it completes, the deletion was
-safe.
+**Verify the deletion did what you wanted:** `calendar_connections` is still
+0 and no user reports a broken flow. Do not verify by connecting a calendar;
+that will fail by design once it is deleted.
 
 ---
+
+## A1b. The XSS fix has no path to production, and this is a repeat
+
+`calendar-oauth-callback` is absent from the `deploy-edge-function.yml`
+allowlist. So the merged fix cannot ship through the reviewed gate, and the
+only route is a laptop deploy.
+
+**This exact failure is documented three times in that workflow's own
+comments**, each time as a function that had to be added after the fact:
+
+> `fetch-url-metadata` ... "The repository had carried an SSRF blocklist for
+> this function since well before 2026-11-29 and production was still
+> running v12 from 2026-01-01 ... The fix existed and was never shipped,
+> which is precisely the failure an ungated deploy path produces: nothing
+> connects 'a security fix was merged' to 'production runs it'."
+
+`calendar-oauth-callback` is the fourth instance of the same pattern: fix
+merged 2026-12-10, production running a build from 2026-01-24, no deploy
+path.
+
+**If you delete the function (A1), this is not urgent** — there is nothing
+left to deploy. **It becomes necessary the moment you want calendar connect
+back**, and it is also the honest way to close the finding rather than
+routing around it.
+
+**The change itself is small:** add `calendar-oauth-callback` to the
+`options:` list in `.github/workflows/deploy-edge-function.yml`, with the
+same kind of justification comment the other seven carry. It is already
+registered in `supabase/functions/authz-registry.json`, which is the other
+gate. **I have not made this change, because deleting the function and
+making it deployable are opposite decisions and the choice is yours.**
+
+**There is also an unapplied migration tied to this function:**
+`20261210120000_calendar_oauth_state.sql`, which adds the single-use state
+table that stops the callback trusting the URL. It is only worth applying if
+you keep the feature.
 
 ## A2. Apply migration `20261211190000` (the corporate-action registry batch)
 
