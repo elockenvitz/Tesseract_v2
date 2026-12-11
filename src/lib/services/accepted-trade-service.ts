@@ -12,6 +12,7 @@
  */
 
 import { supabase } from '../supabase'
+import { typedClient } from '../supabase-typed'
 import { updateDecisionRequest } from './decision-request-service'
 import { archiveCommittedVariant } from './intent-variant-service'
 import { moveTradeIdea, reconcileOutcomeAfterRevert } from './trade-idea-service'
@@ -82,6 +83,83 @@ import type {
 // which are current facts by nature — but its `rationale`/`thesis_text` must
 // not be rendered as the historical case. See AcceptedTradesTable's
 // `originalCase`.
+/**
+ * ── The columns `accepted_trades` actually has, so the writes are checked ──
+ *
+ * `createClient<Database>` resolves its schema generic to `never`, so every
+ * write payload below was being checked against `never` -- which checks
+ * nothing. On this table that is the worst place for it: `accepted_trades` is
+ * the SOLE canonical commit system, and a misspelled column in the insert
+ * would compile, ship, and silently drop a financial field from the committed
+ * trade record with no error anywhere.
+ *
+ * Transcribed from production on 2026-12-11 (`information_schema.columns`),
+ * not from the generated types. Columns with a database default are optional
+ * here, because the writes legitimately omit them.
+ *
+ * `src/lib/supabase-typed.ts` holds the one cast and the builder plumbing.
+ *
+ * NOTE, and it is a finding rather than a remark: `CreateAcceptedTradeInput`
+ * carries `price_basis` and `price_as_of`, and NEITHER COLUMN EXISTS on this
+ * table. They are validation-only -- `assertTradePriceIsBookable` reads them
+ * at the gate and they are then discarded -- so the committed trade record
+ * stores `price_at_acceptance` with no basis and no as-of date. That is a
+ * provenance gap and it needs a migration, so it is listed rather than fixed
+ * here. Their absence from the row below is correct and deliberate.
+ */
+interface AcceptedTradeRow {
+  id?: string
+  portfolio_id: string
+  asset_id: string
+  action: string
+  sizing_input?: string | null
+  sizing_spec?: unknown
+  target_weight?: number | null
+  target_shares?: number | null
+  delta_weight?: number | null
+  delta_shares?: number | null
+  notional_value?: number | null
+  price_at_acceptance?: number | null
+  source: string
+  decision_request_id?: string | null
+  lab_variant_id?: string | null
+  trade_queue_item_id?: string | null
+  proposal_id?: string | null
+  accepted_by: string
+  acceptance_note?: string | null
+  execution_status?: string
+  execution_started_at?: string | null
+  execution_completed_at?: string | null
+  executed_by?: string | null
+  execution_note?: string | null
+  reconciliation_status?: string
+  reconciled_at?: string | null
+  reconciliation_detail?: unknown
+  sort_order?: number | null
+  created_at?: string
+  updated_at?: string
+  is_active?: boolean
+  reverted_at?: string | null
+  reverted_by?: string | null
+  revert_reason?: string | null
+  batch_id?: string | null
+  last_activity_at?: string
+  staleness_flagged_at?: string | null
+  corrects_accepted_trade_id?: string | null
+  execution_expected_by?: string | null
+}
+
+interface AcceptedTradeTables {
+  accepted_trades: AcceptedTradeRow
+}
+
+/**
+ * The write client for this table. Reads still go through `supabase`: a
+ * `TRADE_SELECT` join shape is not a row of this table and typing it here
+ * would be claiming something untrue.
+ */
+const db = typedClient<AcceptedTradeTables>(supabase)
+
 const TRADE_SELECT = `
   *,
   asset:assets(id, symbol, company_name, sector),
@@ -347,7 +425,7 @@ export async function createAcceptedTrade(
   // Throws `UnusablePriceError`, naming the asset and the reason.
   assertTradePriceIsBookable(input)
 
-  const { data, error } = await supabase
+  const { data, error } = await db
     .from('accepted_trades')
     .insert({
       portfolio_id: input.portfolio_id,
@@ -372,7 +450,7 @@ export async function createAcceptedTrade(
       corrects_accepted_trade_id: input.corrects_accepted_trade_id ?? null,
       execution_expected_by: input.execution_expected_by ?? null,
     })
-    .select(TRADE_SELECT)
+    .select<AcceptedTradeWithJoins[]>(TRADE_SELECT)
     .single()
 
   /*
@@ -635,11 +713,11 @@ async function finalizeTradeForHoldingsSource(
       }
     }
 
-    const { data: updated, error: updateError } = await supabase
+    const { data: updated, error: updateError } = await db
       .from('accepted_trades')
       .update(updates)
       .eq('id', trade.id)
-      .select(TRADE_SELECT)
+      .select<AcceptedTradeWithJoins[]>(TRADE_SELECT)
       .single()
 
     if (updateError || !updated) {
@@ -816,14 +894,14 @@ export async function updateAcceptedTradeSizing(
     .eq('id', id)
     .single()
 
-  const { data, error } = await supabase
+  const { data, error } = await db
     .from('accepted_trades')
     .update({
       ...updates,
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
-    .select(TRADE_SELECT)
+    .select<AcceptedTradeWithJoins[]>(TRADE_SELECT)
     .single()
 
   if (error) throw error
@@ -901,7 +979,7 @@ export async function revertAcceptedTrade(
 
   // Soft-delete the trade and clear its reconciliation status — the trade
   // no longer represents a decision so stale recon state would be misleading.
-  const { error } = await supabase
+  const { error } = await db
     .from('accepted_trades')
     .update({
       is_active: false,
