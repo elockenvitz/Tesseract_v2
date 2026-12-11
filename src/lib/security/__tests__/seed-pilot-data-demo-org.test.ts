@@ -578,6 +578,16 @@ describe('handler creates nothing before the demo gate', () => {
   })
 
   it('removes research rows during teardown', () => {
-    expect(src).toContain('deleteResearchRows(admin, organization_id, demoUserIds)')
+    /*
+     * Deliberately NOT pinned to the client's identifier.
+     *
+     * This read `toContain('deleteResearchRows(admin, organization_id,
+     * demoUserIds)')` and broke when the handler gained a typed client and
+     * the raw one was renamed `rawAdmin` -- a pure rename, with the teardown
+     * behaviour untouched. The property worth asserting is that teardown
+     * passes the org and the demo user ids to `deleteResearchRows`, not which
+     * local variable holds the client.
+     */
+    expect(src).toMatch(/deleteResearchRows\(\s*(\/\/[^\n]*\n\s*)*\w+,\s*organization_id,\s*demoUserIds\s*\)/)
   })
 })

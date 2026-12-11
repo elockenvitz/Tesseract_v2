@@ -16,6 +16,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { requirePublishableKey } from '../_shared/publishable-key.ts'
+import { typedClient } from '../_shared/supabase-typed.ts'
 import { authorizeSeedRequest } from './authorize.ts'
 import {
   DEMO_ORGANIZATION_NAME,
@@ -24,6 +25,329 @@ import {
   isSeatPasswordAcceptable,
 } from './demo-org.ts'
 import { deleteResearchRows, seedResearch } from './seed-research.ts'
+
+// ============================================================================
+// The columns these tables actually have, so the writes are checked
+// ============================================================================
+//
+// `createClient(url, key)` with no schema generic resolves the row type for
+// every table to `never`, so every payload below was checked against `never`
+// -- which checks nothing -- and every property read off a result was a
+// diagnostic. All 30 of this file's entries in
+// `docs/audit/edge-diagnostics-baseline.json` are that one cause.
+//
+// Transcribed from `information_schema.columns` on production 2026-12-11. A
+// column is optional here when the database gives it a default or allows
+// NULL; the ones that are neither are required, so an insert that omits one
+// now fails to compile rather than failing at runtime.
+//
+// Enum columns are typed `string` rather than re-declared. Duplicating
+// `trade_stage`'s vocabulary in a second place is how three competing stage
+// vocabularies happened, and this contract's job is the column NAME and its
+// nullability.
+//
+// DELIBERATELY ABSENT from `AcceptedTradeRow`: `price_basis`, `price_as_of`
+// and `price_gated`. `20261211170000_accepted_trade_price_provenance.sql`
+// adds them and it is NOT APPLIED, so a seeder that sent them would fail with
+// PGRST204. When that migration runs, add them here.
+
+interface OrganizationRow {
+  id?: string
+  name: string
+  slug: string
+  description?: string | null
+  logo_url?: string | null
+  settings?: unknown
+  created_at?: string
+  updated_at?: string
+  onboarding_policy?: string
+}
+
+interface UserRow {
+  id: string
+  email?: string | null
+  created_at?: string
+  updated_at?: string
+  first_name?: string | null
+  last_name?: string | null
+  coverage_admin?: boolean | null
+  is_active?: boolean | null
+  user_type?: string | null
+  full_name?: string | null
+  current_organization_id?: string | null
+  timezone?: string | null
+  is_pilot_user?: boolean
+  pilot_progress?: unknown
+}
+
+interface OrganizationMembershipRow {
+  id?: string
+  organization_id: string
+  user_id: string
+  role_id?: string | null
+  is_org_admin?: boolean | null
+  title?: string | null
+  status?: string | null
+  joined_at?: string | null
+  created_at?: string
+  updated_at?: string
+  suspended_at?: string | null
+  suspended_by?: string | null
+  suspension_reason?: string | null
+  expires_at?: string | null
+  role?: string
+}
+
+interface PortfolioTeamRow {
+  id?: string
+  portfolio_id: string
+  user_id: string
+  role: string
+  created_at?: string
+  focus?: string | null
+  source_team_node_id?: string | null
+}
+
+interface AssetRow {
+  id?: string
+  symbol: string
+  company_name: string
+  sector?: string | null
+  priority?: string | null
+  process_stage?: string | null
+  created_at?: string
+  updated_at?: string
+  created_by?: string | null
+  thesis?: string | null
+  where_different?: string | null
+  risks_to_thesis?: string | null
+  workflow_id?: string | null
+  completeness?: number | null
+  industry?: string | null
+  country?: string | null
+  exchange?: string | null
+  market_cap?: number | null
+  quick_note?: string | null
+  quick_note_updated_at?: string | null
+  thesis_references?: unknown
+  current_price?: number | null
+  asset_type?: string | null
+  currency?: string | null
+  isin?: string | null
+  figi?: string | null
+  mic?: string | null
+  identity_source?: string | null
+  lifecycle_status?: string | null
+  current_symbol?: string | null
+  lifecycle_checked_at?: string | null
+  lifecycle_note?: string | null
+  security_id?: string | null
+  listing_effective_from?: string | null
+}
+
+interface TradeQueueItemRow {
+  id?: string
+  portfolio_id?: string | null
+  asset_id: string
+  action?: string | null
+  proposed_shares?: number | null
+  proposed_weight?: number | null
+  target_price?: number | null
+  urgency?: string | null
+  status?: string | null
+  priority?: number | null
+  rationale?: string | null
+  created_by?: string | null
+  created_at?: string
+  updated_at?: string | null
+  stage: string
+  outcome?: string | null
+  outcome_at?: string | null
+  outcome_by?: string | null
+  outcome_note?: string | null
+  visibility_tier?: string | null
+  thesis_text?: string | null
+  organization_id?: string | null
+  assigned_to?: string | null
+  conviction?: string | null
+  time_horizon?: string | null
+  stage_changed_at?: string | null
+  context_tags?: unknown
+  origin_type?: string | null
+  origin_route?: string | null
+  origin_metadata?: unknown
+  collaborators?: unknown
+  research_depth?: number | null
+  catalyst_clarity?: number | null
+  deleted_at?: string | null
+  deleted_by?: string | null
+  expires_at?: string | null
+  revisit_at?: string | null
+  alert_at?: string | null
+  archived_at?: string | null
+  approved_by?: string | null
+  approved_at?: string | null
+  executed_at?: string | null
+  pair_trade_id?: string | null
+  pair_leg_type?: string | null
+  pair_id?: string | null
+  sharing_visibility?: string | null
+  previous_state?: unknown
+  stop_loss?: number | null
+  take_profit?: number | null
+  decision_outcome?: string | null
+  decision_reason?: string | null
+  decided_by?: string | null
+  decided_at?: string | null
+  deferred_until?: string | null
+  origin_entity_type?: string | null
+  origin_entity_id?: string | null
+  stage_migrated_from?: string | null
+}
+
+interface TradeLabRow {
+  id?: string
+  portfolio_id: string
+  name?: string
+  description?: string | null
+  settings?: unknown
+  legacy_simulation_id?: string | null
+  created_at?: string
+  updated_at?: string
+  created_by?: string | null
+}
+
+interface LabVariantRow {
+  id?: string
+  lab_id: string
+  view_id?: string | null
+  trade_queue_item_id?: string | null
+  asset_id: string
+  portfolio_id: string
+  action: string
+  sizing_input: string
+  sizing_spec?: unknown
+  computed?: unknown
+  direction_conflict?: unknown
+  below_lot_warning?: boolean
+  current_position?: unknown
+  active_weight_config?: unknown
+  notes?: string | null
+  sort_order?: number
+  touched_in_lab_at?: string | null
+  created_at?: string
+  updated_at?: string
+  created_by?: string | null
+  visibility_tier?: string
+  deleted_at?: string | null
+  proposal_id?: string | null
+  decision_request_id?: string | null
+}
+
+interface SimulationTradeRow {
+  id?: string
+  simulation_id: string
+  trade_queue_item_id?: string | null
+  asset_id: string
+  action?: string
+  shares?: number | null
+  weight?: number | null
+  price?: number | null
+  sort_order?: number | null
+  created_at?: string
+  updated_at?: string
+  view_id?: string | null
+  lab_id?: string | null
+  notes?: string | null
+  tags?: readonly string[] | null
+  last_autosave_at?: string | null
+  autosave_version?: number
+  created_by?: string | null
+  updated_by?: string | null
+  visibility_tier?: string
+  deleted_at?: string | null
+}
+
+interface DecisionRequestRow {
+  id?: string
+  trade_queue_item_id: string
+  requested_by: string
+  portfolio_id: string
+  urgency?: string
+  context_note?: string | null
+  status?: string
+  reviewed_by?: string | null
+  reviewed_at?: string | null
+  created_at?: string
+  updated_at?: string
+  decision_note?: string | null
+  deferred_until?: string | null
+  sizing_weight?: number | null
+  sizing_shares?: number | null
+  sizing_mode?: string | null
+  proposal_id?: string | null
+  submission_snapshot?: unknown
+  requested_action?: string | null
+  deferred_trigger?: unknown
+  accepted_trade_id?: string | null
+  proposal_version_id?: string | null
+}
+
+interface AcceptedTradeRow {
+  id?: string
+  portfolio_id: string
+  asset_id: string
+  action: string
+  sizing_input?: string | null
+  sizing_spec?: unknown
+  target_weight?: number | null
+  target_shares?: number | null
+  delta_weight?: number | null
+  delta_shares?: number | null
+  notional_value?: number | null
+  price_at_acceptance?: number | null
+  source: string
+  decision_request_id?: string | null
+  lab_variant_id?: string | null
+  trade_queue_item_id?: string | null
+  proposal_id?: string | null
+  accepted_by: string
+  acceptance_note?: string | null
+  execution_status?: string
+  execution_started_at?: string | null
+  execution_completed_at?: string | null
+  executed_by?: string | null
+  execution_note?: string | null
+  reconciliation_status?: string
+  reconciled_at?: string | null
+  reconciliation_detail?: unknown
+  sort_order?: number | null
+  created_at?: string
+  updated_at?: string
+  is_active?: boolean
+  reverted_at?: string | null
+  reverted_by?: string | null
+  revert_reason?: string | null
+  batch_id?: string | null
+  last_activity_at?: string
+  staleness_flagged_at?: string | null
+  corrects_accepted_trade_id?: string | null
+  execution_expected_by?: string | null
+}
+
+interface PilotTables {
+  organizations: OrganizationRow
+  users: UserRow
+  organization_memberships: OrganizationMembershipRow
+  portfolio_team: PortfolioTeamRow
+  assets: AssetRow
+  trade_queue_items: TradeQueueItemRow
+  trade_labs: TradeLabRow
+  lab_variants: LabVariantRow
+  simulation_trades: SimulationTradeRow
+  decision_requests: DecisionRequestRow
+  accepted_trades: AcceptedTradeRow
+}
 
 // ============================================================================
 // CORS
@@ -232,7 +556,19 @@ serve(async (req: Request) => {
 // Seed Handler
 // ============================================================================
 
-async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeof createClient>) {
+async function handleSeed(
+  body: Record<string, unknown>,
+  rawAdmin: ReturnType<typeof createClient>,
+) {
+  /*
+   * `admin` is the TYPED view of the same client, so every `.from(...)` below
+   * is checked against the row shapes declared at the top of this file. The
+   * raw client stays reachable as `rawAdmin` for the two things the contract
+   * deliberately does not cover: `auth.admin.*`, which is not a table, and a
+   * `.from(table)` where the table name is a runtime string -- a typed client
+   * refusing that is correct, not a limitation.
+   */
+  const admin = typedClient<PilotTables>(rawAdmin)
   const { organization_id, portfolio_id, include_research } = body as {
     organization_id?: string
     portfolio_id?: string
@@ -301,7 +637,7 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
 
   // Check if any existing members are demo users
   if (existingIds.length > 0) {
-    const { data: existingDemoUsers } = await admin.auth.admin.listUsers()
+    const { data: existingDemoUsers } = await rawAdmin.auth.admin.listUsers()
     const demoUsersAlready = existingDemoUsers?.users?.filter(
       u => u.app_metadata?.is_demo_user && existingIds.includes(u.id)
     )
@@ -394,7 +730,7 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
       },
     }
 
-    const created = await admin.auth.admin.createUser({
+    const created = await rawAdmin.auth.admin.createUser({
       password: seatPassword,
       email,
       email_confirm: true,
@@ -404,7 +740,7 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
     if (!created.error) return created.data.user.id
 
     // Not a collision: a real failure, and it should still stop the run.
-    const { data: listed, error: listErr } = await admin.auth.admin.listUsers()
+    const { data: listed, error: listErr } = await rawAdmin.auth.admin.listUsers()
     if (listErr) {
       throw new Error(
         `Failed to create ${demoRole} seat (${created.error.message}) and could not `
@@ -429,7 +765,7 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
       )
     }
 
-    const updated = await admin.auth.admin.updateUserById(existing.id, {
+    const updated = await rawAdmin.auth.admin.updateUserById(existing.id, {
       password: seatPassword,
       email_confirm: true,
       ...metadata,
@@ -792,7 +1128,10 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
     )
 
     research = await seedResearch(
-      admin,
+      // `rawAdmin`: `seed-research.ts` declares its own parameter type and
+      // owns its own tables. Handing it the typed view would make this file's
+      // row declarations its contract, which they are not.
+      rawAdmin,
       organization_id,
       portfolio_id,
       { analyst: analystId, pm: pmId, cio: cioId },
@@ -828,7 +1167,13 @@ async function handleSeed(body: Record<string, unknown>, admin: ReturnType<typeo
 // Cleanup Handler — Remove all demo data for an org
 // ============================================================================
 
-async function handleCleanup(body: Record<string, unknown>, admin: ReturnType<typeof createClient>) {
+async function handleCleanup(
+  body: Record<string, unknown>,
+  rawAdmin: ReturnType<typeof createClient>,
+) {
+  // See `handleSeed`: `admin` is the typed view, `rawAdmin` is kept for
+  // `auth.admin.*` and for the dynamic-table purge below.
+  const admin = typedClient<PilotTables>(rawAdmin)
   const { organization_id } = body as { organization_id?: string }
 
   if (!organization_id) {
@@ -839,7 +1184,7 @@ async function handleCleanup(body: Record<string, unknown>, admin: ReturnType<ty
   }
 
   // Find demo users for this org via app_metadata
-  const { data: allUsers } = await admin.auth.admin.listUsers()
+  const { data: allUsers } = await rawAdmin.auth.admin.listUsers()
   const demoUsers = allUsers?.users?.filter(
     u => u.app_metadata?.is_demo_user && u.app_metadata?.demo_org_id === organization_id
   ) || []
@@ -870,7 +1215,8 @@ async function handleCleanup(body: Record<string, unknown>, admin: ReturnType<ty
     carries that stamp this function returned 0 above and never reaches
     this line. A non-demo organization therefore has no reachable rows.
   */
-  await deleteResearchRows(admin, organization_id, demoUserIds)
+  // `rawAdmin`, for the same reason as `seedResearch` above.
+  await deleteResearchRows(rawAdmin, organization_id, demoUserIds)
 
   /*
    * ── Every one of these used to be unchecked, and then the auth user was
@@ -896,7 +1242,11 @@ async function handleCleanup(body: Record<string, unknown>, admin: ReturnType<ty
     table: string,
     column: string,
   ): Promise<void> => {
-    const { error } = await admin.from(table).delete().in(column, demoUserIds)
+    // `rawAdmin`, because `table` is a runtime string. A typed client cannot
+    // check a table name it does not know at compile time, and should not
+    // pretend to -- the purge list is asserted by
+    // `scripts/__tests__/seed-pilot-teardown.test.mjs` instead.
+    const { error } = await rawAdmin.from(table).delete().in(column, demoUserIds)
     if (error) deleteFailures.push(`${table}.${column}: ${error.message}`)
   }
 
@@ -928,7 +1278,7 @@ async function handleCleanup(body: Record<string, unknown>, admin: ReturnType<ty
   // Delete auth users. Only reached when every row above is gone.
   const authFailures: string[] = []
   for (const userId of demoUserIds) {
-    const { error } = await admin.auth.admin.deleteUser(userId)
+    const { error } = await rawAdmin.auth.admin.deleteUser(userId)
     if (error) authFailures.push(`${userId}: ${error.message}`)
   }
 
