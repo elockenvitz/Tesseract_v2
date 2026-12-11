@@ -11,8 +11,13 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { TabStateManager } from '../../lib/tabStateManager'
 import { useOrganization } from '../../contexts/OrganizationContext'
 import { currentHoldings } from '../../lib/portfolio/currentHoldings'
-import { assetsOf, bookFor, positionsByAsset } from '../../lib/portfolio/book-marks'
-import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
+import {
+  bookFor,
+  bookReliability,
+  fetchBookMarks,
+  marksAssetsOf,
+  positionsByAsset,
+} from '../../lib/portfolio/book-marks'
 import { fetchAssetOverlays, applyAssetOverlay } from '../../lib/research/asset-overlay'
 import { logOrgActivity } from '../../lib/org-activity-log'
 import { getUserDisplayName } from '../portfolio/tabs/portfolio-tab-types'
@@ -209,10 +214,23 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
    * page: `markFor` falls back and reports the origin, so the figure stays
    * truthful about what it is.
    */
-  const { data: closes } = useQuery({
-    queryKey: ['portfolio-holdings-closes', portfolio.id, (holdings ?? []).length],
+  /*
+   * `fetchBookMarks`, not `fetchLatestClosesForAssets`.
+   *
+   * This read asked only for closes, so this page never consulted the
+   * corporate-action registry at all. `holdings.ts` then saw `undefined` for
+   * `unappliedEvents` and read it as "no verified event stands in the way",
+   * which left the safeguard inert on the one surface that shows a book its
+   * positions.
+   *
+   * `fetchBookMarks` asks for both on ONE clock reading and reports whether
+   * the registry answered. That flag is the difference between "nothing is
+   * outstanding" and "nothing is known", and the two must not render alike.
+   */
+  const { data: marks } = useQuery({
+    queryKey: ['portfolio-holdings-marks', portfolio.id, (holdings ?? []).length],
     enabled: !!holdings?.length,
-    queryFn: () => fetchLatestClosesForAssets(assetsOf(holdings)).catch(() => null),
+    queryFn: () => fetchBookMarks(marksAssetsOf(holdings)).catch(() => null),
   })
 
   /*
@@ -225,8 +243,31 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
    */
   const book = useMemo(() => {
     if (!holdings?.length) return null
-    return bookFor(portfolio.id, holdings, { closes, now: Date.now() })
-  }, [holdings, closes, portfolio.id])
+    /*
+     * `marks.now` rather than a fresh `Date.now()`: the marks were read at
+     * one instant and the book must be valued at that same instant, or a
+     * price age is measured against a clock the mark never saw.
+     */
+    return bookFor(portfolio.id, holdings, {
+      closes: marks?.closes ?? null,
+      unappliedEvents: marks?.unappliedEvents ?? null,
+      now: marks?.now ?? Date.now(),
+    })
+  }, [holdings, marks, portfolio.id])
+
+  /*
+   * How much the figures on this page can be trusted, derived ONCE and handed
+   * to every tab.
+   *
+   * Derived here rather than per tab so the overview and the positions tab
+   * cannot disagree. A corporate-action warning that shows on one tab and not
+   * another is worse than none, because the reader learns that the absence of
+   * a warning means nothing.
+   */
+  const reliability = useMemo(
+    () => bookReliability(book, { registryOk: marks?.registryOk === true }),
+    [book, marks],
+  )
 
   const bookPositions = useMemo(() => positionsByAsset(book), [book])
 
@@ -650,6 +691,7 @@ export function PortfolioTab({ portfolio, onNavigate }: PortfolioTabProps) {
               sortDirection={sortDirection}
               onSort={handleSort}
               onNavigate={onNavigate}
+              reliability={reliability}
             />
           )}
 

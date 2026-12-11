@@ -30,6 +30,10 @@
 import { buildBook, type Book, type BookMarks, type HoldingRow, type Position } from './holdings'
 import { fetchLatestClosesForAssets, type ClosesLookupRow } from '../market-data/latest-closes'
 import { fetchUnappliedEvents } from '../market-data/unapplied-events'
+import {
+  assessValuationReliability,
+  type ValuationReliability,
+} from './valuation-reliability'
 
 /*
  * ── Why the input types are loose here ──────────────────────────────────────
@@ -63,6 +67,16 @@ export interface RawBookMarks {
    * where a safeguard goes to die.
    */
   unappliedEvents?: ReadonlySet<string> | null
+  /**
+   * Whether the registry answered, carried so a surface holding only
+   * `RawBookMarks` can still assess reliability.
+   *
+   * **Absent means UNKNOWN, which `bookReliability` treats as `false`.** It
+   * does NOT mean the registry succeeded. An optional flag defaulting to
+   * "fine" is how the original defect would come back in one keystroke: a
+   * caller that forgot to pass it would silently report a verified book.
+   */
+  registryOk?: boolean
 }
 
 function narrowRows(rows: readonly RawHoldingRow[] | null | undefined): readonly HoldingRow[] {
@@ -218,6 +232,25 @@ export function bookFor(
   marks: RawBookMarks = {},
 ): Book {
   return buildBook(portfolioId, narrowRows(rows), narrowMarks(marks))
+}
+
+/**
+ * How much a book's valuation can be trusted, from the book and the marks
+ * the caller already holds.
+ *
+ * Lives here rather than being re-derived per surface for the same reason
+ * `bookFor` does: every site that computed its own answer is a site that can
+ * disagree with the others. A corporate-action warning that appears on the
+ * positions tab and not on the overview is worse than none, because the
+ * reader learns the absence of a warning means nothing.
+ *
+ * An absent `registryOk` is read as `false`. See `RawBookMarks.registryOk`.
+ */
+export function bookReliability(
+  book: Book | null | undefined,
+  marks: RawBookMarks = {},
+): ValuationReliability {
+  return assessValuationReliability({ book, registryOk: marks.registryOk === true })
 }
 
 /**
