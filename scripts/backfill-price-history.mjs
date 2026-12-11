@@ -59,6 +59,7 @@ import {
   REFRESH_SOURCES,
   REFRESH_SQL,
 } from './lib/refresh-population.mjs'
+import { collectStoredDates, missingDates } from './lib/price-cache-write.mjs'
 
 const APPLY = process.argv.includes('--apply')
 const RANGE = (process.argv.find(a => a.startsWith('--range=')) ?? '--range=1y').split('=')[1]
@@ -296,16 +297,74 @@ async function upsert(rows) {
       on conflict do nothing`)
     return
   }
-  // `resolution=ignore-duplicates` with NO `on_conflict` parameter makes
-  // PostgREST emit a bare `ON CONFLICT DO NOTHING`, which infers nothing and
-  // therefore cannot be broken by a change to which index enforces uniqueness.
+  // ── `resolution=ignore-duplicates` does NOT mean "no conflict target" ───
+  //
+  // That is what this said, and it was wrong. MEASURED: run 48770847230 on
+  // 2026-12-11T11:12 UTC, on a commit that already carried the
+  // target-removal fix, failed on its very first write:
+  //
+  //   409 {"code":"23505","details":"Key (symbol, date,
+  //        COALESCE(price_basis, 'unknown'::text))=(A, 2025-12-11, unknown)
+  //        already exists.", "message":"duplicate key value violates unique
+  //        constraint \"price_history_cache_symbol_date_basis_key\""}
+  //
+  // So PostgREST does not emit a bare `ON CONFLICT DO NOTHING` when the
+  // parameter is absent; the duplicate reached the index and raised. The
+  // whole batch is rejected with it, which is why one already-stored close
+  // killed a 205-symbol run at the first symbol.
+  //
+  // I am not naming a different target, because there is no column list that
+  // can name an index whose third key is an expression. The duplicate is
+  // removed BEFORE the insert instead -- see `missingDates()`. A conflict
+  // clause is then not load-bearing, and the per-row fallback below exists
+  // only for the narrow race where something else inserts the same
+  // (symbol, date) between the read and the write.
   const r = await rest('price_history_cache', {
     method: 'POST',
-    headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+    headers: { Prefer: 'return=minimal' },
     body: JSON.stringify(rows),
   })
-  if (!r.ok) throw new Error(`write failed: ${r.status} ${await r.text()}`)
+  if (r.ok) return
+
+  const body = await r.text()
+  if (!body.includes('23505')) throw new Error(`write failed: ${r.status} ${body}`)
+
+  // Lost the race on at least one row. Insert the rest individually so one
+  // collision costs one row rather than the chunk.
+  let raced = 0
+  for (const row of rows) {
+    const one = await rest('price_history_cache', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify([row]),
+    })
+    if (one.ok) continue
+    const oneBody = await one.text()
+    if (oneBody.includes('23505')) {
+      raced += 1
+      continue
+    }
+    throw new Error(`write failed: ${one.status} ${oneBody}`)
+  }
+  if (raced > 0) console.log(`  (${raced} row(s) already present, inserted concurrently)`)
 }
+
+/**
+ * The dates this symbol already has stored, so they are never offered twice.
+ * The decision itself lives in `./lib/price-cache-write.mjs`, which records
+ * why it is a decision rather than a conflict clause.
+ */
+const storedDates = (symbol, fromDate, toDate) =>
+  collectStoredDates(
+    async path => {
+      const r = await rest(path)
+      if (!r.ok) throw new Error(`read failed: ${r.status} ${(await r.text()).slice(0, 200)}`)
+      return r.json()
+    },
+    symbol,
+    fromDate,
+    toDate,
+  )
 
 /**
  * How many rows the table holds right now.
@@ -348,6 +407,8 @@ const main = async () => {
   let fetched = 0
   let offered = 0
   let heldBack = 0
+  /** Settled bars the table already had, so they were never sent. */
+  let alreadyStored = 0
   const failures = []
   /**
    * Symbols the provider answered for, with history that stops well short of
@@ -399,12 +460,25 @@ const main = async () => {
     const { settled, withheld } = partitionSettled(rows, NOW)
     heldBack += withheld.length
 
+    // Only the dates that are not stored yet. The table's unique key is an
+    // EXPRESSION index, which no PostgREST conflict target can name, so the
+    // duplicate is removed here rather than tolerated by the database. Run
+    // 48770847230 is what happens without this: one already-stored close
+    // returned 23505 and took the whole 205-symbol run with it.
+    let toWrite = settled
     if (APPLY && settled.length > 0) {
+      const dates = settled.map(r => r.date).sort()
+      const stored = await storedDates(symbol, dates[0], dates[dates.length - 1])
+      toWrite = missingDates(settled, stored)
+      alreadyStored += settled.length - toWrite.length
+    }
+
+    if (APPLY && toWrite.length > 0) {
       // Chunked: a 500-name book at 251 days is 125k rows in one body.
       // 150, not 500: the Management API gateway 502s on larger statements.
       const CHUNK = USE_MGMT ? 150 : 500
-      for (let i = 0; i < settled.length; i += CHUNK) {
-        await upsert(settled.slice(i, i + CHUNK))
+      for (let i = 0; i < toWrite.length; i += CHUNK) {
+        await upsert(toWrite.slice(i, i + CHUNK))
         // Paced. The Management API throttles aggressively and a backfill that
         // trips it repeatedly is slower than one that never does.
         if (USE_MGMT) await new Promise(r => setTimeout(r, 400))
@@ -424,6 +498,7 @@ const main = async () => {
   console.log(`bars offered to the database  : ${offered}`)
   console.log(`bars withheld (unsettled)     : ${heldBack}`)
   if (APPLY) {
+    console.log(`bars already stored, not sent : ${alreadyStored}`)
     console.log(`rows in table after           : ${after ?? 'unreadable'}`)
     console.log(`rows NEWLY INSERTED           : ${inserted ?? 'unmeasurable'}`)
   }
