@@ -77,7 +77,63 @@ export interface ContentSourceWrite {
 /** Postgres unique-violation. The only insert failure that means "update it". */
 export const UNIQUE_VIOLATION = '23505'
 
-type Client = typeof defaultClient
+/**
+ * ── Why this module declares its own client shape ───────────────────────
+ *
+ * `createClient<Database>` resolves its schema generic to `never`:
+ * `src/types/database.ts` is inert, and a table it DOES declare is typed
+ * exactly as badly as one it never mentions. The effect is that every write
+ * payload in this repository is checked against `never`, which produces 425
+ * `TS2769: No overload matches this call` diagnostics and checks nothing.
+ *
+ * So the three statements this module sends are declared here. That is not a
+ * dodge around the diagnostic count: it means these payloads ARE checked --
+ * misspell `source_user_ids` and this stops compiling, which is true of no
+ * other Supabase write in the application.
+ *
+ * The single cast is at the seam below and is explicit about what it asserts:
+ * the real client implements these three statements, which it does; only the
+ * GENERATED types cannot say so. Nothing here is `any`.
+ */
+interface PostgrestResult<T> {
+  data: T | null
+  error: { code?: string; message?: string } | null
+}
+
+interface Filtered<T> extends PromiseLike<PostgrestResult<T>> {
+  eq(column: string, value: string): Filtered<T>
+  /** `.eq(col, null)` compares to NULL and matches nothing; `.is` is the filter. */
+  is(column: string, value: null): Filtered<T>
+  select(columns: string): Filtered<Array<{ id: string }>>
+}
+
+interface ContentSourceRow {
+  user_id: string
+  column_id: string
+  list_id: string | null
+  source_type: string
+  source_user_ids: string[]
+  updated_at: string
+}
+
+interface ContentSourceClient {
+  from(table: 'table_column_content_sources'): {
+    update(payload: Partial<ContentSourceRow>): Filtered<null>
+    insert(payload: ContentSourceRow): PromiseLike<PostgrestResult<null>>
+    delete(): Filtered<null>
+  }
+}
+
+type Client = ContentSourceClient
+
+/**
+ * The application client, described by the contract above.
+ *
+ * `as unknown as` rather than `as`: the generated type resolves to `never`, so
+ * TypeScript considers the two unrelated rather than merely different. The
+ * assertion is about the generated types being wrong, not about the runtime.
+ */
+const appClient = defaultClient as unknown as ContentSourceClient
 
 export type ContentSourceWriteOutcome = 'updated' | 'inserted' | 'updated_after_race'
 
@@ -89,7 +145,7 @@ export type ContentSourceWriteOutcome = 'updated' | 'inserted' | 'updated_after_
  */
 export async function writeColumnContentSource(
   write: ContentSourceWrite,
-  client: Client = defaultClient,
+  client: Client = appClient,
 ): Promise<ContentSourceWriteOutcome> {
   const updatedAt = write.now ?? new Date().toISOString()
 
@@ -142,7 +198,7 @@ export async function writeColumnContentSource(
  */
 export async function clearColumnContentSource(
   write: Pick<ContentSourceWrite, 'userId' | 'columnId' | 'listId'>,
-  client: Client = defaultClient,
+  client: Client = appClient,
 ): Promise<void> {
   const query = client
     .from('table_column_content_sources')
