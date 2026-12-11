@@ -208,12 +208,6 @@
       "status": "repo_only_undeployed"
     },
     {
-      "slug": "auto-archive",
-      "verify_jwt": null,
-      "repo_path": "supabase/functions/auto-archive",
-      "status": "repo_only_undeployed"
-    },
-    {
       "slug": "holdings-api",
       "verify_jwt": null,
       "repo_path": "supabase/functions/holdings-api",

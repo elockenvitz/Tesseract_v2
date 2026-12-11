@@ -1426,8 +1426,40 @@ new regression -- today's own Deno work added four entries to it.
 
 ---
 
-## 22. `auto-archive` cannot run at all, and it is not one of the nine — `SETTLED 2026-12-11`
+## 22. `auto-archive` cannot run at all, and it is not one of the nine — `SETTLED 2026-12-11`, then `REMOVED 2026-12-11`
 
+> **UPDATE, later the same day: the function has been REMOVED, not preserved.**
+> The decision below — not deployed, preserved, enforced nondeployable — was
+> correct on the evidence it had. New evidence arrived: the only half of the
+> function that could ever have worked is a WORSE DUPLICATE of code already in
+> the repository.
+>
+> `autoArchiveDeletedTradeIdeas` in `src/lib/services/trade-idea-service.ts`
+> archives the same rows by the same rule — `trade_queue_items` in trash for
+> more than 30 days — and it records the archive properly, through the
+> `record_audit_event` SECURITY DEFINER RPC that computes `org_id` and
+> `checksum` server-side. That path demonstrably works: `audit_events` holds
+> 3,162 rows. The Edge function's audit defect was precisely that it bypassed
+> that RPC and hand-built the insert.
+>
+> So the preservation rationale — "live-data code that would work badly", kept
+> as a reference for whoever builds archiving later — no longer holds. There is
+> a better reference, it is already in the repository, and it is correct.
+>
+> The other half of the function wrote `trade_plans`, which has never existed
+> in production (confirmed again 2026-12-11). That half could not be
+> superseded, because it never worked.
+>
+> **Nothing is lost and nothing is activated.** Automatic archiving still does
+> not run: `autoArchiveDeletedTradeIdeas` has no caller and no schedule either.
+> Removing the Edge function deletes a `service_role` endpoint with a cron
+> secret that was never deployed, never called, and could not have audited its
+> own writes. If you later want scheduled archiving, the thing to schedule is
+> the service function.
+>
+> The original reasoning is kept below, unedited, because a settled decision
+> that was later reversed is more useful with both halves visible.
+>
 > **Resolved on your stated preference: not deployed, preserved, and now
 > enforced as nondeployable.** No decision is needed from you; this item is
 > left in place because the reasoning is the record.
