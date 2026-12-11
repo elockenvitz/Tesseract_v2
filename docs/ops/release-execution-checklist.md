@@ -102,11 +102,34 @@ That is correct. The registry is genuinely empty until A4.
 `price_history_cache` is **2026-12-04**; today is 2026-12-11. Four trading
 sessions are missing: Dec 7, 8, 9, 10.
 
+**The run history, which dates the outage precisely:**
+
+| Run | Result |
+|---|---|
+| 2026-12-04 10:50 UTC | success |
+| 2026-12-05 03:10 UTC | success, the last one |
+| 2026-12-08 07:18 UTC | failure |
+| 2026-12-09 06:13 UTC | failure |
+| 2026-12-10 10:00 UTC | failure |
+| 2026-12-11 11:12 UTC | failure, the most recent attempt |
+
+So the schedule never stopped firing. It has been failing every day since
+2026-12-08, which is four consecutive silent failures.
+
 **Root cause, found and fixed:** a PostgREST `on_conflict` named an
 expression index, which it cannot do. The upsert silently degraded to a
 plain insert and raised a duplicate-key error on the first already-stored
-row, which killed all 205 symbols. **The fix is merged at `eb024480` and
-has never run** — it landed at 13:40 UTC and the last attempt was 11:12 UTC.
+row, which killed all 205 symbols.
+
+**The fix is merged at `eb024480` and has never run.** It landed on main at
+**2026-12-11 13:40 UTC**; the last attempt was **11:12 UTC**, two and a
+half hours earlier. So every failure in the table above predates the fix,
+and none of them is evidence about whether it works.
+
+This is the one claim in this file that most deserves checking, because
+"the fix is in and it is still broken" and "the fix has not run yet" look
+identical from the failure list. The timestamps are the only thing that
+separates them.
 
 ```
 gh workflow run ingest.yml --repo elockenvitz/Tesseract_v2
@@ -296,38 +319,69 @@ See A4. Same rule: separate approval, separate statement.
 
 # Staging, for authenticated acceptance and recording
 
-**The project exists:** `tesseract-platform-staging`, id
-`9fbcd940-f556-456d-9e8d-65dd30a4f841`, on the Free plan. **Using it adds no
-cost.**
+## There is a second Supabase project, and it is live
 
-**What I cannot do and why:** the Supabase MCP connection is scoped to the
-production project, so I cannot read or configure staging through it. Giving
-me a staging connection, or running the steps below yourself, are the two
-ways forward.
+**This corrects something CLAUDE.md states as a premise.** CLAUDE.md says
+"There is one project, `wfcebeagznzgeuyysbnt`, and it is live. There is no
+staging database." I found a second one by reading the staging frontend's
+own bundle:
 
-**What it needs before it can host an authenticated acceptance pass:**
+| | Value |
+|---|---|
+| Netlify site | `tesseract-platform-staging`, id `9fbcd940-f556-456d-9e8d-65dd30a4f841` |
+| URL | `tesseract-platform-staging.netlify.app` |
+| Deploy serving now | `6a10cc0e3bd482e44551d080`, branch `staging` |
+| Built | **2026-05-22**, commit `3dffdfa7` |
+| **Supabase project it calls** | **`pdajkwtrrjcqnjsyvyqt`**, NOT production |
+| Is that project alive? | **Yes.** `rest/v1` and `auth/v1/health` both answer **HTTP 401** |
 
-1. **Schema.** Apply the full migration set, not a subset. Staging's schema
-   is unknown to me, so the first real step is a dry-run inventory against
-   it to find out how far behind it is.
-2. **A test organization and users.** At least a PM and an analyst, because
-   Execute is PM-only and the Decision Inbox trio is role-gated. Signup is
-   currently open and unverified, so creating these is quick but it is also
-   a pilot blocker in its own right (see below).
-3. **Seed data that is not the demo corpus.** The demo corpus is largely
-   junk, and a recording made on it will show junk. `seed-pilot-data` v20
-   exists and is the right tool.
-4. **Its own env vars in a Netlify deploy context**, so the staging frontend
-   points at staging rather than production. **Note:** `localhost`
-   currently points at PRODUCTION, which is a real foot-gun for acceptance
-   testing and the reason this step matters more than it looks.
-5. **Market data.** Staging has no ingestion. For a recording, seeded closes
-   are fine; for acceptance testing of the valuation paths they must be
-   dated consistently or every weight will read as stale.
+**How I checked, and why 401 is the answer rather than a problem:** I sent
+unauthenticated requests, with no key of any kind. A 401 saying "No API key
+found in request" means DNS resolved, the project exists and its API gateway
+is running. A deleted or paused project does not answer that way.
 
-**What I would NOT do:** point staging at the production database to save
-time. There is no staging database today and production is never a
-substitute for one.
+**Why this matters more than a correction:** a staging stack already exists
+end to end, frontend and database, and it is NOT pointed at production. The
+job is therefore to find out how stale it is, not to build it. It also adds
+no cost, because both halves already exist.
+
+**What I could not determine, and will not guess:** my Supabase connection
+is scoped to the production project, so I cannot read staging's schema, its
+users, or its data. Everything below is therefore a plan, not a measurement.
+
+### Two things to deal with before anyone signs in to it
+
+1. **It is publicly reachable with no password.** `requiresPassword: false`
+   and `requiresSSOTeamLogin: false`. If you are going to put plausible
+   client-shaped data in it for a recording, turn on Netlify password
+   protection or SSO first. A staging site with realistic data and no
+   access control is the kind of thing that gets found.
+2. **The frontend is about seven months old.** Whatever its database
+   contains, the UI serving it predates essentially all of this year's
+   work, including every corporate-action safeguard.
+
+### What it needs for an authenticated acceptance pass
+
+1. **Find out how far behind the schema is.** First real step, and it needs
+   a connection I do not have: a dry-run migration inventory against
+   `pdajkwtrrjcqnjsyvyqt`. Everything else depends on the answer.
+2. **Deploy the current frontend to it.** The `staging` branch has not been
+   built since May.
+3. **A test organization with at least a PM and an analyst.** Execute is
+   PM-only and the Decision Inbox trio is role-gated, so one user cannot
+   exercise the flow that matters.
+4. **Seed data.** `seed-pilot-data` v20 is the right tool. See the book
+   comparison above before deciding what "good" seed data looks like.
+5. **Market data.** Staging has no ingestion. Seeded closes are fine for a
+   recording, but they must be dated consistently or every weight reads as
+   stale.
+
+**One foot-gun worth stating plainly:** `localhost` points at PRODUCTION.
+So "I tested it locally" is not a staging test, and local acceptance
+testing writes to the live database.
+
+**What I would not do:** point staging at the production database to save
+time. It is not pointed there today, which is a good state to preserve.
 
 ---
 
