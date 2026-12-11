@@ -140,10 +140,31 @@ describe('neither writer names a conflict target the schema cannot satisfy', () 
     expect(code).not.toMatch(/on_conflict/)
   })
 
-  it('the nightly script asks for ignore-duplicates, which needs no target', () => {
+  /*
+   * ── This assertion used to be wrong, and it is worth saying how ─────────
+   *
+   * It read `expect(code).toMatch(/resolution=ignore-duplicates/)`, on the
+   * belief that the header with no `on_conflict` parameter makes PostgREST
+   * emit a bare `ON CONFLICT DO NOTHING`. It does not. Nightly run
+   * 48770847230 on 2026-12-11T11:12 UTC, on a commit that already had the
+   * target removed, failed on its FIRST write with
+   *
+   *   409 23505  Key (symbol, date, COALESCE(price_basis,'unknown'))
+   *              =(A, 2025-12-11, unknown) already exists
+   *
+   * So this test was pinning the broken belief in place: a correct fix would
+   * have turned it red. That is the cost of asserting on source text, and it
+   * is why the replacement asserts the thing that actually has to hold -- that
+   * the writer does not depend on the database tolerating a duplicate.
+   */
+  it('the nightly script does not rely on conflict resolution at all', () => {
     const code = strip(read(SCRIPT))
-    expect(code).toMatch(/resolution=ignore-duplicates/)
+    expect(code).not.toMatch(/resolution=ignore-duplicates/)
     expect(code).not.toMatch(/resolution=merge-duplicates/)
+    // It filters instead, through the exported decision this suite drives
+    // directly in `price-cache-prefilter.test.mjs`.
+    expect(code).toMatch(/missingDates/)
+    expect(code).toMatch(/collectStoredDates|storedDates/)
   })
 
   it('the nightly script emits an untargeted ON CONFLICT on the SQL path too', () => {
@@ -159,9 +180,24 @@ describe('neither writer names a conflict target the schema cannot satisfy', () 
     expect(code).not.toMatch(/onConflict/)
   })
 
-  it('the Edge Function still ignores duplicates, so the gap-fill is unchanged', () => {
+  it('the Edge Function filters the stored dates rather than ignoring duplicates', () => {
     const code = strip(read(PROXY))
-    expect(code).toMatch(/ignoreDuplicates:\s*true/)
+    // Same correction as the nightly script: `ignoreDuplicates: true` with no
+    // target does not disable inference, so the gap-fill cannot be built on
+    // it. The function reads the stored dates for the symbol and inserts the
+    // complement.
+    expect(code).not.toMatch(/ignoreDuplicates/)
+    expect(code).not.toMatch(/\.upsert\(/)
+    expect(code).toMatch(/\.select\('date'\)/)
+    expect(code).toMatch(/\.insert\(missing\)/)
+  })
+
+  it('the Edge Function does not insert when it could not read the stored dates', () => {
+    const code = strip(read(PROXY))
+    // A failed read makes every date look like a gap. Inserting then collides
+    // on the first stored row and loses the genuinely new rows with it, so the
+    // read error must return rather than fall through.
+    expect(code).toMatch(/readError[\s\S]{0,400}?return/)
   })
 
   it('the nightly script measures the row count rather than trusting the fetch', () => {

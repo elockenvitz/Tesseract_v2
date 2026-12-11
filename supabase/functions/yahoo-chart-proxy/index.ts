@@ -45,10 +45,10 @@
  *     so verify_jwt alone would leave an open price-write endpoint, which is
  *     worse than what it replaces. Same gate as `market-events` /
  *     `market-news`, and registered the same way in `authz-registry.json`.
- *   - It writes with `ignoreDuplicates`, so an existing close is never
- *     revised, only a gap filled. Combined with the dropped INSERT policy and
- *     the absent UPDATE/DELETE policies, no browser-reachable path can change
- *     a close that is already stored.
+ *   - It writes only the dates the table does not already hold, so an existing
+ *     close is never revised, only a gap filled. Combined with the dropped
+ *     INSERT policy and the absent UPDATE/DELETE policies, no browser-reachable
+ *     path can change a close that is already stored.
  *   - It only persists what `_shared/chart-closes.ts` admits: daily bars,
  *     positive finite closes, never a date after today.
  *
@@ -132,22 +132,66 @@ async function persistDailyCloses(symbol: string, interval: string, payload: unk
     // and the `console.warn` below swallowed it. Measured: the newest row in
     // `price_history_cache` was written 2026-12-05 03:11 UTC.
     //
-    // `ignoreDuplicates: true` with no conflict target makes PostgREST emit a
-    // bare `ON CONFLICT DO NOTHING`, which infers nothing, is satisfied by any
-    // unique index, and cannot be broken again by a change to which index
-    // enforces uniqueness. The gap-fill semantics are unchanged: a
-    // (symbol, date) already stored is left exactly as it is.
-    const { error } = await admin
+    // ── `ignoreDuplicates` with no target does NOT mean "no target" ───────
+    //
+    // That is what this said, and it was wrong. The nightly writer carried the
+    // identical assumption and MEASURED it on 2026-12-11T11:12 UTC, run
+    // 48770847230, on a commit that already had the target removed:
+    //
+    //   409 23505  Key (symbol, date, COALESCE(price_basis,'unknown'))
+    //              =(A, 2025-12-11, unknown) already exists
+    //
+    // The duplicate reached the index and raised, and the whole batch went
+    // with it. Deploying this function with only the target removed would
+    // therefore have left its writes broken in a second, quieter way: every
+    // chart of a symbol with ANY stored close would fail its fill, and the
+    // `console.warn` below would have reported it as before.
+    //
+    // There is no column list that can name an index whose third key is an
+    // expression, so the duplicate is not sent. One extra read, scoped to this
+    // symbol and this date window.
+    const dates = rows.map((r) => r.date).sort()
+    const { data: storedRows, error: readError } = await admin
       .from('price_history_cache')
-      .upsert(rows, { ignoreDuplicates: true })
+      .select('date')
+      .eq('symbol', symbol)
+      .gte('date', dates[0])
+      .lte('date', dates[dates.length - 1])
+
+    if (readError) {
+      // Deliberately NOT falling through to the insert. A failed read would
+      // make every date look like a gap, and the insert would then collide on
+      // the first stored one and lose the genuinely new rows with it.
+      console.warn(
+        `[yahoo-chart-proxy] cache fill skipped for ${symbol}: could not read ` +
+        `stored dates: ${readError.message}`,
+      )
+      return
+    }
+
+    const stored = new Set((storedRows ?? []).map((r: { date: string }) => r.date))
+    const missing = rows.filter((r) => !stored.has(r.date))
+    if (missing.length === 0) return
+
+    const { error } = await admin.from('price_history_cache').insert(missing)
     if (error) {
       // Still a warning and not a failure -- the caller asked for a chart, not
       // for a cache write, and failing their request over a background fill
       // would be worse. But it now says DEAD, because "cache fill failed" read
       // as transient for five days while it was in fact permanent.
+      // A 23505 here is the narrow race: something else inserted the same
+      // (symbol, date) between the read above and this insert. That is
+      // transient and the stored close is correct either way, so it is not
+      // reported as dead. Anything else is reported as permanent, because
+      // "cache fill failed" read as transient for five days while it was in
+      // fact permanent.
+      const raced = error.code === '23505'
       console.warn(
-        `[yahoo-chart-proxy] CACHE FILL DEAD for ${symbol}; every call will fail ` +
-        `identically until this is fixed: ${error.message}`,
+        raced
+          ? `[yahoo-chart-proxy] cache fill raced for ${symbol}; a concurrent ` +
+            `writer stored the same date first: ${error.message}`
+          : `[yahoo-chart-proxy] CACHE FILL DEAD for ${symbol}; every call will ` +
+            `fail identically until this is fixed: ${error.message}`,
       )
     }
   } catch (err: any) {

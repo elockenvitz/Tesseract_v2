@@ -125,9 +125,43 @@ describe('the function source keeps the gate ahead of the privileged work', () =
     const src = await import('node:fs').then((fs) =>
       fs.readFileSync('supabase/functions/yahoo-chart-proxy/index.ts', 'utf8'))
 
-    // `ignoreDuplicates: true` is the whole safety property. Without it this
-    // path could overwrite the nightly job's canonical closes.
-    expect(src).toMatch(/\.from\('price_history_cache'\)[\s\S]{0,200}ignoreDuplicates: true/)
+    /*
+     * ── This used to assert `ignoreDuplicates: true`, and was wrong ───────
+     *
+     * The safety property is real -- this path must never overwrite the
+     * nightly job's canonical closes -- but `ignoreDuplicates: true` is not
+     * what delivers it. With no conflict target PostgREST does NOT emit a
+     * bare `ON CONFLICT DO NOTHING`: the duplicate reaches the index and
+     * raises. Measured on the nightly writer, which carried the identical
+     * assumption -- run 48770847230, 2026-12-11T11:12 UTC,
+     * `409 23505  Key (symbol, date, COALESCE(price_basis,'unknown'))
+     * =(A, 2025-12-11, unknown) already exists`.
+     *
+     * So this assertion was holding the broken form in place. The property is
+     * now delivered by not sending the duplicate at all: read the stored
+     * dates for the symbol, insert the complement. Asserted three ways --
+     * nothing revises, the read happens, and only the complement is written.
+     */
+    expect(src).not.toMatch(/\.upsert\(/)
+    expect(src).not.toMatch(/\.update\(/)
+    expect(src).toMatch(/\.from\('price_history_cache'\)[\s\S]{0,300}\.select\('date'\)/)
+    expect(src).toMatch(/const missing = rows\.filter/)
+    expect(src).toMatch(/\.insert\(missing\)/)
+  })
+
+  it('does not insert when it could not read what is already stored', async () => {
+    const src = await import('node:fs').then((fs) =>
+      fs.readFileSync('supabase/functions/yahoo-chart-proxy/index.ts', 'utf8'))
+
+    // A failed read makes every date look like a gap. Inserting then collides
+    // on the first stored row and loses the genuinely new rows with it, so the
+    // read error must return rather than fall through to the insert.
+    const readErrorAt = src.indexOf('if (readError)')
+    const insertAt = src.indexOf('.insert(missing)')
+
+    expect(readErrorAt).toBeGreaterThan(-1)
+    expect(insertAt).toBeGreaterThan(readErrorAt)
+    expect(src.slice(readErrorAt, insertAt)).toMatch(/return/)
   })
 })
 
