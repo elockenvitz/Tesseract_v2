@@ -606,7 +606,10 @@ async function handleSeed(
     // mistyped id that happens to exist.
     const { data: org } = await admin
       .from('organizations')
-      .select('name')
+      // The type parameter is required: nothing can infer a row shape from a
+      // `select` string, and without it the result is `{}` and every use of
+      // it downstream is a diagnostic.
+      .select<Array<{ name: string }>>('name')
       .eq('id', organization_id)
       .maybeSingle()
 
@@ -630,10 +633,10 @@ async function handleSeed(
   // Check if demo users already exist for this org
   const { data: existingMembers } = await admin
     .from('organization_memberships')
-    .select('user_id')
+    .select<Array<{ user_id: string }>>('user_id')
     .eq('organization_id', organization_id)
 
-  const existingIds = (existingMembers || []).map((m: { user_id: string }) => m.user_id)
+  const existingIds = (existingMembers ?? []).map(m => m.user_id)
 
   // Check if any existing members are demo users
   if (existingIds.length > 0) {
@@ -917,10 +920,14 @@ async function handleSeed(
 
   const { data: assets } = await admin
     .from('assets')
-    .select('id, symbol')
+    .select<Array<{ id: string; symbol: string }>>('id, symbol')
     .in('symbol', uniqueSymbols)
 
-  const assetMap = new Map<string, string>((assets || []).map((a: { id: string; symbol: string }) => [a.symbol, a.id]))
+  // The `[string, string]` annotation is load-bearing: `.map` returning an
+  // array literal infers `string[]`, not a tuple, and `new Map` wants tuples.
+  const assetMap = new Map<string, string>(
+    (assets ?? []).map((a): [string, string] => [a.symbol, a.id]),
+  )
 
   // Skip content seeding for symbols not in the assets table
   const resolvedTradeIdeas = SAMPLE_TRADE_IDEAS.filter(t => assetMap.has(t.symbol))
@@ -968,7 +975,9 @@ async function handleSeed(
   const { data: insertedIdeas, error: ideasErr } = await admin
     .from('trade_queue_items')
     .insert(tradeIdeaRows)
-    .select('id, asset_id, action, created_by')
+    .select<Array<{ id: string; asset_id: string; action: string; created_by: string }>>(
+      'id, asset_id, action, created_by',
+    )
 
   if (ideasErr) throw new Error(`Failed to seed trade ideas: ${ideasErr.message}`)
 
@@ -979,7 +988,7 @@ async function handleSeed(
 
   const { data: existingLab } = await admin
     .from('trade_labs')
-    .select('id')
+    .select<Array<{ id: string }>>('id')
     .eq('portfolio_id', portfolio_id)
     .maybeSingle()
 
@@ -993,7 +1002,7 @@ async function handleSeed(
         name: 'Trade Lab',
         created_by: pmId,
       })
-      .select('id')
+      .select<Array<{ id: string }>>('id')
       .single()
 
     if (labErr) throw new Error(`Failed to create trade lab: ${labErr.message}`)
@@ -1006,9 +1015,10 @@ async function handleSeed(
     const variantAssetId = assetMap.get(SAMPLE_VARIANT.symbol)!
 
     // Find the matching trade idea for linking
-    const matchingIdea = insertedIdeas?.find(
-      (i: { asset_id: string }) => i.asset_id === variantAssetId
-    )
+    // No parameter annotation: the row shape comes from the `select` above,
+    // which is now authoritative. A hand-written annotation here would be a
+    // second, drifting copy of it.
+    const matchingIdea = insertedIdeas?.find(i => i.asset_id === variantAssetId)
 
     const { data: variant, error: varErr } = await admin
       .from('lab_variants')
@@ -1029,30 +1039,61 @@ async function handleSeed(
         created_by: pmId,
         visibility_tier: 'active',
       })
-      .select('id')
+      .select<Array<{ id: string }>>('id')
       .single()
 
     if (varErr) throw new Error(`Failed to create lab variant: ${varErr.message}`)
     variantId = variant.id
 
-    // Also create matching simulation_trade
-    await admin.from('simulation_trades').insert({
+    /*
+     * ── A REAL DEFECT the typing found, and it was silent ────────────────
+     *
+     * This payload carried `portfolio_id`, and `simulation_trades` HAS NO
+     * SUCH COLUMN -- verified against `information_schema.columns` on
+     * production 2026-12-11: 21 columns, none of them `portfolio_id`.
+     * PostgREST rejects the whole insert with
+     *
+     *     PGRST204  Could not find the 'portfolio_id' column of
+     *               'simulation_trades'
+     *
+     * and the call was `await ...` with no `const { error }`, so the
+     * rejection was DISCARDED. The seeder reported success while creating no
+     * simulation trade at all. Exactly the shape the contract exists to stop:
+     * a column name nobody checked, on a write nobody checked either.
+     *
+     * The association is already carried by `simulation_id`. `lab_id` is
+     * deliberately not added -- that would be a behaviour change beyond the
+     * fix, and this seeder's intent is the legacy simulation link.
+     */
+    const { error: simTradeErr } = await admin.from('simulation_trades').insert({
       simulation_id: labId,
       asset_id: variantAssetId,
-      portfolio_id,
       action: SAMPLE_VARIANT.action,
       created_by: pmId,
     })
+
+    if (simTradeErr) {
+      throw new Error(`Failed to create simulation trade: ${simTradeErr.message}`)
+    }
   }
 
   // ── 9. Seed decision request ──────────────────────────────────
 
   let decisionRequestId: string | null = null
   const drIdea = resolvedTradeIdeas[SAMPLE_DECISION_REQUEST.tradeIdeaIndex]
-  const drTradeItem = insertedIdeas?.find(
-    (i: { asset_id: string; created_by: string }) =>
-      i.asset_id === assetMap.get(drIdea?.symbol) && i.created_by === analystId
-  )
+  /*
+   * `drIdea` can be undefined: `resolvedTradeIdeas` is FILTERED to the
+   * symbols that resolved to an asset, so a fixed index into it may not
+   * exist. This used to read `assetMap.get(drIdea?.symbol)`, passing
+   * `string | undefined` to a `Map<string, string>.get` -- which the typing
+   * caught, and which at runtime matched `undefined` against every row's
+   * `asset_id` and quietly found nothing. Seeding no decision request is the
+   * correct outcome there, but it should be reached deliberately.
+   */
+  const drAssetId = drIdea ? assetMap.get(drIdea.symbol) : undefined
+  const drTradeItem = drAssetId
+    ? insertedIdeas?.find(i => i.asset_id === drAssetId && i.created_by === analystId)
+    : undefined
 
   if (drTradeItem) {
     const { data: dr, error: drErr } = await admin
@@ -1065,7 +1106,7 @@ async function handleSeed(
         context_note: SAMPLE_DECISION_REQUEST.context_note,
         status: 'pending',
       })
-      .select('id')
+      .select<Array<{ id: string }>>('id')
       .single()
 
     if (drErr) throw new Error(`Failed to create decision request: ${drErr.message}`)
@@ -1078,8 +1119,7 @@ async function handleSeed(
   if (assetMap.has(SAMPLE_ACCEPTED_TRADE.symbol)) {
     const atAssetId = assetMap.get(SAMPLE_ACCEPTED_TRADE.symbol)!
     const matchingIdea = insertedIdeas?.find(
-      (i: { asset_id: string; created_by: string }) =>
-        i.asset_id === atAssetId && i.created_by === pmId
+      i => i.asset_id === atAssetId && i.created_by === pmId,
     )
 
     const { data: at, error: atErr } = await admin
@@ -1105,7 +1145,7 @@ async function handleSeed(
         reconciliation_status: 'pending',
         is_active: true,
       })
-      .select('id')
+      .select<Array<{ id: string }>>('id')
       .single()
 
     if (atErr) throw new Error(`Failed to create accepted trade: ${atErr.message}`)
@@ -1124,7 +1164,7 @@ async function handleSeed(
       claim the product makes about its own record keeping.
     */
     const ideasByAssetId = new Map<string, string>(
-      (insertedIdeas || []).map((i: { id: string; asset_id: string }) => [i.asset_id, i.id]),
+      (insertedIdeas ?? []).map((i): [string, string] => [i.asset_id, i.id]),
     )
 
     research = await seedResearch(
