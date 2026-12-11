@@ -212,6 +212,53 @@ Steps, rollback target and the live permalink to what production serves today
 are in `docs/ops/release-candidate-2026-12-11.md`. I am not authorised to
 unlock Netlify and have not.
 
+### 4a — HARD BLOCKER: two migrations must be applied FIRST
+
+**Publishing the frontend before these are applied breaks trade acceptance
+completely.** This is not a degradation, it is a hard failure of the core
+write path, and it is worth reading before anything else on this page.
+
+`src/lib/services/accepted-trade-service.ts` is the ONLY insert into
+`accepted_trades`, and since PR #526 it sends three keys unconditionally:
+
+```
+price_basis: ...
+price_as_of: ...
+price_gated: ...
+```
+
+Those columns do not exist in the database yet. PostgREST answers an unknown
+column with
+
+```
+PGRST204  Could not find the 'price_basis' column of 'accepted_trades'
+```
+
+and it rejects **the whole insert**, not the offending key. So every accept,
+every promotion from Trade Lab, every approval that books a trade would fail
+until the migration runs.
+
+| Apply, in this order | What it adds | Why it must precede the publish |
+|---|---|---|
+| `supabase/migrations/20261211170000_accepted_trade_price_provenance.sql` | `price_basis`, `price_as_of`, `price_gated` on `accepted_trades`, plus a `NOT VALID` check constraint and a partial index | Without it, every `accepted_trades` insert returns PGRST204 and books nothing |
+| `supabase/migrations/20261211190000_verified_unapplied_actions_batch.sql` | `verified_unapplied_actions_for_assets(uuid[], date)` | Without it the corporate-action lookup fails and returns an empty set with `registryOk: false` — **not** a break; valuations are unaffected. Lower urgency, same deploy window |
+
+The first is a blocker. The second is not: its failure mode is the designed
+fail-open posture (nothing blocked, no valuation changed), so it can follow.
+
+**Reads are safe in either order.** Every reader of `accepted_trades` either
+names its columns explicitly without the three new ones, or uses
+`select('*')`, which returns whatever columns exist. Verified across all 14
+access sites on 2026-12-11. So applying the migrations early breaks nothing,
+and there is no reason to wait.
+
+Why this is currently safe: the Netlify deploy is `locked: true` at a
+2026-12-07 commit, so #526 is in main and not live. The lock is what is holding
+this, and a publish removes it.
+
+I have not applied either migration. Production DDL needs your explicit
+approval for the statement, per `CLAUDE.md`.
+
 ---
 
 ## The nine undeployed functions, in one table
