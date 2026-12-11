@@ -471,7 +471,27 @@ const MAX_ERRORS = 0
 // four importers as well would reach `useCockpitFeed`, which six live test
 // files `vi.mock`, so that closure is a separate change rather than a bigger
 // version of this one.
-const MAX_REPO_ERRORS = 8233
+//
+// Lowered 8233 -> 8183 on 2026-12-11 by deleting six unreachable files from
+// `src/components/charts/`: AdvancedChart, FinancialChart, InteractiveChart,
+// the barrel `index.ts`, and `utils/chartUtils` + `utils/indicators`, which
+// only the first three imported. 3,048 lines, 50 diagnostics.
+//
+// The import closure here had three traps, and a plain static-import grep
+// would have walked into all of them:
+//
+//   1. `SimpleChart` looks unreferenced and is NOT. `SmartInputRenderer.tsx`
+//      reaches it through `import('../charts/SimpleChart')`, a dynamic import.
+//   2. `utils/dataAdapter` and `types.ts` are imported from OUTSIDE the
+//      directory, by `rich-text-editor/extensions/chart/ChartView.tsx`. They
+//      stay even though the barrel that also exported them is gone.
+//   3. `AdvancedChart` and `FinancialChart` appear in `market-data/polling.ts`
+//      and `table/AssetDetailCarousel.tsx` -- in COMMENTS, as provenance for a
+//      measurement and as a note about why a chart was written inline. A
+//      filename match is not an import.
+//
+// `ChartScrubSurface` and `PriceChart` have real importers and stay.
+const MAX_REPO_ERRORS = 8183
 
 /**
  * A floor on real source files, now that they are counted as source files.
