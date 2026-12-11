@@ -6,6 +6,12 @@ import { OptionPicker } from '../../ui/OptionPicker'
 import { sumDayPnl, dayReturnPct } from '../../../lib/portfolio/day-pnl'
 import type { PortfolioHolding, NavigateHandler } from './portfolio-tab-types'
 import type { Position } from '../../../lib/portfolio/holdings'
+import type { ValuationReliability } from '../../../lib/portfolio/valuation-reliability'
+import { isAffectedRow } from '../../../lib/portfolio/valuation-reliability'
+import {
+  AffectedRowMarker,
+  ValuationReliabilityChip,
+} from '../ValuationReliabilityChip'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -208,6 +214,16 @@ interface PositionsTabProps {
   sortDirection: 'asc' | 'desc'
   onSort: (column: string) => void
   onNavigate?: NavigateHandler
+  /**
+   * How far this book's valuation can be trusted, derived once by the parent.
+   *
+   * Passed in rather than derived here so this tab and the overview cannot
+   * disagree. Optional only so existing callers keep compiling; when it is
+   * absent the chip renders nothing, which is the right behaviour for a
+   * caller that has not wired the registry rather than a claim that all is
+   * well.
+   */
+  reliability?: ValuationReliability
 }
 
 // ---------------------------------------------------------------------------
@@ -223,6 +239,7 @@ export function PositionsTab({
   sortDirection,
   onSort,
   onNavigate,
+  reliability,
 }: PositionsTabProps) {
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null)
   const [selectedCol, setSelectedCol] = useState(0)
@@ -564,6 +581,12 @@ export function PositionsTab({
                 {unpricedCount} unpriced
               </span>
             )}
+            {/* Corporate-action reliability, which is a DIFFERENT claim from
+                the day-change qualifier above: that one is about a missing
+                previous close, this one about whether the valuation itself
+                can be trusted. Renders nothing when the registry answered
+                and nothing is outstanding. */}
+            {reliability && <ValuationReliabilityChip reliability={reliability} />}
           </div>
         )}
 
@@ -744,7 +767,17 @@ export function PositionsTab({
                           <div className={`w-1 h-1 rounded-full shrink-0 ${isSelected ? 'bg-primary-500' : 'bg-transparent'}`} />
                           <div className="min-w-0">
                             <div className="text-[13px] font-bold text-gray-900 tracking-wide leading-tight dark:text-white">{row.symbol}</div>
-                            <div className="text-[10px] text-gray-400 truncate max-w-[140px] leading-tight">{row.companyName}</div>
+                            {/* Named rather than merely absent from the
+                                total: a holding that silently contributes 0
+                                is indistinguishable from one worth nothing. */}
+                            {reliability && isAffectedRow(reliability, {
+                              assetId: row.holding.asset_id,
+                              symbol: row.symbol,
+                            }) ? (
+                              <AffectedRowMarker symbol={row.symbol} className="leading-tight" />
+                            ) : (
+                              <div className="text-[10px] text-gray-400 truncate max-w-[140px] leading-tight">{row.companyName}</div>
+                            )}
                           </div>
                         </div>
                       </td>

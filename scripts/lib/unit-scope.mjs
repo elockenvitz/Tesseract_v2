@@ -282,6 +282,25 @@ export const GATED_DIRS = [
    */
   'src/components/portfolio-v2/__tests__',
   /*
+   * `src/components/portfolio/__tests__` — the corporate-action warning.
+   *
+   * Gated, not deferred, because this suite guards a FINANCIAL safeguard at
+   * the only point where it becomes visible. The warning it covers exists
+   * because the registry answer was computed correctly for weeks and reached
+   * no screen: `registryOk` was produced and nothing read it, so ROKU sat at
+   * an undated $68.50 for 35 days after Fox acquired it.
+   *
+   * The specific failure these tests exist to catch is "unknown" rendering as
+   * "clear". A failed registry read produces an EMPTY set of affected
+   * symbols, and an empty set looks exactly like good news. A model test
+   * alone cannot catch that, because the model was already right; the defect
+   * was that nothing rendered it. So these assertions are on the DOM.
+   *
+   * Losing it silently would let an unreachable registry go back to looking
+   * like a clean book, which is the defect itself.
+   */
+  'src/components/portfolio/__tests__',
+  /*
    * `src/components/common` — the shared company mark.
    *
    * Gated rather than deferred because the suite's load-bearing case is a
