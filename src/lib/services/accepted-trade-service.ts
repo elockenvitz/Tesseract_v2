@@ -18,7 +18,11 @@ import { archiveCommittedVariant } from './intent-variant-service'
 import { moveTradeIdea, reconcileOutcomeAfterRevert } from './trade-idea-service'
 import { FINAL_STAGE } from '../ideas/stage-model'
 import { resolveAcceptSizingBasis, computeAcceptSizing, isRefusal } from '../decisions/accept-sizing'
-import { assertBookablePrice, type PriceBasis } from '../market-data/sizing-price'
+import {
+  assertBookablePrice,
+  type PriceBasis,
+  type SizingPriceVerdict,
+} from '../market-data/sizing-price'
 import { resolveIdeaAfterDecision, type FanInResult } from '../decisions/decision-fan-in'
 import {
   ApproveExecuteError,
@@ -99,13 +103,22 @@ import type {
  *
  * `src/lib/supabase-typed.ts` holds the one cast and the builder plumbing.
  *
- * NOTE, and it is a finding rather than a remark: `CreateAcceptedTradeInput`
- * carries `price_basis` and `price_as_of`, and NEITHER COLUMN EXISTS on this
- * table. They are validation-only -- `assertTradePriceIsBookable` reads them
- * at the gate and they are then discarded -- so the committed trade record
- * stores `price_at_acceptance` with no basis and no as-of date. That is a
- * provenance gap and it needs a migration, so it is listed rather than fixed
- * here. Their absence from the row below is correct and deliberate.
+ * ── The provenance gap, now closed in code and PENDING in the database ────
+ *
+ * This header used to record a finding: `CreateAcceptedTradeInput` carried
+ * `price_basis` and `price_as_of`, neither column existed, so the gate read
+ * the provenance, judged it, and discarded it. Measured 2026-12-11: 56
+ * accepted trades, 52 priced, zero with any provenance.
+ *
+ * `20261211170000_accepted_trade_price_provenance.sql` adds `price_basis`,
+ * `price_as_of` and `price_gated`, and the insert below writes all three.
+ *
+ * **THAT MIGRATION IS NOT APPLIED.** Applying it is production DDL and needs
+ * explicit approval for the statement. Until it runs, these three keys in the
+ * insert payload will be rejected by PostgREST as unknown columns, which
+ * means this change must be DEPLOYED AFTER THE MIGRATION, never before. The
+ * regression test in `__tests__/accepted-trade-price-provenance.test.ts`
+ * asserts the migration and the payload agree, so the two cannot drift.
  */
 interface AcceptedTradeRow {
   id?: string
@@ -120,6 +133,11 @@ interface AcceptedTradeRow {
   delta_shares?: number | null
   notional_value?: number | null
   price_at_acceptance?: number | null
+  // Added by 20261211170000_accepted_trade_price_provenance.sql, NOT YET
+  // APPLIED. See the header: deploy this file only after that migration runs.
+  price_basis?: PriceBasis | null
+  price_as_of?: string | null
+  price_gated?: boolean | null
   source: string
   decision_request_id?: string | null
   lab_variant_id?: string | null
@@ -376,14 +394,30 @@ const roundIntOrNull = (v: number | null | undefined): number | null =>
  * effective date, not the trade's, so a correction re-booking a June fill at
  * June's close passes with `allow_stale_basis`.
  */
-function assertTradePriceIsBookable(input: CreateAcceptedTradeInput): void {
+function assertTradePriceIsBookable(
+  input: CreateAcceptedTradeInput,
+): SizingPriceVerdict | null {
+  /*
+   * Returns the verdict now, rather than void, so the caller can PERSIST it.
+   *
+   * `sizing-price.ts` asks for exactly this, about the `gated` flag: "Callers
+   * must record this on whatever they write, so that a trade sized off a
+   * four-week-old book mark can be found later." Until this change no caller
+   * could -- the gate read the provenance, judged it, and dropped it, because
+   * `accepted_trades` had nowhere to put it.
+   *
+   * `null` is returned for the two shapes deliberately passed through below.
+   * It means "this gate formed no opinion", which is different from "the
+   * price had no provenance", and the two must not be conflated: the first
+   * writes NULL because none was asked for, the second is refused outright.
+   */
   const movesPosition = input.target_shares != null || input.delta_shares != null
-  if (!movesPosition) return
+  if (!movesPosition) return null
 
   // See above: absent and non-positive are the database's to refuse, and it
   // does, without losing the decision.
   const price = input.price_at_acceptance
-  if (price == null || !(price > 0)) return
+  if (price == null || !(price > 0)) return null
 
   /*
    * ── C-1: a correction is authorized for a severely stale basis ──────────
@@ -404,7 +438,7 @@ function assertTradePriceIsBookable(input: CreateAcceptedTradeInput): void {
    * not a correction. It is an OR, not a replacement.
    */
   const isCorrection = input.corrects_accepted_trade_id != null
-  assertBookablePrice(
+  return assertBookablePrice(
     input.asset_symbol ?? `asset ${input.asset_id}`,
     {
       price: input.price_at_acceptance ?? null,
@@ -423,7 +457,7 @@ export async function createAcceptedTrade(
 ): Promise<AcceptedTradeWithJoins> {
   // Before the insert, and therefore before `applyTradeToHoldings` below.
   // Throws `UnusablePriceError`, naming the asset and the reason.
-  assertTradePriceIsBookable(input)
+  const priceVerdict = assertTradePriceIsBookable(input)
 
   const { data, error } = await db
     .from('accepted_trades')
@@ -439,6 +473,30 @@ export async function createAcceptedTrade(
       delta_shares: input.delta_shares ?? null,
       notional_value: input.notional_value ?? null,
       price_at_acceptance: input.price_at_acceptance ?? null,
+      /*
+       * ── The price's provenance, now actually stored ───────────────────
+       *
+       * Prefer the VERDICT's values over the input's. The verdict is what the
+       * gate actually judged, and for a book mark it is the only one that is
+       * right: `assessSizingPrice` returns a book mark as undated by
+       * construction, because `portfolio_holdings` records no date on which
+       * its `price` was last a market price. A caller may still have passed
+       * an `as_of` -- the snapshot date, usually -- and storing that would
+       * re-create the exact defect this lane fixed, where a book traded once
+       * read fresh and an untouched one warned.
+       *
+       * The input is the fallback for the shapes the gate passes through: a
+       * trade with no share quantity, or no usable price. Recording what the
+       * caller claimed is better than recording nothing, and the database
+       * constraint exempts those shapes for the same reason the gate does.
+       */
+      price_basis: priceVerdict?.basis ?? input.price_basis ?? null,
+      price_as_of:
+        priceVerdict?.basis === 'book_mark'
+          ? null
+          : (priceVerdict?.asOf ?? input.price_as_of ?? null),
+      // `null` means the gate formed no opinion, NOT "not gated".
+      price_gated: priceVerdict ? priceVerdict.gated : null,
       source: input.source,
       decision_request_id: input.decision_request_id ?? null,
       lab_variant_id: input.lab_variant_id ?? null,

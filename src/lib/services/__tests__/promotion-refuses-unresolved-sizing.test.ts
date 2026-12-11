@@ -310,16 +310,30 @@ describe('a fully resolved batch still promotes', () => {
     expect(insertedRows[0].price_at_acceptance).not.toBeNull()
 
     /*
-     * `price_basis` and `price_as_of` are deliberately absent from this
-     * expectation: `accepted_trades` has no such columns, so the insert does
-     * not carry them. They are consumed by `assertTradePriceIsBookable` at
-     * the write boundary and then dropped.
+     * ── INVERTED 2026-12-11, and the inversion is the point ──────────────
      *
-     * That the committed row records no basis or effective date for the price
-     * it was booked at is a real provenance gap, noted as an adjacent finding
-     * rather than widened into here. What this change is responsible for is
-     * that the gate RECEIVES them, which the refusal tests above exercise.
+     * This read `expect(insertedRows[0]).not.toHaveProperty('price_basis')`,
+     * with a comment explaining that `accepted_trades` has no such column so
+     * the insert does not carry it, and calling the resulting provenance gap
+     * "an adjacent finding rather than widened into here".
+     *
+     * The gap is now closed --
+     * `20261211170000_accepted_trade_price_provenance.sql` adds the columns
+     * and the insert writes them -- so the old assertion was actively holding
+     * the defect in place. A test that asserts the absence of a thing that
+     * SHOULD exist turns the fix into a test failure, which is the third time
+     * that pattern has appeared in this repository.
+     *
+     * So it now asserts the opposite: a committed trade sized off a price
+     * records which price, from where, when it was true, and whether a
+     * staleness rule was waived to accept it.
      */
-    expect(insertedRows[0]).not.toHaveProperty('price_basis')
+    expect(insertedRows[0]).toHaveProperty('price_basis')
+    expect(insertedRows[0]).toHaveProperty('price_as_of')
+    expect(insertedRows[0]).toHaveProperty('price_gated')
+    expect(insertedRows[0].price_basis).toBe('stored_close')
+    expect(insertedRows[0].price_as_of).not.toBeNull()
+    // `false`, not null: this price WAS judged, and no rule was waived.
+    expect(insertedRows[0].price_gated).toBe(false)
   })
 })
