@@ -7,6 +7,35 @@ fixes. Two of them are not faults at all.
 
 ---
 
+## Measured at the provider: 59 of 61 gaps are OURS, not the provider's
+
+Before anything else, because it changes what the rest of this document is
+about. Every symbol whose stored series was behind 2026-12-04 -- 61 of them --
+was asked directly what the provider currently serves. Read-only, 250 ms
+pacing, the same free endpoint the nightly job uses.
+
+```
+probed            : 61
+provider HAS data : 59      newest bar 2026-12-11, all of them
+provider has none :  2      ROKU and AVB
+```
+
+**So 97 percent of the staleness is our ingestion failure, not provider
+coverage.** The provider is serving a complete, current year of daily bars for
+AEM, CMS, XEL, LRCX, BABA, TGT and 53 others right now. Nothing needs to be
+asked of the provider and nothing needs a new subscription; the rows simply
+were not written, for the reason #515 corrects.
+
+**And the provider-side failure is exactly two symbols, with an identical
+signature** -- both report `firstTradeDate: 2026-07-17`. See the ROKU section;
+AVB is the same case, and the two of them together are what rules out a
+corporate action, since two unrelated issuers cannot share a real first-trade
+date of July 2026.
+
+That is the whole shape of the problem: one bug, two provider records.
+
+---
+
 ## The finding first
 
 The table holds 207 symbols. Split by **who actually writes them**:
@@ -126,15 +155,34 @@ ROKU therefore renders as **no provider series**, with its last real close
 dated 2026-11-09, and the nightly job reports it in its own category rather
 than as a failure.
 
-**Still open, and not yet investigated:** whether a corporate action explains
-the provider's July 2026 first-trade date. That is answerable from evidence
-already available and needs no paid request. It is the one piece of this that
-is a hypothesis rather than a measurement.
+### AVB is the same case, and that retires the corporate-action theory
 
----
+The symbol sitting at a newest bar of **2026-08-24**, far behind the other 146,
+is **AVB**. Probed the same way:
 
-## The one genuinely odd symbol
+```
+AVB   http=200  bars=1  lastBar=2026-08-14  firstTrade=2026-07-17  quote=184.06
+ROKU  http=200  bars=1  lastBar=2026-11-06  firstTrade=2026-07-17  quote=160.52
+```
 
-One nightly-population symbol sits at a newest bar of **2026-08-24**, far
-behind the other 146. Not yet traced. Recorded here rather than left as a
-rounding error in a bucket count.
+**Identical signature, identical first-trade date.** AvalonBay listed in 1994
+and Roku in 2017, and they are an apartment REIT and a streaming-device
+company. Two unrelated issuers cannot share a genuine first-trade date of
+2026-07-17.
+
+So this is a **provider data-migration artifact** affecting a small set of
+instrument records, not a corporate action at either company. I had flagged
+the corporate-action possibility before finding AVB; this is the evidence
+against it. It remains possible that some third explanation applies, but it
+has to be one that explains a shared synthetic date.
+
+**Scope is measured, not assumed:** exactly 2 of the 61 behind symbols show
+it. Whether any of the 146 current symbols carry the same record defect cannot
+be told from our table, because their history was already stored before the
+provider changed -- the stored rows prove what the provider USED to serve, not
+what it serves now. Worth re-probing after a successful nightly run, which
+would surface any further symbol that stops advancing.
+
+**What must not be done about it:** write `regularMarketPrice` into
+`close`. Both of these symbols still return a live quote, and that is the
+tempting wrong fix.
