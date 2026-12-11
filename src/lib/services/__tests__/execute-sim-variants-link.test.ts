@@ -20,6 +20,22 @@ const has = (ops: Op[], name: string) => ops.some(([op]) => op === name)
 
 vi.mock('../../supabase', () => ({
   supabase: {
+    /*
+     * This mock had no `rpc` at all, which is how the absent-method case
+     * got found: the thrown TypeError escaped `fetchUnappliedEvents` and
+     * surfaced as a broken Execute rather than "the registry did not
+     * answer". Fixed in the source now, and covered in
+     * `market-data/__tests__/unapplied-events.test.ts`.
+     *
+     * `data: []` for the registry, not `data: null`: the real RPC returns
+     * rows, so a null body means the read FAILED, and a failed read holds
+     * the execution for explicit review. This suite is about request/trade
+     * linking, so the registry answers "nothing outstanding".
+     */
+    rpc: async (fn: string) =>
+      fn === 'verified_unapplied_actions_for_assets'
+        ? { data: [], error: null }
+        : { data: null, error: null },
     from: (table: string) => {
       const call = { table, ops: [] as Op[] }
       db.calls.push(call)

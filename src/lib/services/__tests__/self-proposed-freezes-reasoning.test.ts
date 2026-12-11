@@ -65,7 +65,14 @@ const eqArg = (ops: Op[], col: string) =>
 
 vi.mock('../../supabase', () => ({
   supabase: {
-    rpc: async () => ({ data: null, error: null }),
+    // `data: []` for the corporate-action registry, not `data: null`. Trade
+    // Lab Execute reads it before writing, and a null body means the read
+    // FAILED, which holds the execution for explicit review. This suite is
+    // not about that, so the registry answers "nothing outstanding".
+    rpc: async (fn: string) =>
+      fn === 'verified_unapplied_actions_for_assets'
+        ? { data: [], error: null }
+        : { data: null, error: null },
     from: (table: string) => {
       const call = { table, ops: [] as Op[] }
       db.calls.push(call)

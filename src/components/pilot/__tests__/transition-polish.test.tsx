@@ -50,8 +50,21 @@ describe('single execute shows that it is working', () => {
   const modal = page.slice(page.indexOf('{confirmExecuteIdea && (() => {'))
 
   it('does not close the modal on the click', () => {
-    expect(modal).not.toContain('executeTradeM.mutate(confirmExecuteIdea); setConfirmExecuteIdea(null)')
-    expect(modal).toContain('onClick={() => executeTradeM.mutate(confirmExecuteIdea)}')
+    /*
+     * The claim is that the click STARTS the commit and does not also close
+     * the modal, so the pending state is visible. Both halves below are
+     * about that.
+     *
+     * Matched on source text, which is fragile: the second assertion broke
+     * when the mutation's argument became an object
+     * (`{ idea: confirmExecuteIdea }`) to carry a corporate-action review
+     * acknowledgement, even though the behaviour under test never changed.
+     * The regex is loosened to the part that actually matters, the absence
+     * of a `setConfirmExecuteIdea(null)` beside the mutate, rather than
+     * being pinned to one spelling of the argument.
+     */
+    expect(modal).not.toMatch(/executeTradeM\.mutate\([^)]*\);\s*setConfirmExecuteIdea\(null\)/)
+    expect(modal).toMatch(/onClick=\{\(\) => executeTradeM\.mutate\(/)
   })
 
   it('closes when the commit settles instead', () => {

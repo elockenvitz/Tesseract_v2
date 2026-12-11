@@ -94,7 +94,8 @@ vi.mock('../../supabase', () => {
   }
 })
 
-const { assertCorporateActionAllowsExecution } = await import('../execute-sim-variants-service')
+const { assertCorporateActionAllowsExecution, CorporateActionReviewRequiredError } =
+  await import('../execute-sim-variants-service')
 
 const variant = (symbol: string, sizing: string, assetId = `a-${symbol}`) =>
   ({
@@ -177,57 +178,141 @@ describe('a HELD but UNTRADED holding is affected', () => {
   })
 })
 
-describe('the registry could not be reached', () => {
+describe('only the LATEST holdings snapshot counts', () => {
   /*
-   * ── A deliberate difference from the Decision Inbox, pinned ───────────
+   * ── Why this is not just tidiness ─────────────────────────────────────
    *
-   * The inbox HOLDS a commitment when verification is unavailable, because
-   * it has a review step a person can use to clear it. Trade Lab does not
-   * have one yet, so blocking here would turn Execute off entirely for as
-   * long as the registry is unreachable. That is today's state: the batched
-   * RPC ships in migration 20261211190000, which is not applied.
+   * `portfolio_holdings` is a series of dated snapshots, so an unfiltered
+   * read returns every date the portfolio has ever had. A position sold
+   * three snapshots ago is still in those rows.
    *
-   * These tests exist so the difference is a recorded decision rather than
-   * something a reader has to infer, and so the day Trade Lab grows a
-   * review step, whoever changes this has to change a test that says why.
+   * Without the filter, a corporate action on a security the portfolio NO
+   * LONGER HOLDS would block a trade. That is a false refusal on a real
+   * commit path, and the kind that is very hard to diagnose from the
+   * message: it names a symbol the PM cannot see in their book.
    *
-   * It is not "unknown treated as clear": the portfolio surfaces already
-   * carry an "Unverified" chip from the same registry answer.
+   * The card-layout CI guard caught the unfiltered read. These assert the
+   * behaviour rather than trusting that the guard stays green.
    */
-  beforeEach(() => { registryState = { ok: false, symbols: [] } })
+  beforeEach(() => {
+    registryState = { ok: true, symbols: ['ROKU'] }
+    bookRows = [
+      // Current snapshot: AAPL only. ROKU was sold.
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1', date: '2026-12-04' },
+      // An older snapshot that still carries ROKU.
+      { asset_id: 'a-ROKU', assets: { symbol: 'ROKU' }, portfolio_id: 'p1', date: '2026-11-20' },
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1', date: '2026-11-20' },
+    ] as never
+  })
 
-  it('does NOT block by default, so Trade Lab keeps working', async () => {
+  it('does NOT block on a holding that is only in an older snapshot', async () => {
     await expect(run([variant('AAPL', '5')])).resolves.toBeUndefined()
   })
 
-  it('blocks when the caller asks it to', async () => {
-    await expect(
-      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', false, true),
-    ).rejects.toThrow(/verification is unavailable/)
+  it('still blocks when the affected holding IS in the current snapshot', async () => {
+    bookRows = [
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1', date: '2026-12-04' },
+      { asset_id: 'a-ROKU', assets: { symbol: 'ROKU' }, portfolio_id: 'p1', date: '2026-12-04' },
+    ] as never
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(/ROKU/)
   })
 
-  it('says explicitly that nothing is confirmed, when it does block', async () => {
-    await expect(
-      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', false, true),
-    ).rejects.toThrow(/Nothing is confirmed either/)
+  it('keeps undated rows when a portfolio has no dated rows at all', async () => {
+    // Snapshots predating the date column must not empty the book, or the
+    // gate would stop seeing affected holdings for older tenants.
+    bookRows = [
+      { asset_id: 'a-ROKU', assets: { symbol: 'ROKU' }, portfolio_id: 'p1' },
+      { asset_id: 'a-AAPL', assets: { symbol: 'AAPL' }, portfolio_id: 'p1' },
+    ] as never
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(/ROKU/)
+  })
+})
+
+describe('the registry could not be reached', () => {
+  /*
+   * ── Now consistent with the Decision Inbox ────────────────────────────
+   *
+   * This used to default to NOT blocking, because Trade Lab had no way to
+   * ask a person anything and blocking would have turned Execute off
+   * entirely while the registry was unreachable, which is today's state.
+   *
+   * Trade Lab now has a real review step, so the honest reading of "require
+   * explicit review at commitment" is available: this refuses with a TYPED
+   * error, the screen offers the review, and the PM's answer comes back as
+   * `acknowledgedUnverified` on a second call.
+   *
+   * The error type is the load-bearing part. A screen that matched on the
+   * message would start offering a review for every refusal the day someone
+   * reworded a sentence, and the sentences live in the gate.
+   */
+  beforeEach(() => { registryState = { ok: false, symbols: [] } })
+
+  it('blocks by default now that a review step exists', async () => {
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow(
+      /verification is unavailable/,
+    )
+  })
+
+  it('throws the REVIEWABLE error type, so the screen can offer the step', async () => {
+    await expect(run([variant('AAPL', '5')])).rejects.toBeInstanceOf(
+      CorporateActionReviewRequiredError,
+    )
+  })
+
+  it('carries the decision on the error, so the prompt quotes the gate', async () => {
+    const err = await run([variant('AAPL', '5')]).catch((e) => e)
+    expect(err).toBeInstanceOf(CorporateActionReviewRequiredError)
+    expect(err.decision.requiresReview).toBe(true)
+    expect(err.decision.blockedReason).toMatch(/Nothing is confirmed either/)
   })
 
   it('writes nothing when it blocks', async () => {
-    await expect(
-      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', false, true),
-    ).rejects.toThrow()
+    await expect(run([variant('AAPL', '5')])).rejects.toThrow()
     expect(calls.filter(c => c.op !== 'from')).toEqual([])
   })
 
-  it('never lets an outage excuse a genuinely affected security', async () => {
-    /*
-     * The property that makes the permissive default defensible. An
-     * unreachable registry cannot report a symbol, so this asserts the
-     * ordering holds the moment it CAN: a verified action still refuses
-     * even with the outage allowance in force.
-     */
+  it('proceeds once a person has actually reviewed it', async () => {
+    await expect(
+      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', true),
+    ).resolves.toBeUndefined()
+  })
+
+  it('can still be told not to block, for a caller with nobody to ask', async () => {
+    await expect(
+      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', false, false),
+    ).resolves.toBeUndefined()
+  })
+})
+
+describe('a review can never clear a refusal a person cannot settle', () => {
+  /*
+   * The property that keeps the review step from becoming an override. An
+   * affected security and a short book total are FACTS: looking at them
+   * does not make the share count right. Only the unverified case is an
+   * uncertainty a PM is entitled to accept.
+   *
+   * If these ever start resolving, the review step has quietly become a
+   * bypass button.
+   */
+  it('does not clear an affected traded security', async () => {
     registryState = { ok: true, symbols: ['AAPL'] }
-    await expect(run([variant('AAPL', '5')])).rejects.toThrow(/Refusing to execute AAPL/)
+    await expect(
+      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', true),
+    ).rejects.toThrow(/Refusing to execute AAPL/)
+  })
+
+  it('does not clear a weight-based execution against a short book total', async () => {
+    registryState = { ok: true, symbols: ['ROKU'] }
+    await expect(
+      assertCorporateActionAllowsExecution([variant('AAPL', '5')] as never, 'p1', true),
+    ).rejects.toThrow(/partial sum/)
+  })
+
+  it('throws a PLAIN error for those, so no review is offered', async () => {
+    registryState = { ok: true, symbols: ['AAPL'] }
+    const err = await run([variant('AAPL', '5')]).catch((e) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(CorporateActionReviewRequiredError)
   })
 })
 
