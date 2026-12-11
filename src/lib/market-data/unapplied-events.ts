@@ -210,10 +210,47 @@ export async function fetchUnappliedEvents(
   const bySymbol = new Map<string, UnappliedEvent[]>()
   let ok = true
 
-  const { data, error } = await registry.rpc(
-    'verified_unapplied_actions_for_assets',
-    { p_asset_ids: Array.from(byId.keys()) },
-  )
+  /*
+   * ── Why this read is wrapped ──────────────────────────────────────────
+   *
+   * The branch below handles a RETURNED error. It did not handle a THROWN
+   * one, and they are different failures: a transport error, an offline
+   * client or a missing method rejects the promise rather than resolving
+   * with `{ error }`.
+   *
+   * That became important the moment this function gained a caller on a
+   * commit path. An exception propagated out of
+   * `assertCorporateActionAllowsExecution` and surfaced as an opaque
+   * TypeError, turning a corporate-action check into a broken Execute
+   * button. A thrown failure now reads exactly like a returned one: the
+   * registry did not answer, so NOTHING is known, and the caller decides
+   * what that permits.
+   *
+   * Same class as the recorded `PostgrestBuilder` defect in this codebase,
+   * where a missing rejection path cost a false 500 on holdings ingestion.
+   */
+  let data: VerifiedActionRow[] | null = null
+  let error: { message: string } | null = null
+  try {
+    const res = await registry.rpc(
+      'verified_unapplied_actions_for_assets',
+      { p_asset_ids: Array.from(byId.keys()) },
+    )
+    data = res.data
+    error = res.error
+  } catch (e) {
+    /*
+     * The message is captured for the branch below, but note what this
+     * catch actually buys: NOT the `ok: false`, which the `!Array.isArray`
+     * guard further down would produce anyway from `data` still being null.
+     * What it buys is that the exception does not escape this function.
+     *
+     * Worth stating because it is how the injection test has to be built. A
+     * catch that swallowed the error silently still passed every assertion
+     * here; only removing the catch, so the throw propagates, fails them.
+     */
+    error = { message: e instanceof Error ? e.message : String(e) }
+  }
 
   if (error) {
     // Recorded, not thrown. See the header: a transient failure must not turn

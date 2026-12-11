@@ -221,7 +221,18 @@ describe('numerator and denominator stay in one money', () => {
     const b = basisFromBook(bookWith(CARRYING, 'book_mark', null) as never, PORTFOLIO, ASSET)
     if (isRefusal(b)) throw new Error(b.reason)
 
-    const sized = computeAcceptSizing(b, '6.08', 'buy', ASSET)
+    /*
+     * `intent: 'simulate'` because this test is about ARITHMETIC, not about
+     * the corporate-action gate.
+     *
+     * `basisFromBook` defaults `registryOk` to false when no registry answer
+     * is passed, and a `commit` against an unverified valuation is blocked
+     * pending explicit review. That is correct behaviour, covered in
+     * `corporate-action-gate.test.ts`; demanding it here would make a
+     * denominator test fail for a reason that has nothing to do with
+     * denominators.
+     */
+    const sized = computeAcceptSizing(b, '6.08', 'buy', ASSET, { intent: 'simulate' })
     if (!sized.ok) throw new Error(sized.reason)
 
     // The achieved weight, recomputed from the shares the sizing produced,

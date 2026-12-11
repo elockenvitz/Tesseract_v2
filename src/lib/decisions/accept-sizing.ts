@@ -41,6 +41,12 @@
 import { supabase } from '../supabase'
 import { currentBook, type HoldingRow } from '../holdings/portfolio-context'
 import { fetchUnappliedEvents } from '../market-data/unapplied-events'
+import {
+  assessCorporateActionGate,
+  sizingKindOf,
+  type CorporateActionGateDecision,
+  type TradeIntent,
+} from '../portfolio/corporate-action-gate'
 import { normalizeSizing, type NormalizationContext } from '../trade-lab/normalize-sizing'
 import { parseSizingInput, toSizingSpec } from '../trade-lab/sizing-parser'
 import type { TradeAction, ComputedValues, SizingSpec } from '../../types/trading'
@@ -72,34 +78,48 @@ export interface AcceptSizingBasis {
   priceBasis: PriceBasis
   priceAsOf: string | null
   /**
-   * Set when ANOTHER holding in this book carries a verified corporate
-   * action that has not been applied to its share count.
+   * The corporate-action registry's answer, carried as FACTS rather than as
+   * a decision or a sentence.
    *
-   * Not a refusal, and the distinction is the whole of it. This asset's own
-   * share count and price are sound, so `target = current + delta` still
-   * closes in the money it is measured in. What is off is the DENOMINATOR:
-   * the affected holding's share count is wrong, so `portfolioTotalValue` is
-   * wrong, so the target WEIGHT this trade is expressed as is a share of a
-   * book that does not add up.
+   * ── Why facts and not a verdict ────────────────────────────────────────
    *
-   * The PM is told in words rather than having the number withheld, because
-   * the share delta is still the right one for the weight they asked for.
-   * When the asset being sized is ITSELF affected this path REFUSES instead:
-   * a delta cannot be derived from a base that is provably wrong.
+   * The decision cannot be made here. What an unapplied corporate action
+   * forbids depends on how the size was expressed: a target WEIGHT divides
+   * by the book total and is therefore exposed to another holding's
+   * valuation, while a share count is not. The framework is only known once
+   * the sizing input has been parsed, which happens in
+   * `computeAcceptSizing`.
    *
-   * Null when the registry could not be reached. That is deliberate and is
-   * not the same as "clean": an unreachable registry is reported at the
-   * portfolio level by `assessValuationReliability`, and repeating it on
-   * every sizing attempt would put a warning on every approval until the
-   * batched RPC is deployed, which is how a warning becomes wallpaper.
+   * So this type carries what was observed and
+   * `assessCorporateActionGate` decides, in ONE place, for every surface.
+   * An earlier version of this file baked a finished sentence in here and a
+   * second copy of the rule lived in `basisFromBook`, which is how a preview
+   * comes to disagree with the commit.
+   *
+   * `registryOk` false means the registry did not answer. That is NOT the
+   * same as an empty `affectedSymbols` on a successful read, and the two
+   * must never be collapsed: the first is "nothing is known", the second is
+   * "nothing is outstanding". Conflating them is what left ROKU mispriced
+   * for 35 days behind a safeguard that was working correctly.
    */
-  registryWarning: string | null
+  registryOk: boolean
+  /** Symbols the registry named. Empty when it did not answer. */
+  affectedSymbols: readonly string[]
 }
 
 export type AcceptSizingRefusal = {
   ok: false
   /** Shown to the PM and written to `execution_note`. Must say what is missing. */
   reason: string
+  /**
+   * Present when the corporate-action gate was the thing that refused.
+   *
+   * Carried so a surface can tell a gate refusal apart from the other
+   * refusals on this path (no price, not held, unparseable sizing) and offer
+   * the review step when `requiresReview` is set. Absent for every other
+   * refusal, which is how a caller knows a review would not help.
+   */
+  gate?: CorporateActionGateDecision
 }
 
 export type AcceptSizingResult =
@@ -116,6 +136,16 @@ export type AcceptSizingResult =
        * approving rests on a mark that is N days old.
        */
       priceWarning: string | null
+      /**
+       * The corporate-action gate's verdict for this sizing.
+       *
+       * Present on the SUCCESS branch too, because "allowed" is not the same
+       * as "nothing to say": a share-count commit against a book with an
+       * affected holding proceeds, and the portfolio metrics beside it are
+       * provisional. A surface that renders the number must be able to
+       * render that qualification without asking a second source.
+       */
+      gate: CorporateActionGateDecision
     }
   | AcceptSizingRefusal
 
@@ -198,63 +228,27 @@ export async function resolveAcceptSizingBasis(
   }
 
   /*
-   * ── Ask the corporate-action registry before sizing anything ───────────
+   * ── Read the corporate-action registry, and only READ it ───────────────
    *
-   * This path had no registry consultation at all, which mattered because it
-   * is a commitment boundary: `createAcceptedTrade` is the only insert that
-   * writes a share count, a notional and an assumed execution price.
+   * This is the authoritative read for the commit. It happens here, server
+   * side, from the book this function just loaded, so the commit never rests
+   * on a registry answer a client handed it: a preview can be minutes old,
+   * or crafted.
    *
-   * One batched call for the whole book. The two outcomes are deliberately
-   * different, because they are different problems:
-   *
-   *   the sized asset is affected   REFUSE. `target = current + delta` needs
-   *                                 a trustworthy `current`, and a share
-   *                                 count a verified event has not been
-   *                                 applied to is wrong by exactly the
-   *                                 ratio. A delta off that base is a
-   *                                 confidently wrong order.
-   *
-   *   another holding is affected   WARN. This asset's own figures are
-   *                                 sound, so the share delta is right for
-   *                                 the weight the PM asked for. What is
-   *                                 wrong is the denominator the weight is a
-   *                                 share of, and the honest answer is to
-   *                                 say so rather than withhold a number
-   *                                 that is correct on its own terms.
-   *
-   * A registry that does not answer changes nothing here. That is not a
-   * judgement that all is well: an unreachable registry is reported at the
-   * portfolio level, and repeating it on every sizing attempt would warn on
-   * every approval until the batched RPC is deployed, which is how a warning
-   * becomes wallpaper and stops being read.
+   * No decision is taken here. What an unapplied corporate action forbids
+   * depends on how the size was expressed, and the sizing input has not been
+   * parsed yet. `assessCorporateActionGate` decides once, in
+   * `computeAcceptSizing`, for every surface and both intents. An earlier
+   * version of this function made the decision inline and a second copy of
+   * the rule lived in `basisFromBook`, which is how a preview comes to
+   * disagree with the commit it was built to predict.
    */
   const bookPositions = book.positions.filter(p => p.portfolioId === portfolioId)
   const registry = await fetchUnappliedEvents(
     bookPositions.map(p => ({ id: p.assetId, symbol: p.symbol })),
   )
-
-  let registryWarning: string | null = null
-  if (registry.ok && registry.symbols.size > 0) {
-    const sizedSymbol = symbol ?? bookPositions.find(p => p.assetId === assetId)?.symbol ?? null
-    if (sizedSymbol && registry.symbols.has(sizedSymbol)) {
-      return {
-        ok: false,
-        reason:
-          `${sizedSymbol} has a verified corporate action that has not been applied to ` +
-          'its share count, so the current position is wrong by the event ratio and a ' +
-          'target weight cannot be converted into a share delta. Apply the corporate ' +
-          'action to this holding first.',
-      }
-    }
-    const others = [...registry.symbols].filter(s => s !== sizedSymbol).sort()
-    if (others.length > 0) {
-      registryWarning =
-        `${others.join(', ')} ${others.length === 1 ? 'has' : 'have'} a verified corporate ` +
-        'action that has not been applied, so this book total is wrong and the target ' +
-        'weight is a share of a book that does not add up. The share delta below is ' +
-        'correct for the weight requested.'
-    }
-  }
+  const affectedSymbols = registry.ok ? [...registry.symbols].sort() : []
+  const registryOk = registry.ok
 
   const position = book.byKey.get(`${portfolioId}:${assetId}`)
 
@@ -289,7 +283,8 @@ export async function resolveAcceptSizingBasis(
        * means something else.
        */
       priceAsOf: null,
-      registryWarning,
+      registryOk,
+      affectedSymbols,
     }
   }
 
@@ -333,7 +328,8 @@ export async function resolveAcceptSizingBasis(
     isNewPosition: true,
     priceBasis: 'stored_close',
     priceAsOf: (closeRow as { date?: string } | null)?.date ?? null,
-    registryWarning,
+    registryOk,
+    affectedSymbols,
   }
 }
 
@@ -380,27 +376,19 @@ export function basisFromBook(
    * refusal when they act on it. That is a more subtle version of exactly
    * the defect this file was written to fix.
    *
-   * `symbol` is needed alongside the set because the registry answers by
-   * symbol while this function is addressed by asset id.
+   * Carried through as FACTS, not as a verdict. The decision needs the
+   * parsed sizing framework and is taken once, in `computeAcceptSizing`, by
+   * `assessCorporateActionGate`. This function used to make the call itself,
+   * which meant the rule existed twice.
    *
    * Omitted means the caller has no registry answer, which is NOT the same
-   * as a clean one. It produces no warning here because an unreachable
-   * registry is reported at the portfolio level; see `registryWarning`.
+   * as a clean one: `registryOk` false is what carries that distinction, and
+   * the gate treats the two differently.
    */
-  registry?: { affectedSymbols: ReadonlySet<string>; symbol: string | null },
+  registry?: { ok: boolean; affectedSymbols: ReadonlySet<string> },
 ): AcceptSizingBasis | AcceptSizingRefusal {
   if (!book || !portfolioId || !assetId) {
     return { ok: false, reason: 'Reading the current book…' }
-  }
-  const sizedSymbol = registry?.symbol ?? null
-  if (sizedSymbol && registry?.affectedSymbols.has(sizedSymbol)) {
-    return {
-      ok: false,
-      reason:
-        `${sizedSymbol} has a verified corporate action that has not been applied to its ` +
-        'share count, so the current position is wrong by the event ratio and a target ' +
-        'weight cannot be converted into a share delta.',
-    }
   }
   const totals = book.byPortfolio.get(portfolioId)
   if (!totals || !(totals.totalValue > 0)) {
@@ -448,22 +436,17 @@ export function basisFromBook(
     // date is when the book asserted the mark, not when it was true.
     priceAsOf: position.markAsOf ?? null,
     /*
-     * Another holding in this book is affected. Same split as the server
-     * path: this asset's own figures are sound, so the delta is right for
-     * the weight requested, but the denominator it is a share of is not.
+     * The registry's answer, passed straight through. No decision is taken
+     * here: `computeAcceptSizing` asks the one gate once the sizing
+     * framework is known, so this preview and the commit reach the same
+     * verdict by construction rather than by two copies agreeing.
+     *
+     * `ok` defaults to FALSE when the caller passed nothing. A default of
+     * true would have an absent answer report a verified book, which is the
+     * original defect in one line.
      */
-    registryWarning: (() => {
-      const others = [...(registry?.affectedSymbols ?? [])]
-        .filter(s => s !== sizedSymbol)
-        .sort()
-      if (others.length === 0) return null
-      return (
-        `${others.join(', ')} ${others.length === 1 ? 'has' : 'have'} a verified corporate ` +
-        'action that has not been applied, so this book total is wrong and the target ' +
-        'weight is a share of a book that does not add up. The share delta shown is ' +
-        'correct for the weight requested.'
-      )
-    })(),
+    registryOk: registry?.ok ?? false,
+    affectedSymbols: [...(registry?.affectedSymbols ?? [])].sort(),
   }
 }
 
@@ -477,6 +460,25 @@ export function computeAcceptSizing(
   sizingInput: string,
   action: TradeAction,
   assetId: string,
+  /**
+   * What the registry's answer is allowed to forbid for this call.
+   *
+   * `symbol` is needed because the registry answers by symbol while this
+   * function is addressed by asset id.
+   *
+   * `intent` defaults to `commit`, which is the SAFE default: a caller that
+   * does not say gets the stricter answer. The approval strip in the
+   * Decision Inbox passes `commit` deliberately even though it is a
+   * preview, because it previews a commitment: if it claimed `simulate` it
+   * would show a weight-based number the commit then refuses, which is the
+   * preview/commit divergence this module exists to prevent. Only a genuine
+   * what-if, such as a Trade Lab simulation, passes `simulate`.
+   */
+  gate?: {
+    symbol?: string | null
+    intent?: TradeIntent
+    acknowledgedUnverified?: boolean
+  },
 ): AcceptSizingResult {
   const trimmed = (sizingInput ?? '').trim()
   if (!trimmed) {
@@ -489,6 +491,29 @@ export function computeAcceptSizing(
       ok: false,
       reason: `“${trimmed}” is not a sizing instruction this path can execute${parsed.error ? `: ${parsed.error}` : ''}. Size it in Trade Lab instead.`,
     }
+  }
+
+  /*
+   * ── The ONE corporate-action decision ─────────────────────────────────
+   *
+   * Taken here and nowhere else, because this is the first point at which
+   * both halves of the question are known: what the registry said (carried
+   * on the basis) and how the size was expressed (just parsed). A target
+   * weight divides by the book total and is therefore exposed to another
+   * holding's valuation; a share count is not.
+   *
+   * Everything downstream renders this verdict. No surface re-derives it.
+   */
+  const decision = assessCorporateActionGate({
+    intent: gate?.intent ?? 'commit',
+    sizingKind: sizingKindOf(parsed.framework!),
+    symbol: gate?.symbol ?? null,
+    registryOk: basis.registryOk,
+    affectedSymbols: new Set(basis.affectedSymbols),
+    acknowledgedUnverified: gate?.acknowledgedUnverified,
+  })
+  if (!decision.allow) {
+    return { ok: false, reason: decision.blockedReason!, gate: decision }
   }
 
   const ctx: NormalizationContext = {
@@ -584,7 +609,16 @@ export function computeAcceptSizing(
       'Re-mark the book for a current valuation.'
     : null
 
-  return { ok: true, computed, spec: toSizingSpec(trimmed, parsed), basis, priceWarning }
+  return {
+    ok: true,
+    computed,
+    spec: toSizingSpec(trimmed, parsed),
+    basis,
+    priceWarning,
+    // The verdict travels with the allowed result, because "allowed" still
+    // carries a qualification in the share-count and registry-down cases.
+    gate: decision,
+  }
 }
 
 /** The book-basis phrase for a warning, without needing the symbol passed in. */

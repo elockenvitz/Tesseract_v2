@@ -21,7 +21,7 @@
  * disagreed with the commit would be a subtler form of the defect this
  * change exists to remove.
  */
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowRight } from 'lucide-react'
 import { basisFromBook, computeAcceptSizing, isRefusal } from '../../lib/decisions/accept-sizing'
 import type { CurrentBook } from '../../lib/holdings/portfolio-context'
@@ -80,24 +80,53 @@ export function ApproveExecutePreview({
    */
   affectedSymbols?: ReadonlySet<string>
 }) {
+  /*
+   * Whether a person has explicitly reviewed an UNVERIFIED valuation.
+   *
+   * Local and not persisted, deliberately. It is an acknowledgement of what
+   * is on screen right now, so it must not survive a different request, a
+   * different asset or a reload. A stored flag would become a standing
+   * waiver, which is the opposite of an explicit review.
+   */
+  const [reviewed, setReviewed] = useState(false)
+
   const preview = useMemo(() => {
     const basis = basisFromBook(book as never, portfolioId, assetId, {
       /*
-       * An absent answer contributes an EMPTY set, which produces no refusal
-       * and no warning. That is not a claim the book is clean: an
-       * unreachable registry is reported at the portfolio level, and
-       * repeating it on every approval strip would warn on every decision
-       * until the batched RPC is deployed, which is how a warning becomes
-       * wallpaper.
+       * `ok` false when the caller has no answer, so the gate can tell
+       * "nothing is known" from "nothing is outstanding" instead of reading
+       * an empty set as a clean book.
        */
+      ok: affectedSymbols != null,
       affectedSymbols: affectedSymbols ?? new Set<string>(),
-      symbol,
     })
     if (isRefusal(basis)) return { kind: 'unavailable' as const, reason: basis.reason }
-    const sized = computeAcceptSizing(basis, sizingInput, action, assetId!)
-    if (!sized.ok) return { kind: 'unavailable' as const, reason: sized.reason }
-    return { kind: 'ok' as const, computed: sized.computed, basis }
-  }, [book, portfolioId, assetId, sizingInput, action, affectedSymbols, symbol])
+    /*
+     * `intent: 'commit'`, even though this is a preview.
+     *
+     * It previews a COMMITMENT. Claiming `simulate` would earn the softer
+     * verdict and show a weight-based number the commit then refuses, which
+     * is precisely the preview/commit divergence this strip exists to
+     * prevent. A genuine what-if, like a Trade Lab simulation, passes
+     * `simulate`; this does not.
+     */
+    const sized = computeAcceptSizing(basis, sizingInput, action, assetId!, {
+      symbol,
+      intent: 'commit',
+      acknowledgedUnverified: reviewed,
+    })
+    if (!sized.ok) {
+      return {
+        kind: 'unavailable' as const,
+        reason: sized.reason,
+        // Only an unverified valuation can be cleared by a person looking at
+        // it. Every other refusal here (no mark, not held, unparseable
+        // sizing) is a fact a click cannot change, so no button is offered.
+        reviewable: sized.gate?.requiresReview === true,
+      }
+    }
+    return { kind: 'ok' as const, computed: sized.computed, basis, gate: sized.gate }
+  }, [book, portfolioId, assetId, sizingInput, action, affectedSymbols, symbol, reviewed])
 
   if (preview.kind === 'unavailable') {
     return (
@@ -108,6 +137,29 @@ export function ApproveExecutePreview({
           {preview.reason}{' '}
           {/* Never imply the trade will execute anyway. */}
           Approving records the decision; execution only follows if it can be sized.
+          {/*
+            The review step, offered only where a person can actually settle
+            the question.
+
+            This is what keeps the gate from being an outage. The batched
+            registry RPC is not deployed yet, so TODAY every weight-based
+            commit lands here. Without this button the Decision Inbox would
+            simply stop sizing trades, and a gate that stops all work gets
+            removed rather than fixed.
+
+            Acknowledging does not claim the book is clean. It records that a
+            person saw "unverified" and chose to proceed, which is the
+            difference between an accepted risk and an unnoticed one.
+          */}
+          {preview.reviewable && (
+            <button
+              type="button"
+              onClick={() => setReviewed(true)}
+              className="mt-1 block rounded border border-amber-400 dark:border-amber-500/50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/20"
+            >
+              I have reviewed this; size it anyway
+            </button>
+          )}
         </div>
       </div>
     )
@@ -144,16 +196,19 @@ export function ApproveExecutePreview({
       )}
 
       {/*
-        Another holding in this book carries an unapplied corporate action.
-        Shown rather than suppressed, and shown WITH the numbers rather than
-        instead of them: the share delta is right for the weight requested,
-        and it is the weight's denominator that is wrong. Withholding the
-        preview here would hide a correct figure; showing it unqualified
-        would imply a book that adds up.
+        The gate allowed this but had something to say: a share-count commit
+        against a book with an affected holding proceeds, and the portfolio
+        metrics beside it are provisional. Shown WITH the numbers rather than
+        instead of them, because the share count is correct and it is the
+        surrounding weights that are not.
+
+        The sentence comes from the gate, not from this component. One
+        wording across every surface, so the same condition does not read as
+        two different problems on two screens.
       */}
-      {basis.registryWarning && (
+      {preview.gate.qualification && (
         <div className="text-[10px] leading-snug text-rose-600 dark:text-rose-400">
-          {basis.registryWarning}
+          {preview.gate.qualification}
         </div>
       )}
 

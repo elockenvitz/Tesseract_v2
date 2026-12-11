@@ -40,6 +40,11 @@ import { FINAL_STAGE } from '../ideas/stage-model'
 import { parseSizingInput } from '../trade-lab/sizing-parser'
 import { nearlyEqual } from '../mobile/exploration'
 import { assertBookablePrice } from '../market-data/sizing-price'
+import { fetchUnappliedEvents } from '../market-data/unapplied-events'
+import {
+  assessCorporateActionGate,
+  sizingKindOf,
+} from '../portfolio/corporate-action-gate'
 import {
   recordDecisionRecorded,
   recordRecommendationSubmitted,
@@ -75,6 +80,29 @@ export interface ExecuteSimVariantsParams {
   batchDescription?: string | null
   /** PM acting on the execute. */
   context: ActionContext
+  /**
+   * That a person explicitly reviewed an UNVERIFIED valuation before
+   * executing.
+   *
+   * ── Why this parameter has to exist ───────────────────────────────────
+   *
+   * Without it, Trade Lab Execute stops working entirely whenever the
+   * corporate-action registry cannot be reached. That is not hypothetical:
+   * the batched registry RPC ships in migration 20261211190000, which is
+   * NOT applied, so today the registry answers nothing and every execution
+   * would be refused.
+   *
+   * A safeguard that turns the product off does not survive. It gets
+   * deleted, or routed around, and the next version of this rule is a flag
+   * someone sets to get work done. So the honest reading of "require
+   * explicit review at commitment" is a review a person can actually give.
+   *
+   * It cannot widen anything: the gate consults it only in the branch where
+   * the registry gave no answer, and it has no effect on a security with a
+   * verified unapplied action or a weight-based commit against a short book
+   * total. Those come from this service's own registry read.
+   */
+  acknowledgedUnverified?: boolean
   /** Optional per-variant reason/rationale. Keys are variant IDs. The
    *  string lands on accepted_trade.acceptance_note for each committed
    *  trade, so the context is permanent on the Trade Book row and the
@@ -540,6 +568,139 @@ export function assertSizingAgreesWithInput(v: {
   // shares_* and active_* resolve through price and benchmark weight, which are
   // not available here. The normalizer owns those; this guard stays silent
   // rather than re-deriving them badly.
+}
+
+/**
+ * Refuse a Trade Lab execution that an unapplied corporate action invalidates.
+ *
+ * ── Why this is in the execute service and not in the UI ─────────────────
+ *
+ * Trade Lab's execute path is a canonical trade commit path: it writes
+ * accepted trades and moves the modeled book. A check that lives only in the
+ * screen is a check a second caller skips, and this service already has one
+ * other caller besides the button.
+ *
+ * It reads the registry ITSELF rather than accepting a verdict from the
+ * client. The screen's answer may be minutes old, and a simulation can sit
+ * open for a long time: production records Trade Lab auto-creating a
+ * simulation on page load, so an open tab is not evidence of a recent read.
+ *
+ * ── What it refuses, and what it deliberately lets through ───────────────
+ *
+ * The decision is `assessCorporateActionGate`'s, not this function's. It
+ * supplies the facts and raises the first refusal. So:
+ *
+ *   - a variant whose own security has a verified unapplied action is
+ *     refused, because its share count is wrong by the event ratio
+ *   - a WEIGHT-based variant is refused while another holding is affected,
+ *     because the book total it divides by is a partial sum
+ *   - a SHARE-based variant proceeds, because it does not divide by that
+ *     total
+ *   - every variant is refused if the registry could not be reached AND no
+ *     review was recorded, so an outage is not read as a clean book
+ *
+ * The whole batch is refused on the first blocked variant rather than
+ * committing the rest. A batch is a single intent and a partial execution of
+ * it is the harder thing to unwind: the PM would have to work out which half
+ * went through.
+ */
+export async function assertCorporateActionAllowsExecution(
+  variants: readonly IntentVariantWithDetails[],
+  portfolioId: string,
+  acknowledgedUnverified?: boolean,
+  /**
+   * Whether an unreachable registry blocks this execution.
+   *
+   * ── Why this is a parameter and not simply `true` ─────────────────────
+   *
+   * Trade Lab has no review step yet. The Decision Inbox grew one in this
+   * same change, so there an outage holds the commitment and a person can
+   * clear it. Here there is nobody to ask, and blocking would turn Trade
+   * Lab Execute off completely for as long as the registry is unreachable,
+   * which is RIGHT NOW: the batched RPC ships in migration 20261211190000
+   * and that migration is not applied.
+   *
+   * So the default is `false` and it is named for what it is, rather than
+   * Trade Lab passing `acknowledgedUnverified: true` and recording a review
+   * that nobody performed. A fake acknowledgement would be the worse
+   * outcome by far: it would look like consent in the code and in any audit
+   * built on it.
+   *
+   * This is NOT "unknown treated as clear". The unverified state is already
+   * on screen: the portfolio surfaces carry an "Unverified" chip wherever
+   * the book is shown, from the same registry answer. What is missing is a
+   * per-execution review, and that is the remaining gap, recorded here
+   * rather than papered over.
+   *
+   * The cases that matter most are unaffected by this flag. A security with
+   * a verified unapplied action, and a weight-based execution against a
+   * book total known to be short, are both still refused outright.
+   */
+  blockWhenRegistryUnavailable = false,
+): Promise<void> {
+  /*
+   * The WHOLE book, not just the assets being traded.
+   *
+   * Asking only about the variants would miss the case the gate exists for.
+   * ROKU is held in this product's books and is not being traded: its
+   * unapplied action makes the book total a partial sum, which invalidates
+   * the WEIGHT of every other trade in the batch. A registry read scoped to
+   * the traded assets would return clean and let all of them through.
+   *
+   * Holdings rows are read, not the valued book, because only the asset ids
+   * and symbols are needed and the registry scopes itself to the caller's
+   * org inside the function.
+   */
+  const { data: holdings } = await supabase
+    .from('portfolio_holdings')
+    .select('asset_id, assets(symbol)')
+    .eq('portfolio_id', portfolioId)
+
+  const bookAssets = new Map<string, string | null>()
+  for (const h of (holdings ?? []) as unknown as Array<{
+    asset_id: string | null
+    assets?: { symbol?: string | null } | null
+  }>) {
+    if (h.asset_id) bookAssets.set(h.asset_id, h.assets?.symbol ?? null)
+  }
+  // The traded assets too: a variant can open a position the book does not
+  // hold yet, and that security's own corporate action still matters.
+  for (const v of variants) {
+    if (v.asset_id) bookAssets.set(v.asset_id, v.asset?.symbol ?? null)
+  }
+
+  const registry = await fetchUnappliedEvents(
+    [...bookAssets].map(([id, symbol]) => ({ id, symbol })),
+  )
+
+  for (const v of variants) {
+    const input = v.sizing_input?.trim()
+    if (!input) continue
+    const parsed = parseSizingInput(input, { has_benchmark: true })
+    if (!parsed.is_valid || !parsed.framework) continue
+
+    const decision = assessCorporateActionGate({
+      intent: 'commit',
+      sizingKind: sizingKindOf(parsed.framework),
+      symbol: v.asset?.symbol ?? null,
+      registryOk: registry.ok,
+      affectedSymbols: registry.symbols,
+      /*
+       * A real review clears it when one was given. Absent that, an
+       * unreachable registry does not block here unless the caller asked
+       * for it: see `blockWhenRegistryUnavailable` above for why, and for
+       * what is still refused regardless.
+       */
+      acknowledgedUnverified:
+        acknowledgedUnverified || (!registry.ok && !blockWhenRegistryUnavailable),
+    })
+
+    if (!decision.allow) {
+      throw new Error(
+        `Refusing to execute ${v.asset?.symbol ?? 'this variant'}: ${decision.blockedReason}`,
+      )
+    }
+  }
 }
 
 /**
@@ -1181,7 +1342,10 @@ async function linkDecisionRequestToTrade(decisionRequestId: string, acceptedTra
 export async function executeSimVariants(
   params: ExecuteSimVariantsParams,
 ): Promise<ExecuteSimVariantsResult> {
-  const { variants, portfolioId, batchName, batchDescription, context, reasonsByVariantId } = params
+  const {
+    variants, portfolioId, batchName, batchDescription, context, reasonsByVariantId,
+    acknowledgedUnverified,
+  } = params
 
   // Defensive: assert all variants belong to the requested portfolio.
   for (const v of variants) {
@@ -1191,6 +1355,22 @@ export async function executeSimVariants(
       )
     }
   }
+
+  /*
+   * ── The corporate-action gate, BEFORE anything is written ─────────────
+   *
+   * Placed above the batch insert on purpose. A refused execution must
+   * leave no trace: the batch row below is a real write, and creating it
+   * first would mean a denied request still produced a row someone has to
+   * reconcile.
+   *
+   * This is Trade Lab's half of "the same rule everywhere". The Decision
+   * Inbox asks the same function with the same intent; only the surface
+   * differs. Simulation inside Trade Lab is NOT gated here, because a
+   * provisional what-if is how a PM discovers the reconciliation is worth
+   * doing. This is the EXECUTE path, where the money moves.
+   */
+  await assertCorporateActionAllowsExecution(variants, portfolioId, acknowledgedUnverified)
 
   // 1. Create the batch up-front.
   const sourceBuckets = new Set(variants.map(classifyVariantSource))

@@ -29,12 +29,17 @@ const SHOP: AcceptSizingBasis = {
   priceBasis: 'book_mark',
   priceAsOf: '2026-09-29',
   /*
-   * Required rather than optional on `AcceptSizingBasis`, so every
-   * construction site has to state it. An optional field would default to
-   * "no warning" for a caller that forgot it, which is the fail-open shape
-   * that let the registry answer go unread in the first place.
+   * The registry answered and named nothing, which is what this suite's
+   * arithmetic cases assume: a clean, verified book.
+   *
+   * Stated rather than defaulted. `registryOk` has no default on purpose,
+   * because a default of true would let a fixture that forgot it assert a
+   * verified valuation it never established, and a default of false would
+   * make every arithmetic test here fail for a reason that has nothing to
+   * do with arithmetic.
    */
-  registryWarning: null,
+  registryOk: true,
+  affectedSymbols: [],
 }
 
 const ASSET = '26003bd1-aff7-48ce-962a-068ad092298b'
@@ -230,7 +235,17 @@ describe('basisFromBook — the preview uses the commit’s inputs', () => {
   })
 
   it('previewing and committing agree on the share count', () => {
-    const b = basisFromBook(book, 'p1', ASSET)
+    /*
+     * Both sides given the SAME registry answer, because that is the claim
+     * under test: identical inputs produce an identical share count.
+     *
+     * Passing it to one side only would compare a verified commit against an
+     * unverified preview, and the preview would be blocked pending review.
+     * That difference is real behaviour, covered in
+     * `accept-sizing-corporate-action.test.ts`; it is not what this
+     * assertion is about.
+     */
+    const b = basisFromBook(book, 'p1', ASSET, { ok: true, affectedSymbols: new Set() })
     if (isRefusal(b)) throw new Error('expected basis')
     const preview = computeAcceptSizing(b, '-0.5', 'sell', ASSET)
     const commit = computeAcceptSizing(SHOP, '-0.5', 'sell', ASSET)

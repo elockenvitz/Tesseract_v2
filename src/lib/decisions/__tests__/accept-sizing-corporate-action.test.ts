@@ -1,203 +1,219 @@
 /**
- * Sizing a trade against a book that carries an unapplied corporate action.
+ * The corporate-action gate as the SIZING PATH applies it.
  *
- * ── The two outcomes, and why they are different ─────────────────────────
+ * ── What this file covers that `corporate-action-gate.test.ts` does not ───
  *
- * This is a commitment boundary: approving writes a share count, a notional
- * and an assumed execution price, and `createAcceptedTrade` is the only
- * insert that does it. So the question "can this be sized" has to be
- * answered before the number is shown, not after it is acted on.
+ * That suite tests the rule. This one tests the WIRING: that the sizing path
+ * asks the gate at all, hands it the right sizing framework, and defaults to
+ * the strict intent.
  *
- * There are two distinct problems and they deserve two distinct answers:
+ * A correct rule nothing calls is the exact failure this workstream exists
+ * to fix. `fetchUnappliedEvents` had ZERO callers while ROKU sat mispriced
+ * for 35 days behind a safeguard that was, in itself, working.
  *
- *   the sized asset is affected   REFUSE. `target = current + delta` needs a
- *                                 trustworthy `current`. A share count a
- *                                 verified event has not been applied to is
- *                                 wrong by exactly the event ratio, so a
- *                                 delta computed off it is a confidently
- *                                 wrong order.
+ * So the assertions here are deliberately about plumbing:
  *
- *   another holding is affected   WARN, and still show the number. This
- *                                 asset's own shares and price are sound, so
- *                                 the delta is right for the weight asked
- *                                 for. What is wrong is the DENOMINATOR the
- *                                 weight is a share of.
- *
- * Collapsing those two into one answer loses real information either way:
- * refusing both withholds a correct figure, and warning on both lets a
- * provably wrong order through with a sentence attached.
- *
- * ── Why these tests are on `basisFromBook` ───────────────────────────────
- *
- * It is the PREVIEW path, and the preview is where a divergence would
- * actually hurt: the PM would see a confident share count and only meet the
- * refusal on clicking. The server path applies the identical rule from the
- * identical registry answer.
+ *   - a bare percentage reaches the gate as `weight`, a share instruction as
+ *     `shares`
+ *   - the default intent is `commit`, so a caller that forgets gets the
+ *     stricter answer rather than the permissive one
+ *   - the verdict travels on the RESULT, including the success branch, so a
+ *     surface can render the qualification without asking a second source
+ *   - `basisFromBook` carries facts and does NOT decide, which is what keeps
+ *     the rule in one place
  */
 import { describe, it, expect } from 'vitest'
 
-import { basisFromBook, computeAcceptSizing, isRefusal } from '../accept-sizing'
+import {
+  basisFromBook,
+  computeAcceptSizing,
+  isRefusal,
+  type AcceptSizingBasis,
+} from '../accept-sizing'
 
-const PORTFOLIO = 'p1'
 const ASSET = 'a-aapl'
 
 /**
- * A two-name book. AAPL is the asset being sized; the second name exists so
- * "another holding is affected" is expressible at all.
+ * A clean, verified basis. Each test perturbs only the registry facts, so a
+ * failure points at the gate rather than at the arithmetic.
  */
-function book() {
-  return {
-    byKey: new Map([
-      [`${PORTFOLIO}:${ASSET}`, {
-        shares: 100,
-        price: 200,
-        mark: 200,
-        markOrigin: 'stored_close',
-        markAsOf: '2026-12-04',
-        weightPct: 20,
-      }],
-      [`${PORTFOLIO}:a-roku`, {
-        shares: 500,
-        price: 68.5,
-        mark: 68.5,
-        markOrigin: 'book_mark',
-        markAsOf: null,
-        weightPct: 80,
-      }],
-    ]),
-    byPortfolio: new Map([[PORTFOLIO, { totalValue: 100000, asOf: '2026-12-04' }]]),
-  }
+const CLEAN: AcceptSizingBasis = {
+  currentShares: 100,
+  currentWeight: 20,
+  price: 200,
+  portfolioTotalValue: 100000,
+  asOf: '2026-12-04',
+  isNewPosition: false,
+  priceBasis: 'book_mark',
+  priceAsOf: null,
+  registryOk: true,
+  affectedSymbols: [],
 }
 
-const sized = (registry?: { affectedSymbols: ReadonlySet<string>; symbol: string | null }) =>
-  basisFromBook(book() as never, PORTFOLIO, ASSET, registry)
+const basis = (over: Partial<AcceptSizingBasis> = {}): AcceptSizingBasis => ({ ...CLEAN, ...over })
 
-describe('the asset being sized is affected', () => {
-  const r = () => sized({ affectedSymbols: new Set(['AAPL']), symbol: 'AAPL' })
-
-  it('refuses rather than returning a share count', () => {
-    const basis = r()
-    expect(isRefusal(basis)).toBe(true)
+describe('the sizing path asks the gate at all', () => {
+  it('refuses a weight commit when the traded security is affected', () => {
+    const out = computeAcceptSizing(
+      basis({ affectedSymbols: ['AAPL'] }), '25', 'buy', ASSET, { symbol: 'AAPL' },
+    )
+    expect(out.ok).toBe(false)
+    if (out.ok) return
+    expect(out.reason).toMatch(/^AAPL has a verified corporate action/)
   })
 
-  it('says what is wrong and what to do about it', () => {
-    const basis = r()
-    if (!isRefusal(basis)) throw new Error('expected a refusal')
-    expect(basis.reason).toMatch(/^AAPL has a verified corporate action/)
-    expect(basis.reason).toMatch(/wrong by the event ratio/)
-    expect(basis.reason).toMatch(/cannot be converted into a share delta/)
+  it('carries the gate verdict on the refusal, so a surface can tell why', () => {
+    const out = computeAcceptSizing(
+      basis({ affectedSymbols: ['AAPL'] }), '25', 'buy', ASSET, { symbol: 'AAPL' },
+    )
+    if (out.ok) throw new Error('expected a refusal')
+    expect(out.gate?.allow).toBe(false)
+    expect(out.gate?.affected).toEqual(['AAPL'])
   })
 
-  it('does not leak a number through the sizing computation', () => {
+  it('carries the gate verdict on SUCCESS too', () => {
     /*
-     * The refusal has to happen BEFORE `computeAcceptSizing`, not alongside
-     * it. A refusal the caller can ignore is how a wrong order reaches a
-     * commit path that only checks `ok` on the last step.
+     * Allowed is not the same as nothing to say. A share-count commit
+     * against a book with an affected holding proceeds, and the weights
+     * shown beside it are provisional.
      */
-    const basis = r()
-    if (!isRefusal(basis)) throw new Error('expected a refusal')
-    expect(basis).not.toHaveProperty('currentShares')
-    expect(basis).not.toHaveProperty('portfolioTotalValue')
-  })
-})
-
-describe('another holding in the book is affected', () => {
-  const r = () => sized({ affectedSymbols: new Set(['ROKU']), symbol: 'AAPL' })
-
-  it('does NOT refuse: the delta is still right for the weight requested', () => {
-    expect(isRefusal(r())).toBe(false)
-  })
-
-  it('still computes a share count, so a correct figure is not withheld', () => {
-    const basis = r()
-    if (isRefusal(basis)) throw new Error('did not expect a refusal')
-    const out = computeAcceptSizing(basis, '25', 'buy', ASSET)
+    // `#150` is this product's share syntax: a target share count. Not
+     // "1000 sh", which the parser rejects.
+    const out = computeAcceptSizing(
+      basis({ affectedSymbols: ['ROKU'] }), '#150', 'buy', ASSET, { symbol: 'AAPL' },
+    )
     expect(out.ok).toBe(true)
     if (!out.ok) return
-    expect(out.computed.delta_shares).not.toBeNull()
-  })
-
-  it('warns, naming the other holding and the reason', () => {
-    const basis = r()
-    if (isRefusal(basis)) throw new Error('did not expect a refusal')
-    expect(basis.registryWarning).toMatch(/^ROKU has a verified corporate action/)
-    expect(basis.registryWarning).toMatch(/this book total is wrong/)
-    expect(basis.registryWarning).toMatch(/does not add up/)
-  })
-
-  it('says the delta shown IS correct, so the warning is not read as "ignore this"', () => {
-    const basis = r()
-    if (isRefusal(basis)) throw new Error('did not expect a refusal')
-    expect(basis.registryWarning).toMatch(/share delta shown is correct for the weight requested/)
-  })
-
-  it('pluralises for several affected holdings and sorts them', () => {
-    const basis = basisFromBook(
-      book() as never,
-      PORTFOLIO,
-      ASSET,
-      { affectedSymbols: new Set(['ROKU', 'ABC']), symbol: 'AAPL' },
+    expect(out.gate.qualification).toMatch(
+      /portfolio weights and totals shown beside it are provisional/,
     )
-    if (isRefusal(basis)) throw new Error('did not expect a refusal')
-    expect(basis.registryWarning).toMatch(/^ABC, ROKU have a verified corporate action/)
   })
 
-  it('excludes the sized symbol from the "others" list', () => {
-    const basis = basisFromBook(
-      book() as never,
-      PORTFOLIO,
-      ASSET,
-      // AAPL is in the set AND is the sized symbol, so the earlier refusal
-      // fires. This pins that the refusal takes precedence over the warning.
-      { affectedSymbols: new Set(['AAPL', 'ROKU']), symbol: 'AAPL' },
-    )
-    expect(isRefusal(basis)).toBe(true)
+  it('says nothing when the book is clean and verified', () => {
+    const out = computeAcceptSizing(basis(), '25', 'buy', ASSET, { symbol: 'AAPL' })
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.gate.qualification).toBeNull()
   })
 })
 
-describe('a registry that did not answer changes nothing here', () => {
-  it('produces no refusal and no warning when the set is empty', () => {
-    const basis = sized({ affectedSymbols: new Set<string>(), symbol: 'AAPL' })
-    expect(isRefusal(basis)).toBe(false)
-    if (isRefusal(basis)) return
-    expect(basis.registryWarning).toBeNull()
+describe('the sizing framework reaches the gate correctly', () => {
+  const affected = { affectedSymbols: ['ROKU'] }
+
+  it('treats a bare percentage as weight-based, so a commit is blocked', () => {
+    const out = computeAcceptSizing(basis(affected), '25', 'buy', ASSET, { symbol: 'AAPL' })
+    expect(out.ok).toBe(false)
+    if (out.ok) return
+    expect(out.reason).toMatch(/denominator known to be wrong/)
   })
 
-  it('produces no refusal and no warning when no registry is passed at all', () => {
-    /*
-     * Deliberate: an unreachable registry is reported at the PORTFOLIO
-     * level. Warning here too would put a sentence on every approval until
-     * the batched RPC is deployed, which is how a warning becomes wallpaper
-     * and stops being read. It is NOT a claim the book is clean.
-     */
-    const basis = sized()
-    expect(isRefusal(basis)).toBe(false)
-    if (isRefusal(basis)) return
-    expect(basis.registryWarning).toBeNull()
-  })
-
-  it('still sizes normally with no registry answer', () => {
-    const basis = sized()
-    if (isRefusal(basis)) throw new Error('did not expect a refusal')
-    const out = computeAcceptSizing(basis, '25', 'buy', ASSET)
+  it('treats a share instruction as share-based, so a commit proceeds', () => {
+    const out = computeAcceptSizing(basis(affected), '#150', 'buy', ASSET, { symbol: 'AAPL' })
     expect(out.ok).toBe(true)
   })
-})
 
-describe('the symbol the registry is matched on', () => {
-  it('does not refuse when the affected symbol is a DIFFERENT name', () => {
-    const basis = sized({ affectedSymbols: new Set(['MSFT']), symbol: 'AAPL' })
-    expect(isRefusal(basis)).toBe(false)
+  it('treats a share DELTA the same way', () => {
+    const out = computeAcceptSizing(basis(affected), '#+50', 'buy', ASSET, { symbol: 'AAPL' })
+    expect(out.ok).toBe(true)
   })
 
-  it('cannot refuse when the sized asset has no symbol to match', () => {
+  it('allows a weight-based SIMULATION off the same numbers', () => {
+    const out = computeAcceptSizing(
+      basis(affected), '25', 'buy', ASSET, { symbol: 'AAPL', intent: 'simulate' },
+    )
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.gate.qualification).toMatch(/This simulation is provisional/)
+    // The number is still produced. Withholding it would hide a figure that
+    // is correct for the weight requested.
+    expect(out.computed.delta_shares).not.toBeNull()
+  })
+})
+
+describe('the default intent is the strict one', () => {
+  it('blocks a weight commit with no intent passed', () => {
     /*
-     * Asserting the real limitation rather than pretending it is covered:
-     * the registry answers by symbol, so an asset with no symbol cannot be
-     * matched and is sized without a registry opinion. It is reported here
-     * so the gap is visible rather than discovered later.
+     * A caller that forgets must get the SAFER answer. Defaulting to
+     * `simulate` would mean every call site not yet converted silently
+     * commits against an unverified book.
      */
-    const basis = sized({ affectedSymbols: new Set(['AAPL']), symbol: null })
-    expect(isRefusal(basis)).toBe(false)
+    const out = computeAcceptSizing(basis({ affectedSymbols: ['ROKU'] }), '25', 'buy', ASSET)
+    expect(out.ok).toBe(false)
+  })
+
+  it('blocks a commit when the registry did not answer', () => {
+    const out = computeAcceptSizing(basis({ registryOk: false }), '25', 'buy', ASSET)
+    expect(out.ok).toBe(false)
+    if (out.ok) return
+    expect(out.gate?.requiresReview).toBe(true)
+  })
+
+  it('allows that commit once explicitly reviewed', () => {
+    const out = computeAcceptSizing(
+      basis({ registryOk: false }), '25', 'buy', ASSET,
+      { acknowledgedUnverified: true },
+    )
+    expect(out.ok).toBe(true)
+  })
+
+  it('allows exploration while the registry is down', () => {
+    const out = computeAcceptSizing(
+      basis({ registryOk: false }), '25', 'buy', ASSET, { intent: 'simulate' },
+    )
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.gate.qualification).toMatch(/Nothing is confirmed either/)
+  })
+})
+
+describe('basisFromBook carries the registry facts without deciding', () => {
+  const book = () => ({
+    byKey: new Map([[`p1:${ASSET}`, {
+      shares: 100, price: 200, mark: 200, markOrigin: 'stored_close',
+      markAsOf: '2026-12-04', weightPct: 20,
+    }]]),
+    byPortfolio: new Map([['p1', { totalValue: 100000, asOf: '2026-12-04' }]]),
+  })
+
+  it('defaults registryOk to FALSE when the caller passed no answer', () => {
+    /*
+     * The fail-safe direction. A default of true would have an absent answer
+     * report a verified book, which is the original defect in one line.
+     */
+    const b = basisFromBook(book() as never, 'p1', ASSET)
+    if (isRefusal(b)) throw new Error(b.reason)
+    expect(b.registryOk).toBe(false)
+  })
+
+  it('does NOT refuse on its own, even for an affected traded security', () => {
+    /*
+     * The decision needs the parsed sizing framework, which this function
+     * does not have. It used to refuse here, which meant the rule existed in
+     * two places and could drift apart. Pinned so a later change does not
+     * quietly reintroduce the second copy.
+     */
+    const b = basisFromBook(book() as never, 'p1', ASSET, {
+      ok: true, affectedSymbols: new Set(['AAPL']),
+    })
+    expect(isRefusal(b)).toBe(false)
+    if (isRefusal(b)) return
+    expect(b.affectedSymbols).toEqual(['AAPL'])
+  })
+
+  it('passes those facts through to a refusal at sizing time', () => {
+    const b = basisFromBook(book() as never, 'p1', ASSET, {
+      ok: true, affectedSymbols: new Set(['AAPL']),
+    })
+    if (isRefusal(b)) throw new Error(b.reason)
+    const out = computeAcceptSizing(b, '25', 'buy', ASSET, { symbol: 'AAPL' })
+    expect(out.ok).toBe(false)
+  })
+
+  it('sorts the symbols it carries, so the order is not query-dependent', () => {
+    const b = basisFromBook(book() as never, 'p1', ASSET, {
+      ok: true, affectedSymbols: new Set(['ROKU', 'ABC']),
+    })
+    if (isRefusal(b)) throw new Error(b.reason)
+    expect(b.affectedSymbols).toEqual(['ABC', 'ROKU'])
   })
 })
