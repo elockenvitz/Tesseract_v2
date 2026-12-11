@@ -446,7 +446,17 @@ const MAX_ERRORS = 0
 // no-confirmation delete of EVERY active portfolio's holdings history. 65
 // diagnostics, measured drop exactly 65. The safety argument, not the count,
 // is why that one went first.
-const MAX_REPO_ERRORS = 8253
+// Lowered 8253 -> 8251 on 2026-12-10, and this one is worth reading because it
+// is the first time the inert-schema cascade was paid down rather than noted.
+// The content-source write moved into `src/lib/lists/column-content-source-write.ts`,
+// which declares the three statements it sends instead of accepting what
+// `createClient<Database>` infers. The payload is now actually checked -- a
+// misspelled column stops compiling -- and the TS2769 plus TS2345 that the
+// call site used to carry are gone, along with an unused `useAuth()` binding.
+// One documented `as unknown as` at the seam, no `any`. The same move would
+// work at the other write sites; see the note above for why that belongs in
+// its own change.
+const MAX_REPO_ERRORS = 8251
 
 /**
  * A floor on real source files, now that they are counted as source files.

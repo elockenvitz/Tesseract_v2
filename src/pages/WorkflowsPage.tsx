@@ -4352,8 +4352,16 @@ export function WorkflowsPage({ className = '', tabId = 'workflows', onNavigate,
           const BATCH_SIZE = 100
           for (let i = 0; i < carriedItems.length; i += BATCH_SIZE) {
             const batch = carriedItems.slice(i, i + BATCH_SIZE)
+            // `workflow_id` belongs in the target. The unique index is
+            // (asset_id, workflow_id, stage_id, item_id) -- the same item of
+            // the same stage legitimately exists once per workflow branch,
+            // which is the whole point of carrying work forward into a NEW
+            // branch. A three-column target names no index at all, so Postgres
+            // answered every batch here with 42P10 and PostgREST turned that
+            // into a 400: the branch was created and the carried notes were
+            // silently dropped.
             await supabase.from('asset_checklist_items').upsert(batch, {
-              onConflict: 'asset_id,stage_id,item_id',
+              onConflict: 'asset_id,workflow_id,stage_id,item_id',
               ignoreDuplicates: false, // Overwrite if exists (fresh run populated them empty)
             })
           }

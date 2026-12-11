@@ -45,6 +45,8 @@
     "guard:relations": "node scripts/frontend-relation-audit.mjs",
     "guard:relations:inject": "node scripts/frontend-relation-audit.mjs --inject",
     "audit:unreached": "node scripts/unreached-modules.mjs",
+    "audit:conflict-targets": "node scripts/audit-conflict-targets.mjs",
+    "audit:conflict-targets:selftest": "node scripts/audit-conflict-targets.mjs --self-test",
     "test:migration-gates": "node scripts/test-apply-migration-gates.mjs",
     "test:migration-price-basis": "node scripts/test-price-basis-migration.mjs",
     "test:migration-security-master": "node scripts/test-security-master-migration.mjs",
