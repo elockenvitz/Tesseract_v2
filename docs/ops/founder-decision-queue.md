@@ -1598,7 +1598,7 @@ $0 for all three options.
 
 ---
 
-## 23. Fourteen of thirty-two portfolios claim a market value their own holdings do not add up to — `NEEDS YOUR CALL`
+## 23. Fourteen of thirty-two portfolios claim a market value their own holdings do not add up to — `CAUSE FOUND 2026-12-11`, `NEEDS ONE MIGRATION APPLIED`
 
 ### In plain language
 
@@ -1620,53 +1620,80 @@ about 1.5%.
 | Latest snapshot whose position COUNT disagrees | 2 |
 | Latest snapshot with no positions at all | 0 |
 
-### What I fixed, and what I did not
 
-**Fixed in code (PR open):** the one service that read that summary figure
-now adds up the positions instead. It already had them in hand -- it fetched
-the positions and then reported the summary row anyway. So nothing in the
-product will show the disagreeing number.
+### CORRECTION 2026-12-11: I said I could not establish the cause. I can, and did
 
-**Not fixed:** the 14 rows themselves. Correcting them means writing to the
-production database, which I do not do without your say-so. They are also
-not obviously wrong *because of a bug* -- see below.
+This section first said the ten identical $33,625,507.07 figures pointed at
+seeded test data and that attribution was open. **That was half the story and
+the wrong half.** Three further measurements settled it:
 
-### What I could not establish, and will not guess
+| | |
+|---|---|
+| Drifting portfolios that are `paper` or `manual_eod` | **14 of 14** |
+| Drifting portfolios with a position written over a minute after the summary row | 5 of 14 |
+| **Consistent** portfolios with a later position write | **0** |
 
-I do not know what wrote those rows. Ten of the 14 claim the **identical**
-figure, $33,625,507.07, across ten different portfolios and ten different
-dates. A live bug does not produce the same number ten times; seeded test
-data does. The project notes already say the demo corpus is largely junk.
+`paper` and `manual_eod` are the only two holdings modes where executing a
+trade writes back into holdings. When you execute a trade on one of those
+books, the code adds, changes or removes a position row on the latest
+snapshot -- and **never updates the summary above it**.
 
-So the honest statement is: the summary column and the positions disagree,
-I have made the product stop trusting the summary, and I cannot tell you
-whether the 14 rows are junk test data or real uploads that went wrong.
+So the identical figure is the original upload, frozen. The differing actual
+figures are the trades that happened afterwards. The other 9 are explained by
+share changes and position closures, neither of which leaves a timestamp.
+There is no counterexample: every portfolio that had a position written after
+upload is drifting, and no portfolio that is consistent had one.
 
-### One real code weakness I found while looking, NOT fixed
+**In plain language: this is not junk test data. Your own trade executions
+cause it, and they would keep causing it.**
 
-Both holdings writers save the summary row BEFORE the positions it describes.
-If the position write then fails, the summary has already been updated to
-describe an upload that never landed. The code comment at that point says
-"the previous upload for this snapshot is intact" -- true of the positions,
-not true of the summary row sitting above them.
+### What is fixed, and in what order it has to happen
 
-The fix is to write the summary figures last, after the positions, so a
-failure leaves the figure blank ("unknown") rather than wrong. That is a
-separate change and I have not made it.
+**Merged (#533):** the one service that read the summary figure now adds up
+the positions instead. No screen was showing the wrong number -- that service
+has no callers yet -- so this is prevention, not a repair of something you
+could see.
 
-### Your options
+**Prepared, NOT APPLIED (migration `20261211210000`):** the database now
+maintains the summary itself. A trigger on the positions table recomputes
+both figures after any insert, update or delete, inside whatever transaction
+made the change.
 
-1. **Leave the 14 rows alone.** The product no longer reads them. Cost: $0,
-   risk: none to what users see. The rows stay wrong in the database.
-2. **Tell me which portfolios are real**, and I will prepare one statement
-   per row that sets the summary to match its positions, for you to run and
-   approve individually. No bulk update.
-3. **Ask me to fix the writer order first**, so no future upload can create
-   this state, and decide about the existing rows later.
+That shape was chosen over "fix the two upload writers", which is the obvious
+answer, because it is the only one that covers the paths that actually cause
+this: the two trade-reflection paths, the two daily carry-forward routines
+(which copy the previous day's stale summary forward every single day,
+forever), the holdings-diff job, the seeder, and anything added next year. No
+writer has to remember. A rolled-back write rolls back the summary with it.
 
-I recommend 3 then 1: stop making new bad rows, and leave data I cannot
-attribute alone.
+Proven on an isolated PostgreSQL 17.11 cluster: 14 criteria, all pass,
+including initial upload, an executed trade, a closed position, an emptied
+snapshot, a rolled-back transaction, a retry, a short position, carry-forward,
+and one statement touching two snapshots. One criterion deliberately detaches
+the triggers and confirms the summary then stays stale -- reproducing your
+production defect exactly, which is how I know the test is real.
+
+### Item 2 of your brief: the 14 rows stay untouched
+
+You decided this and I agree with it. Worth saying plainly why, now that the
+cause is known: **neither number is the truth as of the snapshot date.** The
+summary was frozen at upload and the positions moved underneath it. Writing
+either one into the other would be inventing a history that did not happen.
+
+**One consequence to expect, so it is not a surprise:** once the migration is
+applied, the next time anything changes a position under one of those 14
+snapshots, the trigger fires and that summary becomes consistent with the
+positions at that moment. That is the invariant working, not a backfill. I am
+not adding a backfill and have not written one.
+
+### What you need to do
+
+Apply migration `20261211210000` in your next database session. It is additive
+-- one function and three triggers, no table or column changed, no data
+rewritten. Until it is applied, nothing changes: the three upload writers
+still set the figures exactly as they do today, so there is no ordering
+hazard and no window where the product is worse off.
 
 ### Cost
 
-$0 for all three options.
+$0.
