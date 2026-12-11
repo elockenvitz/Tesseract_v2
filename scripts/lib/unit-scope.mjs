@@ -126,6 +126,9 @@ export const GATED_DIRS = [
   'src/lib/security',
   'src/lib/services',
   'src/lib/coverage',
+  // Moved up from DEFERRED_DIRS. Holds the wiring assertions for the
+  // corporate-action safeguard; see the note at its old position below.
+  'src/lib/portfolio/__tests__',
   /*
    * `src/lib/trade-lab` had test files but no `__tests__` directory -- its
    * suites sat beside their sources as `*.test.ts` -- so the directory came
@@ -753,7 +756,13 @@ export const DEFERRED_DIRS = [
   // what the Work column says.
   'src/lib/permissions/__tests__',
   'src/lib/portfolio',
-  'src/lib/portfolio/__tests__',
+  // 'src/lib/portfolio/__tests__' moved UP to the gated list: it now holds the
+  // assertions that keep the corporate-action safeguard CONNECTED. That
+  // safeguard was built in four layers and joined at none of them, and the
+  // break that hid longest was a narrowing function silently dropping
+  // `unappliedEvents` -- which type-checks and reads as correct. A suite whose
+  // failure mode is a safeguard quietly doing nothing does not belong outside
+  // the gate. 6 files / 87 tests, green at the time of the move.
   // 'src/lib/research' and its `__tests__` moved UP to the gated list: the
   // subject registry's failure mode is reading another subject's rows with
   // every query still succeeding.

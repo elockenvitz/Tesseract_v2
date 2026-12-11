@@ -102,8 +102,10 @@ interface AssetRef {
   symbol: string | null
 }
 
-/** One row of `verified_unapplied_actions_for_asset`'s result. */
+/** One row of `verified_unapplied_actions_for_assets`'s result. */
 interface VerifiedActionRow {
+  /** Present on the batched function only; it is how a row finds its asset. */
+  asset_id: string | null
   corporate_action_id: string | null
   action_type: string | null
   effective_date: string | null
@@ -115,9 +117,22 @@ interface VerifiedActionRow {
  * ── Why this cast exists, and why it is narrow ──────────────────────────────
  *
  * `src/lib/database.types.ts` is generated from the APPLIED production
- * schema. `verified_unapplied_actions_for_asset` ships in migration
- * 20261207120000, which is committed and NOT yet applied, so the typed client
- * types this call's arguments as `undefined` and its result as `never`:
+ * schema, and it is STALE. Migration 20261207120000 was unapplied when this
+ * comment was first written; it is applied now -- confirmed on 2026-12-11
+ * against `supabase_migrations.schema_migrations`, and
+ * `verified_unapplied_actions_for_asset` is present in `pg_proc` as a
+ * SECURITY DEFINER function that `authenticated` may execute and `anon` may
+ * not. What keeps the cast necessary is no longer the migration but the
+ * generated file, which has not been regenerated since. Regenerating it is
+ * its own change: `database.types.ts` is the single cause behind 425 TS2769s,
+ * and refreshing it mid-stream would move that number without anyone having
+ * decided to.
+ *
+ * `verified_unapplied_actions_for_assets` -- the batched form this file now
+ * calls -- ships in 20261211190000 and is NOT applied. So the ordering
+ * constraint is real again, for a different function. Without the cast the
+ * typed client types this call's arguments as `undefined` and its result as
+ * `never`:
  *
  *   TS2345: Argument of type '{ p_asset_id: string; }' is not assignable to
  *           parameter of type 'undefined'.
@@ -140,8 +155,8 @@ interface VerifiedActionRow {
  */
 type RegistryRpc = {
   rpc(
-    fn: 'verified_unapplied_actions_for_asset',
-    args: { p_asset_id: string },
+    fn: 'verified_unapplied_actions_for_assets',
+    args: { p_asset_ids: string[] },
   ): Promise<{
     data: VerifiedActionRow[] | null
     error: { message: string } | null
@@ -152,10 +167,34 @@ const registry = supabase as unknown as RegistryRpc
 /**
  * Verified unapplied corporate actions for these listings, by symbol.
  *
- * One RPC call per asset is deliberate: the function is per-asset because its
- * org scoping lives inside it, and a batched variant would have to take a
- * caller-supplied array of ids, which is the shape that invites passing
- * another org's. Books are tens of positions, not thousands.
+ * ── This reverses a decision recorded here, and says why ──────────────────
+ *
+ * The previous version called the singular RPC once per asset, and argued for
+ * it: "the function is per-asset because its org scoping lives inside it, and
+ * a batched variant would have to take a caller-supplied array of ids, which
+ * is the shape that invites passing another org's. Books are tens of
+ * positions, not thousands."
+ *
+ * Both halves turned out not to hold.
+ *
+ * The authorization half does not survive inspection. The singular function
+ * ALSO takes a caller-supplied id. Arity changes nothing about exposure: in
+ * both forms the org comes from `current_org_id()` inside the function, and in
+ * neither form can a caller name an organization. One caller-supplied id and
+ * N caller-supplied ids have identical authorization properties, and the
+ * batched function's `not exists` clause is pinned to the caller's own org in
+ * exactly the same words.
+ *
+ * The cost half was measured against the wrong number. Books are not tens of
+ * positions: the largest in production holds 149 symbols, and `buildBook` runs
+ * on the dashboard, the asset page, the ideas feed, the decisions surface and
+ * the portfolio tab. Per-asset meant up to 149 round trips per book build,
+ * several books per screen, against a dashboard already recorded at 377
+ * requests on first load. That is the cost that keeps a safeguard
+ * disconnected, and it stayed disconnected -- this function had ZERO callers
+ * until the registry lookup was wired into the shared marks path.
+ *
+ * One call for N assets. Rows carry `asset_id` so each finds its symbol.
  */
 export async function fetchUnappliedEvents(
   assets: readonly AssetRef[],
@@ -171,27 +210,40 @@ export async function fetchUnappliedEvents(
   const bySymbol = new Map<string, UnappliedEvent[]>()
   let ok = true
 
-  const results = await Promise.all(
-    Array.from(byId.keys()).map(async assetId => {
-      const { data, error } = await registry.rpc(
-        'verified_unapplied_actions_for_asset',
-        { p_asset_id: assetId },
-      )
-      return { assetId, data, error }
-    }),
+  const { data, error } = await registry.rpc(
+    'verified_unapplied_actions_for_assets',
+    { p_asset_ids: Array.from(byId.keys()) },
   )
 
-  for (const { assetId, data, error } of results) {
-    if (error) {
-      // Recorded, not thrown. See the header: a transient failure must not
-      // turn into a book with no valuations in it.
+  if (error) {
+    // Recorded, not thrown. See the header: a transient failure must not turn
+    // into a book with no valuations in it.
+    //
+    // `ok: false` now covers EVERY asset, where before it covered only the
+    // assets whose own call failed. That is the honest reading of one call:
+    // when the authority cannot be reached, nothing it would have said is
+    // known, and a partial answer is the one thing that must not be invented.
+    return { symbols, bySymbol, ok: false }
+  }
+
+  if (!Array.isArray(data)) {
+    // A non-array body is not an empty answer. `data || []` faking an empty
+    // result is a recorded defect in this codebase, so it is refused here.
+    return { symbols, bySymbol, ok: false }
+  }
+
+  for (const r of data) {
+    const assetId = r.asset_id == null ? '' : String(r.asset_id)
+    const symbol = byId.get(assetId)
+    // A row whose asset_id matches nothing asked for is dropped rather than
+    // guessed at. It cannot happen while the function filters on the same
+    // array, and silence beats attributing an event to the wrong listing.
+    if (!symbol) {
       ok = false
       continue
     }
-    const symbol = byId.get(assetId)
-    if (!symbol || !Array.isArray(data) || data.length === 0) continue
 
-    const events: UnappliedEvent[] = data.map(r => ({
+    const event: UnappliedEvent = {
       corporateActionId: String(r.corporate_action_id ?? ''),
       actionType: r.action_type as UnappliedEvent['actionType'],
       effectiveDate: String(r.effective_date ?? ''),
@@ -199,10 +251,10 @@ export async function fetchUnappliedEvents(
         r.ratio_numerator == null ? null : Number(r.ratio_numerator),
       ratioDenominator:
         r.ratio_denominator == null ? null : Number(r.ratio_denominator),
-    }))
+    }
 
     symbols.add(symbol)
-    bySymbol.set(symbol, [...(bySymbol.get(symbol) ?? []), ...events])
+    bySymbol.set(symbol, [...(bySymbol.get(symbol) ?? []), event])
   }
 
   return { symbols, bySymbol, ok }
