@@ -73,8 +73,13 @@ last write : 2026-12-05 03:11:26 UTC
 rows       : 51,740
 ```
 
-Six trading days with no close. Nightly run 48770847230 on 2026-12-11T11:12 UTC
-failed on its first write:
+**Correction, same day: "six trading days" was wrong** -- it counted calendar
+days. 2026-12-04 was a Friday and today is Friday 2026-12-11, so the gap is
+**four completed sessions** (Mon 7 to Thu 10) with Friday 11 still in progress.
+Sessions, not days, is the right unit, and `docs/ops/price-freshness-vocabulary.md`
+sets out why.
+
+Nightly run 48770847230 on 2026-12-11T11:12 UTC failed on its first write:
 
 ```
 409 23505  Key (symbol, date, COALESCE(price_basis,'unknown'))
@@ -145,13 +150,20 @@ revert of `REFRESH_SOURCES` and I will do it on request.
 
 ## ROKU, which is a data-quality issue and not a support question
 
-ROKU is not being removed. Its daily series has been empty for 31 days while
-the provider still serves a current quote for it. The nightly job now reports
-that as its own category, `symbols with no recent bar`, rather than writing the
+ROKU is not being removed. Its last real close is dated 2026-11-09, **24
+weekday sessions ago**, while the provider still serves a current quote for it.
+The nightly job reports that in its own category rather than writing the
 intraday quote into the daily-close column -- a quote and a close are different
 observations, and conflating them is how a stale basis becomes permanent.
 
-The distinction still to be established, from evidence already available and
-with no paid requests: whether this is provider coverage, a symbol-mapping
-problem, a listing-identity change, or an API response shape the parser
-mishandles. Not yet investigated.
+**Root cause established the same day, and it is the provider's own record.**
+At `range=1y` the endpoint returns HTTP 200, `chart.error: null`, correct
+metadata, a live `regularMarketPrice: 160.52`, exactly ONE bar, and
+`firstTradeDate` of **2026-07-17**. ROKU listed in 2017, and our own table
+holds 310 real bars back to 2025-08-18, so the provider has re-keyed or
+truncated its ROKU history. Not symbol mapping, not our parser, not our
+ingestion -- the full evidence and the ruling-out of each alternative are in
+`docs/ops/price-freshness-vocabulary.md`.
+
+Still open there: whether a corporate action explains the July 2026 first-trade
+date.
