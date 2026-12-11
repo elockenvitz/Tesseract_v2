@@ -521,7 +521,25 @@ const MAX_ERRORS = 0
 //      not work: an interface does not satisfy it, because TypeScript gives an
 //      implicit index signature to type aliases and not to interfaces. Six
 //      TS2344s, again on a run where the total fell.
-const MAX_REPO_ERRORS = 8179
+//
+// Lowered again, 8179 -> 8155 on 2026-12-11, by adopting the same contract in
+// `trade-idea-service.ts` -- "THE ONLY WAY to mutate trade ideas", 23 writes
+// across five tables -- at its eight inserts, the two lab reads the inserts
+// assign into, and the `revisit_at` update whose `as never` cast is now gone.
+//
+// Most of that 24 is not this file. Giving `PostgrestResult` its real shape --
+// a discriminated union, so `if (error) throw` narrows `data` to non-null --
+// paid down 19 diagnostics across every module that had already adopted the
+// contract. The two-independently-nullable-fields version forced a `!` or a
+// redundant null check at each call site, which is how a contract stops
+// checking anything.
+//
+// Proven non-vacuous again, on this file: a `propsed_weight` typo in the
+// pair-leg insert produced TS2345 naming `TradeQueueItemRow`, on a run whose
+// total was 8156 -- 97 BELOW the 8253 baseline. The ceiling below would have
+// passed it. `guard:types:new` is the gate that catches this class; the
+// ceiling only stops the total drifting back up.
+const MAX_REPO_ERRORS = 8155
 
 /**
  * A floor on real source files, now that they are counted as source files.
