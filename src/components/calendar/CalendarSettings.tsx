@@ -52,6 +52,38 @@ const PROVIDERS = {
 
 type Provider = keyof typeof PROVIDERS
 
+/*
+ * ── Calendar connect is OFF, deliberately ─────────────────────────────────
+ *
+ * The OAuth flow ends at the `calendar-oauth-callback` Edge Function, and
+ * that deployment is being REMOVED rather than repaired, because the
+ * version in production carries a reflected XSS and cannot be redeployed
+ * through the reviewed gate (it is absent from the allowlist in
+ * .github/workflows/deploy-edge-function.yml).
+ *
+ * So the button has to go first. `calendar-oauth-start` sets
+ * `redirect_uri` to that callback, which means once the callback is gone,
+ * clicking Connect sends the user to Google, gets their consent, and then
+ * lands them on a 404 holding a live authorization code. Leaving the
+ * control enabled would be worse than removing the feature.
+ *
+ * NOTHING IS LOST. Measured on production 2026-12-11: zero rows in
+ * `calendar_connections`, zero in `connected_calendars`, zero in
+ * `external_calendar_events`, zero in `calendar_sync_logs`. No user has
+ * ever completed this flow.
+ *
+ * Disconnect and the rest of the management UI stay live, so an existing
+ * connection would still be removable. There are none, but a kill switch
+ * that also removes the exit is not a kill switch.
+ *
+ * TO RE-ENABLE, all three of these must be true first, in order:
+ *   1. `calendar-oauth-callback` is on the deploy allowlist
+ *   2. the fixed version (533b4017 or later) is deployed through CI
+ *   3. migration 20261210120000_calendar_oauth_state.sql is applied
+ * Then flip this to true. Do not flip it first.
+ */
+const CALENDAR_CONNECT_ENABLED = false
+
 interface CalendarConnection {
   id: string
   provider: Provider
@@ -166,6 +198,15 @@ export function CalendarSettings({ isOpen, onClose }: CalendarSettingsProps) {
 
   // Connect to a provider
   const handleConnect = async (provider: Provider) => {
+    /*
+     * Gated here as well as on the control. Hiding a button stops a click,
+     * not a call: this function is reachable from anywhere in the module,
+     * and starting the flow is what mints the authorization code that would
+     * land on a missing callback. The refusal belongs at the thing that
+     * does the work.
+     */
+    if (!CALENDAR_CONNECT_ENABLED) return
+
     setConnectingProvider(provider)
 
     // Get the OAuth URL from edge function
@@ -250,7 +291,19 @@ export function CalendarSettings({ isOpen, onClose }: CalendarSettingsProps) {
             <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-4">
               Connect a Calendar
             </h3>
-            <div className="space-y-2">
+            {!CALENDAR_CONNECT_ENABLED && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3">
+                <div className="text-sm font-medium text-amber-900 dark:text-amber-200">
+                  Calendar connections are temporarily unavailable
+                </div>
+                <div className="mt-1 text-xs text-amber-800 dark:text-amber-300">
+                  We are replacing the service that completes the connection.
+                  Any calendars you have already connected are unaffected and
+                  still listed below.
+                </div>
+              </div>
+            )}
+            <div className={clsx('space-y-2', !CALENDAR_CONNECT_ENABLED && 'hidden')}>
               {(Object.entries(PROVIDERS) as [Provider, typeof PROVIDERS[Provider]][]).map(([key, provider]) => {
                 const isConnected = connections.some(c => c.provider === key && c.is_active)
                 const isConnecting = connectingProvider === key
