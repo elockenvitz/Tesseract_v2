@@ -440,3 +440,90 @@ export function degradedNote(failed: readonly string[]): string {
     "not describe the missing part as empty or absent -- you do not know what is in it."
   );
 }
+
+// ─── Corporate-action reliability for the assistant ────────────────────────
+
+/**
+ * What the assistant must say about a portfolio's weights, given the
+ * corporate-action registry's answer.
+ *
+ * ── Why this is pure and shared rather than inline ───────────────────────
+ *
+ * `ai-chat` reaches a portfolio's weights by TWO paths: the `get_portfolio`
+ * tool, and the system prompt, which lists top holdings so the model can
+ * answer "largest positions" without calling the tool at all. That second
+ * path is how carrying-basis weights once reached a user.
+ *
+ * Both paths therefore need the identical disclosure, and a rule written
+ * twice is a rule that drifts. This function is the single source, and being
+ * pure it is also the only part of this feature vitest can reach: the rest
+ * lives inside a Deno handler.
+ *
+ * ── Three states, never two ──────────────────────────────────────────────
+ *
+ *   `verified` false              the check did not run. NOT a clean book.
+ *   `verified` true, no symbols   checked, nothing outstanding.
+ *   `verified` true, symbols      a share count is wrong, so the TOTAL is
+ *                                 wrong, so every weight is a share of a
+ *                                 partial sum, unaffected names included.
+ *
+ * The first is the state a boolean loses, and losing it is what let ROKU sit
+ * mispriced for 35 days behind a safeguard that was working.
+ */
+export interface CorporateActionDisclosure {
+  /** Whether the registry answered at all. */
+  verified: boolean;
+  /** Affected symbols, sorted. Empty when none or when unverified. */
+  affected: string[];
+  /**
+   * The sentence the model must repeat, or null when there is nothing to
+   * say. Phrased as an instruction, because a bare fact gets interpreted
+   * inconsistently and the one thing that must not vary is whether the
+   * assistant qualifies a weight it just quoted.
+   */
+  note: string | null;
+}
+
+export function corporateActionDisclosure(
+  /** The registry read: `null` data or a failure both mean "did not answer". */
+  registry: { failed: boolean; data: unknown },
+  /** Holdings rows, used to map asset ids back to symbols a reader knows. */
+  heldRows: ReadonlyArray<{ asset_id?: string | null; asset?: { symbol?: string | null } | null }> | null,
+): CorporateActionDisclosure {
+  if (registry.failed || !Array.isArray(registry.data)) {
+    return {
+      verified: false,
+      affected: [],
+      note:
+        "Corporate action verification was unavailable, so these weights could not be " +
+        "checked against the registry. No problem is known. Nothing is confirmed either. " +
+        "Do not state or imply that these holdings are verified or reconciled.",
+    };
+  }
+
+  const symbolOf = new Map<string, string>();
+  for (const h of heldRows ?? []) {
+    if (h?.asset_id && h?.asset?.symbol) symbolOf.set(h.asset_id, h.asset.symbol);
+  }
+
+  const affected = Array.from(
+    new Set(
+      (registry.data as Array<{ asset_id?: string | null }>)
+        .map((r) => (r?.asset_id ? symbolOf.get(r.asset_id) ?? null : null))
+        .filter((s): s is string => !!s),
+    ),
+  ).sort();
+
+  if (affected.length === 0) return { verified: true, affected: [], note: null };
+
+  return {
+    verified: true,
+    affected,
+    note:
+      `${affected.join(", ")} ${affected.length === 1 ? "carries" : "carry"} a verified ` +
+      "corporate action that has not been applied to the share count, so this portfolio " +
+      "total is a partial sum and EVERY weight shown is a share of a book that does not " +
+      "add up, including unaffected positions. Say so whenever you quote a weight or " +
+      "total for this portfolio. Do not present these weights as exact.",
+  };
+}
