@@ -539,7 +539,29 @@ const MAX_ERRORS = 0
 // total was 8156 -- 97 BELOW the 8253 baseline. The ceiling below would have
 // passed it. `guard:types:new` is the gate that catches this class; the
 // ceiling only stops the total drifting back up.
-const MAX_REPO_ERRORS = 8155
+// 8155 -> 8026. All 129 came out of `src/lib/services/simulation-share-service.ts`,
+// which was the single densest cluster left: 807 lines holding 1.6% of the
+// repository's whole type debt, 120 of them TS2339 "property does not exist on
+// type 'never'". Adopting the typed contract with eight row interfaces
+// transcribed from `information_schema` on 2026-12-11 cleared every one.
+//
+// Two things that change came OUT of that work rather than going into it:
+//
+//   - `insert` now takes `Partial<Row>` instead of `Row`. `Row` describes what
+//     comes back, where `id`/`created_at` are always present, so it cannot
+//     also describe a payload that omits them. The trade is stated in
+//     `supabase-typed.ts` and its test case was INVERTED rather than deleted:
+//     a missing NOT NULL column is now a runtime 23502, while an unknown
+//     column on a fresh literal -- the check that found `seed-pilot-data`
+//     writing a column `simulation_trades` does not have -- still fires.
+//   - `Filter` gained `not`, `or`, `contains` and `overlaps`, which the
+//     contract simply lacked.
+//
+// One real defect fell out: `.eq('portfolio_id', (await ...).data?.portfolio_id)`
+// passed `string | undefined`, so a failed inner read sent
+// `portfolio_id=eq.undefined`. A client typed as `never` can never surface
+// that.
+const MAX_REPO_ERRORS = 8026
 
 /**
  * A floor on real source files, now that they are counted as source files.

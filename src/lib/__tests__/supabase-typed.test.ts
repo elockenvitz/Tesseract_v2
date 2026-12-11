@@ -78,11 +78,38 @@ describe('typedClient rejects what the generated types accept', () => {
     expect(typeof bad).toBe('function')
   })
 
-  it('rejects a missing required column', () => {
-    const bad = () =>
-      // @ts-expect-error name has no default and is required
-      db.from('widgets').insert({ count: 1 })
-    expect(typeof bad).toBe('function')
+  it('does NOT reject a missing column, and that is a deliberate trade', () => {
+    /*
+     * This case used to assert the opposite, with
+     * `// @ts-expect-error name has no default and is required`. It was
+     * inverted on purpose, and the reason is recorded here rather than in a
+     * deleted test.
+     *
+     * `insert(payload: Row)` cannot describe a real insert. `id`,
+     * `created_at` and `updated_at` are supplied by the database, so no
+     * caller sends them -- but `Row` describes what comes BACK, where they
+     * are always present. The first service to adopt this module for a table
+     * with generated columns produced seven TS2345s saying exactly that, and
+     * the payloads were all correct.
+     *
+     * One type cannot be both without declaring every defaulted column
+     * optional, which makes a read of `row.id` `string | undefined` and
+     * pushes an assertion into every consumer -- which is how a contract
+     * stops checking anything.
+     *
+     * So `insert` takes `Partial<Row>`. A missing NOT NULL column is now a
+     * RUNTIME error (23502) instead of a compile error. That is the cost, and
+     * the database reports it loudly.
+     *
+     * What survives is the check that caught a real production defect: an
+     * unknown column on a fresh object literal, asserted in the case above.
+     * `seed-pilot-data` sent `portfolio_id` to `simulation_trades` on an
+     * unchecked call, PGRST204 was discarded, and the seeder reported success
+     * having created nothing. The database reports that one SILENTLY, which
+     * is why keeping it is worth losing this.
+     */
+    const ok = () => db.from('widgets').insert({ count: 1 })
+    expect(typeof ok).toBe('function')
   })
 
   it('rejects an unknown table', () => {
