@@ -92,6 +92,7 @@ import {
   sectorBreakdown,
   categorizeIdeas,
   degradedNote,
+  corporateActionDisclosure,
 } from "../_shared/portfolio-ideas.ts";
 import {
   type ContextEntry,
@@ -1926,6 +1927,33 @@ async function buildContextPrompt(
         prompt += `• ${h.symbol ?? "unknown"}: ${w}\n`;
       });
       if (snapshot.weight_basis) prompt += `${snapshot.weight_basis}\n`;
+
+      /*
+       * ── The qualification has to be HERE too, not only on the tool ────
+       *
+       * This block's own comment above says it: the model can answer
+       * "largest positions" straight from the system prompt without calling
+       * `get_portfolio` at all, and that is precisely how carrying-basis
+       * weights reached a user once before.
+       *
+       * So qualifying only the tool result would leave the shortest path to
+       * a wrong number completely unguarded. A gate that covers the path it
+       * was written next to, and not the one that actually gets taken, is
+       * decoration.
+       *
+       * Same three states as the tool, same authority, same wording.
+       */
+      const promptAssetIds = Array.from(
+        new Set(((holdings ?? []) as any[]).map((h) => h?.asset_id).filter(Boolean)),
+      );
+      if (promptAssetIds.length > 0) {
+        const reg = await runQuery<any[]>("context", "unapplied_corporate_actions",
+          supabase.rpc("verified_unapplied_actions_for_assets", {
+            p_asset_ids: promptAssetIds,
+          }));
+        const disclosure = corporateActionDisclosure(reg, holdings as any[]);
+        if (disclosure.note) prompt += `${disclosure.note}\n`;
+      }
     }
 
     return truncate(prompt, MAX_CONTEXT_CHARS);
@@ -2449,6 +2477,56 @@ async function executeResearchTool(
         : weightHoldings(heldRows, 15, closesBySymbol);
       const holdings = snapshot?.holdings ?? [];
 
+      /*
+       * ── Corporate-action reliability, so the assistant can qualify ────
+       *
+       * Every number above is a weight, and a weight is a share of the book
+       * total. When a holding carries a verified corporate action that has
+       * not been applied, its share count is wrong by the event ratio, so
+       * the total is wrong, so EVERY weight here is a share of a book that
+       * does not add up, including the weights of unaffected positions.
+       *
+       * Without this, the assistant answers "V is your second-largest
+       * position at 7.2%" with full confidence off a denominator the
+       * product's own portfolio page is simultaneously labelling
+       * provisional. Two surfaces disagreeing about the same book is worse
+       * than either one being silent.
+       *
+       * ── Three states, never two ──────────────────────────────────────
+       *
+       *   unapplied_corporate_actions non-empty    something outstanding
+       *   absent + corporate_actions_verified true checked, clean
+       *   absent + corporate_actions_verified false NOT CHECKED
+       *
+       * The third is the one that matters and the one a boolean would lose.
+       * The batched RPC ships in migration 20261211190000, which is not
+       * applied, so TODAY this read fails and the honest answer is "not
+       * checked". Reporting that as clean is the exact mistake that let
+       * ROKU sit mispriced for 35 days behind a safeguard that worked.
+       *
+       * Reads the same SECURITY DEFINER function the frontend uses, so one
+       * authority answers both surfaces and this begins working the moment
+       * the migration lands. The function takes no organization id from us:
+       * it scopes itself by `current_org_id()` under the caller's JWT.
+       */
+      const heldAssetIds = Array.from(
+        new Set(((heldRows ?? []) as any[]).map((h) => h?.asset_id).filter(Boolean)),
+      );
+      /*
+       * `verified: false` when there are no holdings to ask about, which is
+       * the honest reading: nothing was checked. It costs nothing, because a
+       * portfolio with no holdings has no weights to misstate.
+       */
+      const ca = heldAssetIds.length === 0
+        ? { verified: false, affected: [] as string[], note: null as string | null }
+        : corporateActionDisclosure(
+            await runQuery<any[]>("get_portfolio", "unapplied_corporate_actions",
+              supabase.rpc("verified_unapplied_actions_for_assets", {
+                p_asset_ids: heldAssetIds,
+              })),
+            heldRows as any[],
+          );
+
       return toolOk("get_portfolio", {
         portfolio_id: pf.id,
         name: pf.name,
@@ -2466,6 +2544,17 @@ async function executeResearchTool(
         ...(snapshot && snapshot.superseded_rows > 0
           ? { superseded_snapshot_rows: snapshot.superseded_rows }
           : {}),
+        /*
+         * Always present, both states, so the model cannot read an absent
+         * key as "fine". `false` means the check did not run.
+         */
+        corporate_actions_verified: ca.verified,
+        ...(ca.affected.length > 0
+          ? { unapplied_corporate_actions: ca.affected }
+          : {}),
+        // The instruction the model must repeat, from the same source the
+        // system prompt uses, so the two paths cannot word it differently.
+        ...(ca.note ? { corporate_actions_note: ca.note } : {}),
         top_holdings: holdings,
         sector_breakdown: sectorBreakdown(holdings),
       });
