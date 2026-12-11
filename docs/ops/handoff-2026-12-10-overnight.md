@@ -1,5 +1,10 @@
 # Overnight handoff, 2026-12-10
 
+> **Superseded by `handoff-2026-12-11-overnight.md`.** One claim in this
+> document is now known to be wrong: the live `assets?id=in.(a1)` 400s were
+> not users hitting an error. They came from a Node process using fixture
+> data. See section 7 of the 12-11 handoff.
+
 Main `c596d2d4`. Merged: **#471, #472, #473, #474, #475, #476**.
 Nothing was deployed. Nothing was published. No production record was written.
 
