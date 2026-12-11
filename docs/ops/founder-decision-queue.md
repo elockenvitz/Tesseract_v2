@@ -1765,3 +1765,131 @@ a holdings permission, re-check the drift count a day later.**
 ### Cost
 
 $0.
+
+---
+
+## 24. ROKU no longer exists as a tradable stock, and the platform still carries it at a stale price -- `NEEDS YOUR DECISION`, `NO REAL MONEY MISSTATED TODAY`
+
+### In plain language
+
+Roku was bought by Fox. The deal closed on **2026-11-06** and Nasdaq halted
+the shares before the **2026-11-09** open. Anyone holding ROKU received
+**0.9799 Fox Class A shares plus $95.30 in cash** per share. The ticker is
+gone.
+
+Tesseract does not know any of this. It still carries ROKU as a live holding
+and prices it at **$68.50**, a number with no date attached to it. The real
+value at the halt was **$160.52**.
+
+So the platform is understating that position by about **57%**, and it has no
+record anywhere that a corporate action happened.
+
+### Why this is not an emergency, stated honestly
+
+Almost every ROKU position in the database is seeded demo data: **34 rows
+across about 30 organizations, all identical** -- 6,500 shares at a $78.40
+cost basis, all in a portfolio called "Tech & Consumer Growth". That is the
+demo corpus, not customer money.
+
+The one row that is not part of that pattern is **Tesseract / Small Cap
+Growth, 300 shares at $68.50, dated 2025-08-02** -- your own tenant.
+
+**So no real client position is being misstated right now.** What is broken is
+the *mechanism*, and that is why it belongs in front of you before pilot
+rather than after.
+
+### Measured, 2026-12-11
+
+I checked the provider directly instead of inferring from the gap, because
+"the feed is missing a symbol" and "the symbol has no sessions left" look
+identical from inside the pipeline:
+
+| | |
+|---|---|
+| ROKU last regular session at the provider | **2026-11-06 21:00 UTC** |
+| AAPL last regular session (control) | 2026-12-11 20:12 UTC |
+| ROKU stored history ends | 2026-11-09 |
+| Provider's last ROKU quote | $160.52 |
+| `assets.current_price` for ROKU | **$68.50**, undated |
+| `assets.lifecycle_status` for ROKU | **NULL** |
+| Rows in `corporate_actions` | **0** |
+
+$95.30 cash plus 0.9799 Fox shares reconciles to roughly $160.52 with Fox
+around $66, so that figure is internally consistent rather than a stray
+quote.
+
+### The part that worries me more than ROKU
+
+**`corporate_actions` has never held a single row.** The table exists. Nothing
+writes to it. Two corporate events are now known and neither is recorded:
+
+- **ROKU**, acquired 2026-11-06.
+- **AVB**, delisted around 2026-08-14. Its fix was written down on
+  **2026-11-07** as "set `assets.lifecycle_status = delisted`" and I checked:
+  **it was never applied.** `lifecycle_status` is still NULL and AVB still
+  carries an undated `current_price` of $177.81.
+
+Of 912 assets, 49 carry a lifecycle status. Neither of the two that need one
+is among them.
+
+And **FOX and FOXA both exist as assets with no price at all** -- so even if
+you decided to carry the ROKU proceeds as Fox shares, there is nothing to
+value them with yet.
+
+This is the real finding: there is no working path from "a corporate event
+happened" to "the book reflects it". Right now that path is a person noticing.
+
+### What I did, and what I deliberately did not do
+
+**Did:** added ROKU to the freshness check's exception list with the evidence
+above, so the check stops failing for a reason that is not a pipeline fault.
+That one name had kept the check red continuously since at least 2026-12-03,
+which is why a four-night ingestion outage starting 2026-12-08 produced no
+new signal. A check that is always red tells you nothing on the day something
+new breaks.
+
+Covered by 14 new tests, and I proved they are not decoration: disabling the
+entry fails 8 of the 14.
+
+**Did not:** touch any production data, any price, any holding, or
+`lifecycle_status`. And **ROKU is still a supported instrument and a held
+position** -- excepting a symbol from a freshness assertion is not removing it
+from the universe, and it must not quietly become that. The position is real.
+A book that drops a name to make a gauge turn green has lost track of it.
+
+**The exception is not the fix and must not be read as one.** It silences an
+alarm that was asking for something impossible. The $68.50 valuation is still
+wrong.
+
+### What you need to decide
+
+Three options, and I am not going to pick for you, because each one asserts
+something different about a real position:
+
+1. **Record the corporate action properly** -- write the ROKU event into
+   `corporate_actions`, convert the position to its Fox shares plus cash, and
+   price Fox. This is the correct answer and the most work; it also needs a
+   Fox price source.
+2. **Mark it terminal** -- set `assets.lifecycle_status` and freeze ROKU at
+   its final $160.52 with the date attached. Honest, much less work, and it
+   leaves the proceeds untracked.
+3. **Leave it** until a real client holds a name through a corporate action.
+   Defensible before pilot given the exposure is demo data, as long as the
+   decision is recorded rather than forgotten.
+
+Whichever you choose, **AVB needs the same treatment** -- its fix has been
+written down and unapplied for a month.
+
+All three are production data changes. I will not make any of them without
+you saying which.
+
+### One way this can still fail quietly, so you know it exists
+
+The freshness check only looks at symbols the book currently holds. A
+corporate action on a name you are *researching* but do not hold produces no
+alert at all, and the stale price still reaches a conviction card. Nothing
+today would catch that.
+
+### Cost
+
+$0.
