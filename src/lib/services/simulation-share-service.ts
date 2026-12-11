@@ -13,6 +13,7 @@
  */
 
 import { supabase } from '../supabase'
+import { typedClient } from '../supabase-typed'
 
 // ============================================================
 // Types
@@ -44,11 +45,24 @@ export interface SimulationSnapshot {
   baseline_holdings: unknown
   baseline_total_value: number | null
   snapshot_trades: unknown[]
-  snapshot_variants: unknown[]
+  /*
+   * NULLABLE, corrected against the live schema on 2026-12-11.
+   *
+   * `simulation_snapshots.snapshot_variants` is `jsonb NULL` and
+   * `source_version` is `integer NULL`. This interface declared them
+   * non-null, which is the drift that makes a local row contract worse than
+   * no contract: it tells the compiler a value is always there, so arithmetic
+   * on a null `source_version` type-checks and reads as safe.
+   *
+   * Nothing writes null today -- the one insert in this file sends `[]` and
+   * `1` -- but the column permits it and a contract must describe the column,
+   * not the one writer it happens to have.
+   */
+  snapshot_variants: unknown[] | null
   result_metrics: unknown
   created_by: string
   created_at: string
-  source_version: number
+  source_version: number | null
 }
 
 export interface ShareSimulationParams {
@@ -98,6 +112,134 @@ export interface SharedSimulationListItem {
 }
 
 // ============================================================
+// The authoritative row contracts for this file's tables
+// ============================================================
+
+/*
+ * ── Why these exist, and what they are anchored to ───────────────────────
+ *
+ * `createClient<Database>` resolves its schema generic to `never`, so before
+ * this block every read in this file came back as `never` and every write
+ * payload was checked against `never` -- which checks nothing. 129 of the
+ * repository's 8,155 diagnostics were in this one 807-line file, 120 of them
+ * TS2339 "property does not exist on type 'never'".
+ *
+ * Every column below is TRANSCRIBED from
+ * `information_schema.columns` on 2026-12-11, nullability included. That is
+ * the point: a hand-written contract that drifts from the schema is worse
+ * than none, because it tells the compiler a value is always present.
+ * `SimulationSnapshot` above had exactly that drift on two columns.
+ *
+ * Only the columns this file reads or writes are declared. A partial contract
+ * is honest; an invented one is not.
+ *
+ * TWO THINGS I CHECKED RATHER THAN ASSUMED, because both would have been
+ * silent failures of the `seed-pilot-data` kind:
+ *
+ *   - the notification payload sends `context_type`, `context_id`,
+ *     `context_data` and `is_read`. All four are real columns. It does NOT
+ *     send `link`, `read` or `metadata`, which do not exist.
+ *   - `notifications.type` is the `notification_type` ENUM, and
+ *     `'simulation_shared'` is one of its 35 labels. A missing label would
+ *     raise 22P02 on every share, and the insert only `console.error`s, so it
+ *     would have failed silently.
+ *
+ * No behaviour changes in this file. It is typing debt, paid down.
+ */
+
+/** `simulation_shares`. Mirrors `SimulationShare` above. */
+type SimulationShareRow = SimulationShare
+
+interface SimulationSnapshotRow {
+  id: string
+  source_simulation_id: string
+  name: string
+  description: string | null
+  baseline_holdings: unknown
+  baseline_total_value: number | null
+  snapshot_trades: unknown
+  snapshot_variants: unknown
+  result_metrics: unknown
+  created_by: string
+  created_at: string
+  source_version: number | null
+}
+
+interface SimulationShareEventRow {
+  id: string
+  share_id: string | null
+  simulation_id: string
+  event_type: string
+  actor_id: string
+  details: unknown
+  created_at: string
+}
+
+interface SimulationRow {
+  id: string
+  portfolio_id: string
+  name: string
+  description: string | null
+  status: string
+  baseline_holdings: unknown
+  baseline_total_value: number | null
+  result_metrics: unknown
+  created_by: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+interface NotificationRow {
+  id: string
+  user_id: string
+  /** The `notification_type` enum. `simulation_shared` is a valid label. */
+  type: string
+  title: string
+  message: string
+  context_type: string
+  context_id: string
+  context_data: unknown
+  is_read: boolean | null
+  created_at: string | null
+  read_at: string | null
+}
+
+interface UserRow {
+  id: string
+  full_name: string | null
+  email: string | null
+}
+
+interface TradeLabRow {
+  id: string
+  portfolio_id: string
+}
+
+interface LabVariantRow {
+  id: string
+  lab_id: string
+  asset_id: string
+  action: string
+  sizing_input: string
+  sizing_spec: unknown
+  created_at: string
+  created_by: string | null
+}
+
+interface SimulationShareTables {
+  simulation_shares: SimulationShareRow
+  simulation_snapshots: SimulationSnapshotRow
+  simulation_share_events: SimulationShareEventRow
+  simulations: SimulationRow
+  notifications: NotificationRow
+  users: UserRow
+  trade_labs: TradeLabRow
+  lab_variants: LabVariantRow
+}
+
+const db = typedClient<SimulationShareTables>(supabase)
+
+// ============================================================
 // Core Service Functions
 // ============================================================
 
@@ -112,9 +254,21 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
   const { simulationId, recipientIds, accessLevel, shareMode, message, actorId } = params
 
   // Verify user owns the simulation
-  const { data: simulation, error: simError } = await supabase
+  // The joined shape, not a bare row: `simulation_trades` is an embedded
+  // collection and only this read's `select` string knows it is there.
+  const { data: simulation, error: simError } = await db
     .from('simulations')
-    .select(`
+    .select<{
+      id: string
+      name: string
+      description: string | null
+      status: string
+      baseline_holdings: unknown
+      baseline_total_value: number | null
+      result_metrics: unknown
+      created_by: string | null
+      simulation_trades: unknown[] | null
+    }>(`
       id, name, description, status,
       baseline_holdings, baseline_total_value,
       result_metrics, created_by,
@@ -141,19 +295,49 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
   if (shareMode === 'snapshot') {
     // Fetch lab_variants for the simulation's trade lab
     let snapshotVariants: unknown[] = []
-    const { data: tradeLab } = await supabase
-      .from('trade_labs')
-      .select('id')
-      .eq('portfolio_id', (
-        // Get portfolio_id from simulation
-        await supabase.from('simulations').select('portfolio_id').eq('id', simulationId).single()
-      ).data?.portfolio_id)
+
+    /*
+     * The inner read is now a named step with a guard, and that is a FIX, not
+     * a tidy-up. It used to be inlined as
+     *
+     *     .eq('portfolio_id', (await ...).data?.portfolio_id)
+     *
+     * which passes `undefined` when the inner read fails. PostgREST would
+     * then receive `portfolio_id=eq.undefined`. The typed contract refuses
+     * `string | undefined` for `eq` -- that is what surfaced it, and it is
+     * the kind of thing a client typed as `never` can never surface.
+     *
+     * No portfolio means no trade lab to read variants from, so the snapshot
+     * is taken with an empty variant list, which is what the old code did on
+     * the happy-path-failure anyway.
+     */
+    const { data: simPortfolio } = await db
+      .from('simulations')
+      .select<Array<{ portfolio_id: string }>>('portfolio_id')
+      .eq('id', simulationId)
       .single()
 
+    const tradeLab = simPortfolio?.portfolio_id
+      ? (
+          await db
+            .from('trade_labs')
+            .select<Array<{ id: string }>>('id')
+            .eq('portfolio_id', simPortfolio.portfolio_id)
+            .single()
+        ).data
+      : null
+
     if (tradeLab) {
-      const { data: variants } = await supabase
+      const { data: variants } = await db
         .from('lab_variants')
-        .select('*, asset:assets(id, symbol, company_name, sector)')
+        .select<Array<LabVariantRow & {
+          asset: {
+            id: string
+            symbol: string | null
+            company_name: string | null
+            sector: string | null
+          } | null
+        }>>('*, asset:assets(id, symbol, company_name, sector)')
         .eq('lab_id', tradeLab.id)
         .not('sizing_input', 'is', null)
         .neq('sizing_input', '')
@@ -164,7 +348,7 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
       }
     }
 
-    const { data: newSnapshot, error: snapError } = await supabase
+    const { data: newSnapshot, error: snapError } = await db
       .from('simulation_snapshots')
       .insert({
         source_simulation_id: simulationId,
@@ -200,7 +384,7 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
     message: message || null,
   }))
 
-  const { data: shares, error: shareError } = await supabase
+  const { data: shares, error: shareError } = await db
     .from('simulation_shares')
     .insert(shareInserts)
     .select()
@@ -210,7 +394,7 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
   }
 
   // Log share events
-  for (const share of shares || []) {
+  for (const share of shares ?? []) {
     await logShareEvent({
       shareId: share.id,
       simulationId,
@@ -226,9 +410,9 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
   }
 
   // Create notifications for each recipient
-  const { data: actor } = await supabase
+  const { data: actor } = await db
     .from('users')
-    .select('full_name, email')
+    .select<Array<{ full_name: string | null; email: string | null }>>('full_name, email')
     .eq('id', actorId)
     .single()
   const actorName = actor?.full_name || actor?.email || 'Someone'
@@ -236,7 +420,7 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
   const modeLabel = shareMode === 'live' ? 'live' : 'snapshot'
   const accessLabel = accessLevel === 'collaborate' ? 'collaborate' : accessLevel === 'suggest' ? 'suggest' : 'view-only'
 
-  const notificationInserts = (shares || []).map(share => ({
+  const notificationInserts = (shares ?? []).map(share => ({
     user_id: share.shared_with,
     type: 'simulation_shared',
     title: 'Simulation Shared',
@@ -255,7 +439,7 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
   }))
 
   if (notificationInserts.length > 0) {
-    const { error: notifError } = await supabase
+    const { error: notifError } = await db
       .from('notifications')
       .insert(notificationInserts)
 
@@ -265,7 +449,9 @@ export async function shareSimulation(params: ShareSimulationParams): Promise<{
   }
 
   return {
-    shares: shares as SimulationShare[],
+    // The cast is GONE. `shares` is already `SimulationShareRow[]`, which is
+    // `SimulationShare[]`, because the insert knows its own table.
+    shares: shares ?? [],
     snapshot,
   }
 }
@@ -285,14 +471,18 @@ export async function shareTradeSheetSnapshot(params: {
   const { tradeSheet, simulationId, recipientIds, message, actorId } = params
 
   // Get baseline from simulation for the snapshot record
-  const { data: simulation } = await supabase
+  const { data: simulation } = await db
     .from('simulations')
-    .select('baseline_holdings, baseline_total_value, result_metrics')
+    .select<Array<{
+      baseline_holdings: unknown
+      baseline_total_value: number | null
+      result_metrics: unknown
+    }>>('baseline_holdings, baseline_total_value, result_metrics')
     .eq('id', simulationId)
     .single()
 
   // Create a snapshot from the trade sheet data (not from live state)
-  const { data: snapshot, error: snapError } = await supabase
+  const { data: snapshot, error: snapError } = await db
     .from('simulation_snapshots')
     .insert({
       source_simulation_id: simulationId,
@@ -322,7 +512,7 @@ export async function shareTradeSheetSnapshot(params: {
     message: message || null,
   }))
 
-  const { data: shares, error: shareError } = await supabase
+  const { data: shares, error: shareError } = await db
     .from('simulation_shares')
     .insert(shareInserts)
     .select()
@@ -330,7 +520,11 @@ export async function shareTradeSheetSnapshot(params: {
   if (shareError) throw new Error(`Failed to create shares: ${shareError.message}`)
 
   // Notifications
-  const { data: actor } = await supabase.from('users').select('full_name, email').eq('id', actorId).single()
+  const { data: actor } = await db
+    .from('users')
+    .select<Array<{ full_name: string | null; email: string | null }>>('full_name, email')
+    .eq('id', actorId)
+    .single()
   const actorName = actor?.full_name || actor?.email || 'Someone'
 
   const notificationInserts = recipientIds.map(recipientId => ({
@@ -350,11 +544,11 @@ export async function shareTradeSheetSnapshot(params: {
     is_read: false,
   }))
 
-  const { error: notifError } = await supabase.from('notifications').insert(notificationInserts)
+  const { error: notifError } = await db.from('notifications').insert(notificationInserts)
   if (notifError) console.warn('[SimShare] Failed to create snapshot share notifications:', notifError)
 
   // Log events
-  for (const share of shares || []) {
+  for (const share of shares ?? []) {
     await logShareEvent({
       shareId: share.id,
       simulationId,
@@ -364,7 +558,7 @@ export async function shareTradeSheetSnapshot(params: {
     }).catch(e => console.warn('[SimShare] Failed to log share event:', e))
   }
 
-  return { shares: shares as SimulationShare[] }
+  return { shares: shares ?? [] }
 }
 
 /**
@@ -374,9 +568,15 @@ export async function revokeShare(params: RevokeShareParams): Promise<void> {
   const { shareId, actorId } = params
 
   // Get share and verify ownership
-  const { data: share, error: fetchError } = await supabase
+  const { data: share, error: fetchError } = await db
     .from('simulation_shares')
-    .select('id, simulation_id, shared_by, shared_with, revoked_at')
+    .select<Array<{
+      id: string
+      simulation_id: string
+      shared_by: string
+      shared_with: string
+      revoked_at: string | null
+    }>>('id, simulation_id, shared_by, shared_with, revoked_at')
     .eq('id', shareId)
     .single()
 
@@ -393,7 +593,7 @@ export async function revokeShare(params: RevokeShareParams): Promise<void> {
   }
 
   // Soft delete
-  const { error: updateError } = await supabase
+  const { error: updateError } = await db
     .from('simulation_shares')
     .update({
       revoked_at: new Date().toISOString(),
@@ -424,9 +624,15 @@ export async function updateShareAccess(params: UpdateShareAccessParams): Promis
   const { shareId, accessLevel, actorId } = params
 
   // Get share and verify ownership
-  const { data: share, error: fetchError } = await supabase
+  const { data: share, error: fetchError } = await db
     .from('simulation_shares')
-    .select('id, simulation_id, shared_by, access_level, revoked_at')
+    .select<Array<{
+      id: string
+      simulation_id: string
+      shared_by: string
+      access_level: SimulationShareAccess
+      revoked_at: string | null
+    }>>('id, simulation_id, shared_by, access_level, revoked_at')
     .eq('id', shareId)
     .single()
 
@@ -445,7 +651,7 @@ export async function updateShareAccess(params: UpdateShareAccessParams): Promis
   const previousLevel = share.access_level
 
   // Update access
-  const { error: updateError } = await supabase
+  const { error: updateError } = await db
     .from('simulation_shares')
     .update({
       access_level: accessLevel,
@@ -475,9 +681,31 @@ export async function updateShareAccess(params: UpdateShareAccessParams): Promis
  */
 export async function getSharedWithMe(userId: string): Promise<SharedSimulationListItem[]> {
   // Get active shares where the user is the recipient
-  const { data: shares, error } = await supabase
+  const { data: shares, error } = await db
     .from('simulation_shares')
-    .select(`
+    .select<Array<{
+      id: string
+      simulation_id: string
+      snapshot_id: string | null
+      access_level: SimulationShareAccess
+      share_mode: SimulationShareMode
+      message: string | null
+      created_at: string
+      shared_by: string
+      /*
+       * The embedded sharer. `full_name` and `email` are BOTH nullable in
+       * `users`, and `SharedSimulationListItem.shared_by` declares them as
+       * `string`. That mismatch is why `share.users as any` appears twice
+       * below -- the cast was papering over a nullability disagreement, not a
+       * missing type.
+       *
+       * Left as a cast rather than widened here: changing the public shape of
+       * `SharedSimulationListItem` would touch every consumer, and that is a
+       * separate change from making this file's reads typed. Recorded so the
+       * next person knows the cast is load-bearing and what it hides.
+       */
+      users: { id: string; full_name: string | null; email: string | null } | null
+    }>>(`
       id,
       simulation_id,
       snapshot_id,
@@ -510,9 +738,9 @@ export async function getSharedWithMe(userId: string): Promise<SharedSimulationL
   for (const share of shares) {
     if (share.share_mode === 'snapshot' && share.snapshot_id) {
       // Get snapshot data
-      const { data: snapshot } = await supabase
+      const { data: snapshot } = await db
         .from('simulation_snapshots')
-        .select('*')
+        .select()
         .eq('id', share.snapshot_id)
         .single()
 
@@ -538,9 +766,17 @@ export async function getSharedWithMe(userId: string): Promise<SharedSimulationL
       }
     } else {
       // Live mode - get original simulation (include portfolio_id for frontend context)
-      const { data: simulation } = await supabase
+      const { data: simulation } = await db
         .from('simulations')
-        .select(`
+        .select<Array<{
+          id: string
+          name: string
+          description: string | null
+          portfolio_id: string
+          baseline_holdings: unknown
+          baseline_total_value: number | null
+          result_metrics: unknown
+        }>>(`
           id, name, description, portfolio_id,
           baseline_holdings, baseline_total_value, result_metrics
         `)
@@ -587,9 +823,18 @@ export async function getMyShares(userId: string): Promise<{
     revoked_at: string | null
   }>
 }[]> {
-  const { data: shares, error } = await supabase
+  const { data: shares, error } = await db
     .from('simulation_shares')
-    .select(`
+    .select<Array<{
+      id: string
+      simulation_id: string
+      access_level: SimulationShareAccess
+      share_mode: SimulationShareMode
+      created_at: string
+      revoked_at: string | null
+      shared_with_user: { id: string; full_name: string | null; email: string | null } | null
+      simulations: { id: string; name: string } | null
+    }>>(`
       id,
       simulation_id,
       access_level,
@@ -627,8 +872,9 @@ export async function getMyShares(userId: string): Promise<{
     }>
   }>()
 
-  for (const share of shares || []) {
-    const sim = share.simulations as any
+  for (const share of shares ?? []) {
+    // No cast: the embedded shape is declared on the select above.
+    const sim = share.simulations
     if (!sim) continue
 
     if (!grouped.has(share.simulation_id)) {
@@ -659,9 +905,12 @@ export async function checkShareAccess(
   simulationId: string,
   userId: string
 ): Promise<{ hasAccess: boolean; accessLevel: SimulationShareAccess | null; shareMode: SimulationShareMode | null }> {
-  const { data: share, error } = await supabase
+  const { data: share, error } = await db
     .from('simulation_shares')
-    .select('access_level, share_mode')
+    .select<Array<{
+      access_level: SimulationShareAccess
+      share_mode: SimulationShareMode
+    }>>('access_level, share_mode')
     .eq('simulation_id', simulationId)
     .eq('shared_with', userId)
     .is('revoked_at', null)
@@ -674,8 +923,10 @@ export async function checkShareAccess(
 
   return {
     hasAccess: !!share,
-    accessLevel: share?.access_level as SimulationShareAccess | null,
-    shareMode: share?.share_mode as SimulationShareMode | null,
+    // `?? null`, not a cast: the select declares the shape, and `undefined`
+    // is not one of this function's documented return values.
+    accessLevel: share?.access_level ?? null,
+    shareMode: share?.share_mode ?? null,
   }
 }
 
@@ -687,9 +938,20 @@ export async function getSharedSimulation(
   userId: string
 ): Promise<SharedSimulationListItem | null> {
   // Verify user has access to this share
-  const { data: share, error } = await supabase
+  const { data: share, error } = await db
     .from('simulation_shares')
-    .select(`
+    .select<Array<{
+      id: string
+      simulation_id: string
+      snapshot_id: string | null
+      access_level: SimulationShareAccess
+      share_mode: SimulationShareMode
+      message: string | null
+      created_at: string
+      shared_by: string
+      shared_with: string
+      users: { id: string; full_name: string | null; email: string | null } | null
+    }>>(`
       id,
       simulation_id,
       snapshot_id,
@@ -719,9 +981,9 @@ export async function getSharedSimulation(
   }
 
   if (share.share_mode === 'snapshot' && share.snapshot_id) {
-    const { data: snapshot } = await supabase
+    const { data: snapshot } = await db
       .from('simulation_snapshots')
-      .select('*')
+      .select()
       .eq('id', share.snapshot_id)
       .single()
 
@@ -747,9 +1009,17 @@ export async function getSharedSimulation(
     }
   } else {
     // Live mode — include portfolio_id so frontend can set portfolio context
-    const { data: simulation } = await supabase
+    const { data: simulation } = await db
       .from('simulations')
-      .select(`
+      .select<Array<{
+        id: string
+        name: string
+        description: string | null
+        portfolio_id: string
+        baseline_holdings: unknown
+        baseline_total_value: number | null
+        result_metrics: unknown
+      }>>(`
         id, name, description, portfolio_id,
         baseline_holdings, baseline_total_value, result_metrics
       `)
@@ -791,7 +1061,7 @@ async function logShareEvent(params: {
 }): Promise<void> {
   const { shareId, simulationId, eventType, actorId, details } = params
 
-  const { error } = await supabase
+  const { error } = await db
     .from('simulation_share_events')
     .insert({
       share_id: shareId,

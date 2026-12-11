@@ -110,6 +110,24 @@ export interface Filter<T> extends PromiseLike<PostgrestResult<T>> {
   gte(column: string, value: string | number): Filter<T>
   lt(column: string, value: string | number): Filter<T>
   lte(column: string, value: string | number): Filter<T>
+  /**
+   * Negates one operator: `.not('sizing_input', 'is', null)`.
+   *
+   * Added when the first caller needed it. `value` admits null because the
+   * only reason to reach for `not` over `neq` is usually `is null`, and
+   * `neq(col, null)` matches nothing rather than "is not null" -- the same
+   * trap `is` exists for.
+   */
+  not(column: string, operator: string, value: FilterValue): Filter<T>
+  /**
+   * An OR of PostgREST filter expressions: `.or('a.eq.1,b.is.null')`.
+   *
+   * The string is unparsed and unchecked here, which is honest: nothing in
+   * TypeScript can validate PostgREST's filter grammar.
+   */
+  or(filters: string): Filter<T>
+  contains(column: string, value: unknown): Filter<T>
+  overlaps(column: string, value: unknown): Filter<T>
   order(column: string, options?: { ascending?: boolean; nullsFirst?: boolean }): Filter<T>
   limit(count: number): Filter<T>
   range(from: number, to: number): Filter<T>
@@ -150,11 +168,52 @@ export interface UpsertOptions {
   ignoreDuplicates?: boolean
 }
 
+/*
+ * ── Why a write payload is `Partial<Row>` and a read result is `Row` ──────
+ *
+ * `insert(payload: Row)` was wrong, and the first service to adopt this module
+ * for a table with DB-generated columns produced seven identical diagnostics
+ * saying so:
+ *
+ *   TS2345: Argument of type '{ source_simulation_id: string; ... }' is not
+ *           assignable to parameter of type 'SimulationSnapshotRow'
+ *
+ * The payload was correct. `id`, `created_at` and `updated_at` are supplied by
+ * the database, so no real insert sends them -- but `Row` describes what comes
+ * BACK, where they are always present. One type cannot be both without
+ * declaring every defaulted column optional, which would then make a read of
+ * `row.id` `string | undefined` and push an assertion into every consumer.
+ *
+ * WHAT THIS GIVES UP, stated rather than glossed: a MISSING required column is
+ * no longer a compile error. `insert({})` type-checks and fails at runtime with
+ * 23502.
+ *
+ * WHAT IT KEEPS is the check that actually caught a production defect. Excess
+ * property checking still applies to a fresh object literal assigned to
+ * `Partial<Row>`, so a column the table does not have is still rejected:
+ *
+ *   TS2353: Object literal may only specify known properties, and
+ *           'portfolio_id' does not exist in type 'Partial<SimulationTradeRow>'
+ *
+ * That is the shape that found `seed-pilot-data` sending `portfolio_id` to
+ * `simulation_trades` on an unchecked call, where PGRST204 was discarded and
+ * the seeder reported success having created nothing. Keeping that check
+ * matters more than catching a missing NOT NULL column, because the database
+ * catches the second one loudly and the first one silently.
+ *
+ * THE LIMIT, also stated: excess property checking does NOT fire on a variable
+ * -- `const rows = ids.map(...)` then `insert(rows)` is unchecked for unknown
+ * columns. It was unchecked before too, so nothing regresses, but do not read
+ * a green build on that shape as evidence.
+ */
 export interface TypedTable<Row> {
   select<R = Row[]>(columns?: string): Filter<R>
-  insert(payload: Row | readonly Row[]): Write<Row>
+  insert(payload: Partial<Row> | readonly Partial<Row>[]): Write<Row>
   update(payload: Partial<Row>): Filter<null>
-  upsert(payload: Row | readonly Row[], options?: UpsertOptions): Write<Row>
+  upsert(
+    payload: Partial<Row> | readonly Partial<Row>[],
+    options?: UpsertOptions,
+  ): Write<Row>
   delete(): Filter<null>
 }
 
