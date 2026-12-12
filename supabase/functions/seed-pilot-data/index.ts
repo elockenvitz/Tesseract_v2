@@ -19,9 +19,9 @@ import { requirePublishableKey } from '../_shared/publishable-key.ts'
 import { typedClient } from '../_shared/supabase-typed.ts'
 import { authorizeSeedRequest } from './authorize.ts'
 import {
-  DEMO_ORGANIZATION_NAME,
   MIN_SEAT_PASSWORD_LENGTH,
   authorizeDemoResearchSeeding,
+  expectedDemoOrganizationName,
   isSeatPasswordAcceptable,
 } from './demo-org.ts'
 import { deleteResearchRows, seedResearch } from './seed-research.ts'
@@ -619,10 +619,18 @@ async function handleSeed(
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
-    if (org.name !== DEMO_ORGANIZATION_NAME) {
+    /*
+     * The expected name now comes from the allowlist entry for THIS id, not
+     * from a constant shared by every entry -- production's demo org is
+     * `Tesseract Demo` and staging's is `Brightwater Capital`. Still a hard
+     * refusal on mismatch; still a second signal rather than the
+     * authorization, which remains the id.
+     */
+    const expectedName = expectedDemoOrganizationName(organization_id)
+    if (org.name !== expectedName) {
       return new Response(JSON.stringify({
         error: 'allowlisted_organization_name_mismatch',
-        detail: `Allowlisted id resolves to "${org.name}", expected "${DEMO_ORGANIZATION_NAME}". Refusing to seed.`,
+        detail: `Allowlisted id resolves to "${org.name}", expected "${expectedName}". Refusing to seed.`,
       }), {
         status: 409,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
