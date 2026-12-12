@@ -210,7 +210,27 @@ if (existingProfile) {
  * exists so tenant isolation can be tested against a tenant this account is
  * NOT a member of -- an isolation test with only one org proves nothing.
  */
-const userClient = createClient(URL_BASE, accessToken, {
+/*
+ * The user-context client. Two headers with two different jobs, and getting
+ * them confused is what failed run 4:
+ *
+ *   ERROR: provision_client_org("brightwater-capital") failed: Invalid API key
+ *
+ * That version passed the user's access token as the KEY, so `apikey` became
+ * a user JWT. The gateway only accepts a project key there -- publishable or
+ * service -- and rejected the request before Postgres ever saw it.
+ *
+ * `apikey` admits the request to the project. `Authorization` decides who is
+ * asking. So: service key as the apikey, user token as the Authorization
+ * header. PostgREST derives the role and `auth.uid()` from the
+ * Authorization JWT, so `provision_client_org` runs as the authenticated
+ * platform admin and its own `is_platform_admin()` check does real work.
+ *
+ * No session is set on this client, so supabase-js does not overwrite the
+ * header we supply.
+ */
+const userClient = createClient(URL_BASE, SERVICE_KEY, {
+  global: { headers: { Authorization: `Bearer ${accessToken}` } },
   auth: { autoRefreshToken: false, persistSession: false },
 })
 
