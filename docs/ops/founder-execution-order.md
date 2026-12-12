@@ -6,61 +6,77 @@
 
 ## Copy-paste block: every command that needs the SHA
 
-`main` is at **`85bbe1086da31459b1e1f929c011cc7b78d71a64`** as of 2026-12-11,
-and I verified it is an ancestor of `origin/main`, which is what the
-workflows check. Five commands below need it, so they are written out
-complete. **If you merge anything else before running these, get the new SHA
-with `git rev-parse origin/main` and substitute it.**
+**The commands compute the SHA themselves. Do not paste one in by hand.**
+
+My first version of this block hard-coded main's SHA. Merging that very
+document moved main and made the number wrong immediately. A document that
+has to be edited every time anything merges is wrong by default, so the
+first lines below read it instead.
+
+Run the `cd` and `SHA=` lines once, in this repository, then the rest in any
+order their steps allow.
 
 ```bash
+cd /c/dev/Tesseract_v2            # or any checkout of this repo
+git fetch origin
+SHA=$(git rev-parse origin/main)
+echo "using $SHA"                 # 40 hex characters; if not, stop
+
 # Step 1. Ingestion. No SHA needed.
 gh workflow run ingest.yml --repo elockenvitz/Tesseract_v2
 
 # Step 6a. MANDATORY before publishing. Dry run, read the plan, then re-run
-# with dry_run=false.
+# the identical command with dry_run=false.
 gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
-  -f mode=apply -f version=20261211170000 \
-  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f mode=apply -f version=20261211170000 -f sha="$SHA" \
   -f confirm_prod_ref=wfcebeagznzgeuyysbnt -f dry_run=true \
   -f pooler_host=aws-0-us-east-1.pooler.supabase.com
 
 # Step 6b. The corporate-action registry.
 gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
-  -f mode=apply -f version=20261211190000 \
-  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f mode=apply -f version=20261211190000 -f sha="$SHA" \
   -f confirm_prod_ref=wfcebeagznzgeuyysbnt -f dry_run=true \
   -f pooler_host=aws-0-us-east-1.pooler.supabase.com
 
 # Step 6c. Snapshot totals. Nothing calls these yet; not urgent.
 gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
-  -f mode=apply -f version=20261211210000 \
-  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f mode=apply -f version=20261211210000 -f sha="$SHA" \
   -f confirm_prod_ref=wfcebeagznzgeuyysbnt -f dry_run=true \
   -f pooler_host=aws-0-us-east-1.pooler.supabase.com
 
 # Step 8. Edge Functions. ai-chat carries the corporate-action disclosure.
 gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
-  -f function=ai-chat \
-  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f function=ai-chat -f sha="$SHA" \
   -f confirm_prod_ref=wfcebeagznzgeuyysbnt
 
-# Step 8. yahoo-chart-proxy, pinned to its own reviewed SHA, NOT main's.
+# Step 8. yahoo-chart-proxy. NOT "$SHA" -- its own reviewed commit, which is
+# why this is the one line that still carries a literal.
 gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
   -f function=yahoo-chart-proxy \
   -f sha=fb3a8e844b920813ae3a75cd5efc74eb2497f741 \
   -f confirm_prod_ref=wfcebeagznzgeuyysbnt
 ```
 
-**Three things in that block are easy to get wrong:**
+**Four things in that block are easy to get wrong:**
 
+- **`git fetch` is not optional, and its absence is silent.** `git rev-parse
+  origin/main` reads your *local* copy of the remote branch, so without the
+  fetch it returns whatever `origin/main` was at your last sync. **Both
+  workflows accept that**, because it genuinely is a commit merged to main.
+  I verified this: the SHA this document used an hour ago is still a valid
+  ancestor today. You would deploy an older build and nothing would say so.
 - **`dry_run=true` on every migration, first.** Read the plan it prints and
   confirm it lists only the version you named. Then re-run the identical
   command with `dry_run=false`. Nothing changes until you do.
 - **`pooler_host` is effectively required.** The direct DB host is IPv6-only
   and a GitHub runner has no IPv6, so the job cannot connect without it.
-- **`yahoo-chart-proxy` uses a different SHA on purpose.**
+- **`yahoo-chart-proxy` keeps a literal on purpose.**
   `fb3a8e844b920813ae3a75cd5efc74eb2497f741` is the reviewed commit for that
-  function. Do not substitute main's.
+  function. **Do not change it to `"$SHA"`** — the natural tidy-up once a
+  variable exists is to use it everywhere, and that function is the sole
+  writer of the trade-price gate's trust anchor, so an unreviewed build of
+  it is the worst single substitution available here. Verified two ways: the
+  object exists and it is an ancestor of `origin/main`.
 
 Read the three rules first; they are what the ordering is protecting.
 
