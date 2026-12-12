@@ -122,10 +122,28 @@ if (linkErr) fail(`generateLink failed: ${linkErr.message}`)
 const tokenHash = link?.properties?.hashed_token
 if (!tokenHash) fail('generateLink returned no hashed_token.')
 
-// Exchanged on the same client. `/verify` is a GoTrue endpoint whose apikey
-// header only has to be valid for the project; the exchange is authorized by
-// the single-use token hash, not by the key's role.
-const { data: session, error: otpErr } = await admin.auth.verifyOtp({
+/*
+ * Exchanged on a SEPARATE client, and that separation is load-bearing.
+ *
+ * The first version called verifyOtp on `admin`. It succeeded -- and then
+ * every later request from `admin` went out as the signed-in USER, because
+ * supabase-js stores the session on the client and sends its access token in
+ * the Authorization header from then on. `persistSession: false` only stops
+ * it being written to storage; it is still held in memory. The next call
+ * failed as:
+ *
+ *   ERROR: Could not create the profile row: permission denied for table users
+ *
+ * which reads like a missing grant and is not one: service_role holds
+ * arwdDxtm on public.users. The request simply was not service_role any more.
+ *
+ * So the exchange happens on a throwaway client and `admin` is never signed
+ * in to anything.
+ */
+const otpClient = createClient(URL_BASE, SERVICE_KEY, {
+  auth: { autoRefreshToken: false, persistSession: false },
+})
+const { data: session, error: otpErr } = await otpClient.auth.verifyOtp({
   token_hash: tokenHash,
   type: 'email',
 })
