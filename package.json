@@ -53,6 +53,7 @@
     "test:migration-security-master": "node scripts/test-security-master-migration.mjs",
     "test:migration-calendar-oauth": "node scripts/test-calendar-oauth-state.mjs",
     "test:manual-roku-avb-lifecycle": "node scripts/test-roku-avb-lifecycle.mjs",
+    "test:restore-guards": "node scripts/staging/test-restore-guards.mjs",
     "audit:trade-prices": "node scripts/audit-trade-price-contamination.mjs",
     "audit:price-basis": "node scripts/audit-price-basis-mismatch.mjs",
     "audit:price-basis:selftest": "node scripts/audit-price-basis-mismatch.mjs --self-test",
