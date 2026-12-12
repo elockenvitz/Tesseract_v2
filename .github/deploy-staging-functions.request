@@ -1,5 +1,5 @@
 # Functions to deploy to STAGING (pdajkwtrrjcqnjsyvyqt) only.
 #
-# 2026-12-12 redeploy: the seeder now writes each demo seat public.users row
-# itself instead of trusting the on_auth_user_created trigger.
+# 2026-12-12 redeploy: teardown purges accepted_trade_comments by user_id,
+# the column that table actually has.
 seed-pilot-data
