@@ -137,12 +137,44 @@ const KNOWN_MISSING = {
 let failed = false
 const fail = (msg) => { console.error(msg); failed = true }
 
+/*
+ * ── Tests are excluded, and that is not a loophole ────────────────────────
+ *
+ * The claim this guard makes is "every relation the FRONTEND queries must
+ * exist in production, because a missing one is a PostgREST 42P01 at
+ * runtime, for every user, every time". A test file is not a runtime query
+ * path: it is not shipped and no user reaches it.
+ *
+ * Including them produced a false positive that was, concretely, the reason
+ * this guard could not be wired into CI. `supabase-typed.test.ts` queries
+ * `widgets` and `wigdets` -- the second spelling is a DELIBERATE typo, the
+ * fixture for a test proving the typed client's behaviour on a bad relation
+ * name. The guard reported both as production defects, so wiring it into CI
+ * (PR #490) would have made CI permanently red on a test doing its job.
+ *
+ * The alternative was to add them to KNOWN_MISSING, and that would have been
+ * worse. That register is a debt list of relations someone should fix, and
+ * its whole value is that a reader can trust every entry. A test fixture in
+ * it makes the register lie.
+ *
+ * The cost of excluding tests, stated plainly: a test querying a real
+ * relation that later disappears from production is not caught here. That is
+ * acceptable, because such a test fails loudly when it runs, which is what
+ * the unit suite is for. The runtime risk this guard exists for is shipped
+ * code, and shipped code is now what it reads.
+ *
+ * MIN_FILES is the protection against this exclusion going too far: 1,730
+ * non-test files against a floor of 800.
+ */
+const TEST_FILE = /\.test\.tsx?$/
+
 function collect(dir, out = []) {
   for (const entry of readdirSync(dir)) {
     if (entry === 'node_modules' || entry === '.git') continue
+    if (entry === '__tests__' || entry === '__mocks__') continue
     const full = path.join(dir, entry)
     if (statSync(full).isDirectory()) collect(full, out)
-    else if (/\.(ts|tsx)$/.test(entry)) out.push(full)
+    else if (/\.(ts|tsx)$/.test(entry) && !TEST_FILE.test(entry)) out.push(full)
   }
   return out
 }
