@@ -521,16 +521,76 @@ console.log(`seed-pilot-data HTTP ${res.status}`)
  * Narrow on purpose: any other failure is reported, not retried, because a
  * blind retry turns a real error into a slower real error.
  */
+/*
+ * No retry on the portfolio_team foreign key any more. That failure was the
+ * seeder assuming an auth trigger had written each seat's public.users row;
+ * the seeder now writes it itself, immediately after creating the seat. A
+ * retry here could not have worked anyway: the failing call still registers
+ * the seats as org members, so a second call is refused with "Demo users
+ * already exist" rather than completing. Repairing it at the source removes
+ * the circularity instead of papering over it.
+ *
+ * The pre-call backfill above stays, for seats a PREVIOUS run created before
+ * that fix existed.
+ */
 if (!res.ok && text.includes('portfolio_team_user_id_fkey')) {
-  console.log('\nSeats exist but had no profile rows. Backfilling and retrying once.')
-  const filled = await backfillSeatProfiles(body.organization_id)
-  if (filled > 0) {
-    res = await callSeeder()
-    text = await res.text()
-    console.log(`seed-pilot-data HTTP ${res.status} (retry)`)
-  } else {
-    console.log('  nothing to backfill, so the retry would fail the same way')
-  }
+  console.log(
+    '\nStill failing on the portfolio_team foreign key. The deployed function\n' +
+      'is older than the fix that writes each seat profile row -- redeploy\n' +
+      'seed-pilot-data to staging before re-running.',
+  )
+}
+
+/*
+ * A half-finished run leaves the seats as org members, and the seeder then
+ * refuses the whole request:
+ *
+ *   seed-pilot-data HTTP 409
+ *     "Demo users already exist for this organization"
+ *
+ * That refusal is right -- re-seeding on top of existing demo users would
+ * double the corpus -- but it also means the earlier failures wedged the
+ * tenant. The function's own DELETE route is the way out: handleCleanup
+ * removes demo users and their rows for one organization, selecting them by
+ * `is_demo_user` AND `demo_org_id === organization_id`, so it cannot reach a
+ * real account or another tenant. It deletes no organization and no
+ * portfolio.
+ *
+ * This is also the repeatable reset the recording environment needs: clear
+ * the demo corpus, seed it again, get the same starting state.
+ *
+ * Scoped deliberately: staging only (the ref is asserted at the top of this
+ * script), the demo org only, and only when the seeder itself reports that
+ * refusal.
+ */
+if (!res.ok && text.includes('Demo users already exist')) {
+  console.log(
+    '\nA previous run left demo users in place. Clearing the demo corpus for\n' +
+      `organization ${body.organization_id} and seeding again.\n` +
+      'This removes only accounts flagged is_demo_user for that org, and the\n' +
+      'rows they own. Organizations and portfolios are left alone.',
+  )
+
+  const del = await fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      apikey: SERVICE_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ organization_id: body.organization_id }),
+  })
+  const delText = await del.text()
+  console.log(`  cleanup HTTP ${del.status}: ${delText.slice(0, 300)}`)
+
+  if (!del.ok) fail('Cleanup failed, so re-seeding would hit the same refusal.')
+
+  // The cleanup deletes the auth users, so the next call creates fresh
+  // seats -- which lands back on the missing-profile-row problem above.
+  // Hence backfill again after the call, and retry once more.
+  res = await callSeeder()
+  text = await res.text()
+  console.log(`seed-pilot-data HTTP ${res.status} (after cleanup)`)
 }
 
 let parsed = null

@@ -723,7 +723,7 @@ async function handleSeed(
    * organization. That is the case where a collision means something has
    * gone wrong -- a real account, or another tenant's seat -- and taking it
    * over would reset a live user's password. */
-  const ensureSeat = async (
+  const resolveSeat = async (
     email: string,
     fullName: string,
     demoRole: 'pm' | 'analyst' | 'cio',
@@ -787,6 +787,64 @@ async function handleSeed(
       )
     }
     return existing.id
+  }
+
+  /*
+   * ── The seat needs a public.users row, and the trigger does not make one ──
+   *
+   * `portfolio_team.user_id`, `organization_memberships.user_id` and most of
+   * what follows reference public.users. Creating an auth user is supposed to
+   * produce that row through the AFTER INSERT trigger
+   * `on_auth_user_created` -> `public.handle_new_user()`.
+   *
+   * MEASURED on staging 2026-12-12, immediately after a run that created all
+   * three seats:
+   *
+   *   auth seats                3
+   *   public.users seat rows    0
+   *   updated_at > created_at   true on all three, by about 5ms
+   *   error raised              none
+   *
+   * `handle_new_user()` is SECURITY DEFINER with NO pinned search_path and it
+   * writes to an UNQUALIFIED `users`. SECURITY DEFINER does not change
+   * search_path -- it stays the CALLER's, and the caller is GoTrue -- so
+   * `users` resolves to AUTH.users, the statement conflicts with the row just
+   * inserted, and `ON CONFLICT (id) DO UPDATE SET email, updated_at = now()`
+   * updates auth.users instead. Hence the 5ms bump, the missing profile row,
+   * and the silence. The breakage then surfaces much later as a foreign key
+   * violation on portfolio_team, which is where this was actually found:
+   *
+   *   "Failed to add demo seats to the portfolio team: insert or update on
+   *    table \"portfolio_team\" violates foreign key constraint
+   *    \"portfolio_team_user_id_fkey\""
+   *
+   * Production's definition is byte-identical (proconfig null on both), so
+   * this is not restore drift and the trigger is a latent problem on both
+   * projects. Repairing it is a migration and is deliberately NOT done here.
+   *
+   * What IS done here: this function creates its users through the Admin API,
+   * so it owns the invariant and must not assume a trigger ran. The upsert is
+   * idempotent, writes only the two columns handle_new_user() was meant to
+   * write, and leaves an existing row's other columns untouched.
+   */
+  const ensureSeat = async (
+    email: string,
+    fullName: string,
+    demoRole: 'pm' | 'analyst' | 'cio',
+  ): Promise<string> => {
+    const userId = await resolveSeat(email, fullName, demoRole)
+
+    const { error: profileErr } = await admin
+      .from('users')
+      .upsert({ id: userId, email }, { onConflict: 'id' })
+    if (profileErr) {
+      throw new Error(
+        `Created the ${demoRole} seat but could not write its public.users row: `
+        + `${profileErr.message}. Everything downstream references that row.`,
+      )
+    }
+
+    return userId
   }
 
   const pmId = await ensureSeat(
