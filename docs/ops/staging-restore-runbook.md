@@ -143,11 +143,32 @@ byte count cannot see), and every data block must decompress.
 ### Step 3 -- export production, structure only
 
 `pg_dump --schema-only --schema=public`, keeping owners and privileges
-because the grants *are* the security model being reproduced. Plus three
+because the grants *are* the security model being reproduced. Plus **four**
 sidecars for the things that live outside `public` and would otherwise be
-lost: the custom role `tesseract_audience_writer` (two public functions are
-owned by it), the two `auth.users` triggers, and the seven storage buckets
-with their 23 policies.
+lost. They are four, and not one, because they need different orderings and
+different privileges:
+
+| File | When it applies | Why separate |
+|---|---|---|
+| `prod-role.sql` | **before** the schema | the dump assigns ownership of two public functions to `tesseract_audience_writer` |
+| `prod-auth-triggers.sql` | **after** the schema | the two `auth.users` triggers call functions that live in `public` |
+| `prod-storage-buckets.sql` | after, own transaction | `postgres` *has* INSERT on `storage.buckets` |
+| `prod-storage-policies.sql` | last, non-fatal | `CREATE POLICY` needs ownership of `storage.objects`, which `postgres` does not have |
+
+The step also **strips statements `postgres` cannot execute**, and says how
+many:
+
+- `CREATE SCHEMA public` / `ALTER SCHEMA public OWNER TO` -- step 5 keeps the
+  existing schema, so these would fail.
+- `ALTER DEFAULT PRIVILEGES FOR ROLE <r>` where `r` is not `postgres`.
+  Production's `public` carries six default-ACL sets, three granted by
+  `postgres` and **twelve statements' worth granted by `supabase_admin`**.
+  `postgres` is not a member of `supabase_admin`
+  (`pg_has_role('postgres','supabase_admin','MEMBER')` = false), so those
+  twelve would abort the restore with `permission denied to change default
+  privileges`. Staging's own platform defaults are already in place and step
+  5a preserves them, so stripping loses nothing. The `postgres`-granted ones
+  are kept.
 
 Then the two assertions that turn "schema only" from a claim into a fact:
 
@@ -161,8 +182,13 @@ public bucket, and writes `public = false` literally rather than copying the
 value. Staging is publicly reachable on Netlify; a public bucket there would
 be a public bucket.
 
-**Look for:** `0 COPY, 0 INSERT -- structure only`, and a `no credential
-shape found` line for each of the four files.
+**Look for:** `0 COPY, 0 INSERT -- structure only`, a `no credential shape
+found` line for each of the files, `stripped 2 schema-level statement(s)`
+and `stripped 12 ALTER DEFAULT PRIVILEGES statement(s)`.
+
+**Step 3 is read-only on production and does not touch the step 2 backup.**
+Re-running it is safe, and is how you pick up the four sidecars if you have
+an older two-sidecar export.
 
 ### Step 4 -- review
 
@@ -190,6 +216,66 @@ Re-run with `-IAcceptTheReview` to record acceptance. Step 5 refuses without
 it.
 
 ### Step 5 -- reset and restore (the destructive one)
+
+Six parts, in this order, and the order is the whole point:
+
+| | What | Transaction |
+|---|---|---|
+| 5a | empty `public`, in batches; the schema itself is kept | commits every 20 objects |
+| 5b | the custom role | single |
+| 5c | restore production's `public` | not wrapped |
+| 5d | the `auth.users` triggers | single |
+| 5e | storage buckets | single, non-fatal |
+| 5f | `storage.objects` policies | non-fatal, **expected to be refused** |
+
+#### Why this step was rewritten on 2026-12-12 (third time)
+
+The second attempt got through 5a -- all 286 tables removed across 38
+commits, `public` empty, all three default-privilege entries preserved -- and
+then died immediately:
+
+```
+prod-sidecar.sql:11: ERROR: function handle_new_user() does not exist
+```
+
+One file carried both the custom role and the `auth.users` triggers, and
+those two have **opposite** ordering requirements:
+
+- the **role** must exist *before* the schema, because the dump assigns
+  ownership of two public functions to it
+- the **triggers** can only exist *after* the schema, because they execute
+  `public.handle_new_user()` and `public.deactivate_user_coverage()`
+
+A single file cannot satisfy both. It ran before the schema, so the triggers
+failed -- and because it ran with `--single-transaction`, the role creation
+rolled back with them. The operator's report that the role had been created
+did not match the live state: a read-only check showed
+`tesseract_audience_writer` **absent**.
+
+That report also showed `auth.users` carrying **0** custom triggers where it
+had carried 2. That is 5a working as designed: the triggers depend on public
+functions, so `DROP ... CASCADE` took them. It is also why they have to be
+recreated, and why `prod-auth-triggers.sql` now checks that its functions
+exist before it attempts a trigger -- a wrong order now fails naming the
+cause instead of saying `function does not exist`.
+
+Two further defects of the same class were found by auditing the rest of the
+sequence *before* a retry, and both would have hit:
+
+1. **`ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin`** -- twelve
+   statements in the production export that `postgres` cannot execute. 5c
+   would have aborted on them. Now stripped in step 3, and reported.
+2. **`CREATE POLICY` on `storage.objects`** -- needs ownership that
+   `postgres` does not have, so it was always going to be refused. It is now
+   its own file, applied last and non-fatally, so the seven buckets land
+   either way. Step 6 treats `storage_policies` and `defacl_anon_fn` as
+   fields staging may hold **tighter** than production without that being a
+   parity failure; a **wider** value still fails.
+
+There is no `DROP TRIGGER` anywhere in the trigger sidecar. `postgres` has
+the TRIGGER privilege on `auth.users` but does not own it, so a `DROP` would
+have been refused on the second run. Each trigger is created only if absent,
+which is what makes step 5 re-runnable.
 
 #### Why this step was rewritten on 2026-12-12 (second time)
 
@@ -387,7 +473,9 @@ npm run test:restore-guards
 Builds a throwaway local PostgreSQL cluster with fixture databases shaped like
 production and like staging — including a pair of tables with **deliberately
 circular foreign keys** — and hands each guard the input it exists to reject.
-21/21 as of 2026-12-12:
+It then runs **the whole procedure, steps 1 through 6, end to end** against a
+disposable target, and runs it again from the exact partially-completed state
+staging was left in. 38/38 as of 2026-12-12:
 
 ```
   ok   a missing TQ_STAGING_DB_URL refuses
@@ -414,10 +502,33 @@ circular foreign keys** — and hands each guard the input it exists to reject.
   ok   without the filtered TOC the restore FAILS, so --use-list is load-bearing
   ok   a genuine failure in step 2 still aborts and writes no marker
   ok   a truncated archive is rejected by the read-back
+  ok   ONE transaction exhausts the lock table, and rolls everything back
+  ok   the shipped batched reset empties the SAME schema that defeated one transaction
+  ok   the reset is idempotent: a second run exits 0 and says it is a repeat
+  ok   on an EMPTY public the ledger refusal still fires, allow_populated notwithstanding
+  ok   end to end: step 1 succeeds
+  ok   end to end: step 2 succeeds
+  ok   end to end: step 3 succeeds
+  ok   end to end: step 4 succeeds
+  ok   end to end: step 5 succeeds
+  ok   end to end: the role, BOTH auth triggers, the schema and the role-owned function all land
+         role=1 auth triggers=2 tables=313 role-owned functions=1 rows in public=0
+  ok   end to end: step 6 proves parity against the source
+  ok   the tighter-is-fine relaxation still FAILS when staging comes out WIDER than production
+         FAIL defacl_anon_fn     prod=1 staging=2
+  ok   RECOVERY from the live partial state (public empty, no role, no triggers): step 5 completes
+         tables 0 -> 313   auth triggers 0 -> 2
+  ok   step 5 is re-runnable a third time (no DROP TRIGGER to fail on)
+  ok   the trigger sidecar applied BEFORE the schema fails, naming the cause
+         exit=3 names the cause=true
+  ok   the dump DOES carry ALTER DEFAULT PRIVILEGES FOR ROLE <other>, and the filter removes exactly it
+         present in raw dump=true  absent from filtered=true  reported=true  other ALTER DEFAULT PRIVILEGES kept=true
+  ok   a non-member really is refused ALTER DEFAULT PRIVILEGES FOR ROLE, so the filter prevents a real abort
+         exit=1: ERROR: permission denied to change default privileges
   ok   verify-parity.sql returns every documented field
 ```
 
-Four of those lines exist specifically to stop the suite flattering itself:
+Eight of those lines exist specifically to stop the suite flattering itself:
 
 - **`a genuine production source and staging target is ACCEPTED`** — a guard
   that refuses everything is not a guard.
@@ -427,6 +538,26 @@ Four of those lines exist specifically to stop the suite flattering itself:
   *combination*. A two-arm test would have credited the redirection alone.
 - **`without the filtered TOC the restore FAILS`** — otherwise `--use-list`
   could be decoration.
+- **`the trigger sidecar applied BEFORE the schema fails, naming the cause`**
+  — the reordering is load-bearing, not cosmetic. The old order is replayed
+  and must still break.
+- **`the dump DOES carry ALTER DEFAULT PRIVILEGES FOR ROLE <other>`** — a
+  filter that removes a statement no dump emits is decoration. The raw dump is
+  checked to contain it, the filtered file to lack it, and the
+  `postgres`-granted statements to survive.
+- **`a non-member really is refused`** — the privilege rule the filter exists
+  for is exercised directly, with a non-member role on the test cluster.
+- **`the tighter-is-fine relaxation still FAILS when staging comes out WIDER`**
+  — the relaxation that lets `storage_policies` and `defacl_anon_fn` come out
+  lower must still catch a widening, or it is a hole in step 6.
+
+One caveat recorded honestly: the test cluster starts with
+`max_locks_per_transaction=10` so the lock-exhaustion tests can provoke a real
+failure, and `pg_dump` cannot dump a 313-table fixture under that ceiling —
+it locks every table in one transaction. The ceiling is raised **after** those
+tests have recorded their results and before the end-to-end run. Raising it
+earlier would have made them vacuous. Production runs at 256 locks against
+~60 connections, roughly 15,000 slots, and dumps fine.
 
 Writing this harness found **four** real defects in my own code, which is the
 argument for having it:

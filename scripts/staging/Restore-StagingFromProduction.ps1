@@ -726,8 +726,10 @@ where n.nspname='public' and c.relkind='r'
 
     $schemaRaw  = Join-Path $WorkDir 'prod-public-schema.raw.sql'
     $schemaUse  = Join-Path $WorkDir 'prod-public-schema.sql'
-    $sidecar    = Join-Path $WorkDir 'prod-sidecar.sql'
-    $storage    = Join-Path $WorkDir 'prod-storage.sql'
+    $role       = Join-Path $WorkDir 'prod-role.sql'
+    $authTrig   = Join-Path $WorkDir 'prod-auth-triggers.sql'
+    $stBuckets  = Join-Path $WorkDir 'prod-storage-buckets.sql'
+    $stPolicies = Join-Path $WorkDir 'prod-storage-policies.sql'
     $ledger     = Join-Path $WorkDir 'prod-ledger.txt'
 
     # Privileges and owners are KEPT: the grants are part of the security model
@@ -744,12 +746,28 @@ where n.nspname='public' and c.relkind='r'
     # those statements would fail under ON_ERROR_STOP. Stripped visibly rather
     # than hoped away.
     $stripped = 0
+    $strippedAcl = 0
     $filtered = New-Object System.Collections.Generic.List[string]
     foreach ($line in [System.IO.File]::ReadLines($schemaRaw)) {
       if ($line -match '^\s*CREATE SCHEMA public;' -or $line -match '^\s*ALTER SCHEMA public OWNER TO') {
         $stripped++
         $filtered.Add("-- stripped by Restore-StagingFromProduction.ps1 (step 5 keeps the existing schema): $line")
-      } else { $filtered.Add($line) }
+      }
+      # `ALTER DEFAULT PRIVILEGES FOR ROLE <r>` requires membership of <r>.
+      # Production's public schema carries SIX default-ACL sets: three granted
+      # by `postgres` and three by `supabase_admin`. `postgres` is NOT a member
+      # of `supabase_admin` -- verified
+      # pg_has_role('postgres','supabase_admin','MEMBER') = false -- so the
+      # three supabase_admin statements would fail with "permission denied to
+      # change default privileges" and, under ON_ERROR_STOP, abort the restore.
+      # They are also unnecessary: staging's platform defaults are already in
+      # place and step 5a preserves them (3 entries before, 3 after). Only sets
+      # granted BY `postgres` are replayable, and those are kept.
+      elseif ($line -match '^\s*ALTER DEFAULT PRIVILEGES\s+FOR ROLE\s+(\S+)' -and $Matches[1] -notmatch '^"?postgres"?$') {
+        $strippedAcl++
+        $filtered.Add("-- stripped: postgres is not a member of $($Matches[1]), so this cannot be executed: $line")
+      }
+      else { $filtered.Add($line) }
     }
     # WriteAllLines with an explicit BOM-less UTF8, NOT `Set-Content -Encoding
     # utf8`: PowerShell 5.1's utf8 writes a BOM, and psql fails on the first
@@ -758,29 +776,68 @@ where n.nspname='public' and c.relkind='r'
     [System.IO.File]::WriteAllLines($schemaUse, $filtered, (New-Object System.Text.UTF8Encoding $false))
     if ($stripped -gt 0) { Write-Ok "stripped $stripped schema-level statement(s); the public schema on staging is kept, not recreated" }
     else { Write-Ok 'no CREATE/ALTER SCHEMA public statement in the dump' }
+    if ($strippedAcl -gt 0) { Write-Ok "stripped $strippedAcl ALTER DEFAULT PRIVILEGES statement(s) for a role postgres cannot act as; staging's own are preserved by 5a" }
+    else { Write-Note 'no ALTER DEFAULT PRIVILEGES FOR ROLE <other> in the dump' }
 
-    Write-Note 'generating the sidecar (custom role, auth.users triggers)...'
-    Invoke-Pg -Target $prod -Tool psql `
-      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $sidecar,
-                   '-f', (Join-Path $SqlDir 'export-sidecar.sql'))
-    if (-not (Select-String -Path $sidecar -Pattern 'CREATE TRIGGER' -Quiet)) {
-      Fail 'the sidecar contains no CREATE TRIGGER. Production has two custom triggers on auth.users; a sidecar without them would silently lose user provisioning.'
-    }
-    if (-not (Select-String -Path $sidecar -Pattern 'tesseract_audience_writer' -Quiet)) {
-      Fail 'the sidecar does not create tesseract_audience_writer. The restore would fail on the first ALTER FUNCTION ... OWNER TO.'
-    }
-    Write-Ok 'sidecar has the custom role and the auth.users triggers'
+    <#
+      FOUR sidecars, not two, and the split is by DEPENDENCY and PRIVILEGE:
 
-    Write-Note 'generating the storage sidecar (buckets, storage.objects policies)...'
+        prod-role.sql             before the schema (the schema assigns
+                                  function ownership to the role)
+        prod-auth-triggers.sql    AFTER the schema (the triggers call
+                                  functions that live in public)
+        prod-storage-buckets.sql  after, own transaction; postgres HAS insert
+        prod-storage-policies.sql last, non-fatal; needs ownership of
+                                  storage.objects, which postgres lacks
+
+      The role and the triggers used to share one file, which could not satisfy
+      both orderings. On 2026-12-12 that file ran before the schema and failed
+      on `function handle_new_user() does not exist`, rolling back the role
+      creation with it.
+    #>
+    Write-Note 'generating the role sidecar (applied BEFORE the schema)...'
     Invoke-Pg -Target $prod -Tool psql `
-      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $storage,
-                   '-f', (Join-Path $SqlDir 'export-storage.sql'))
-    if (Select-String -Path $storage -Pattern 'ERROR: production has' -Quiet) {
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $role,
+                   '-f', (Join-Path $SqlDir 'export-role.sql'))
+    if (-not (Select-String -Path $role -Pattern 'tesseract_audience_writer' -Quiet)) {
+      Fail 'the role sidecar does not create tesseract_audience_writer. The schema restore would fail on the first ALTER FUNCTION ... OWNER TO.'
+    }
+    if (Select-String -Path $role -Pattern 'CREATE TRIGGER|create trigger' -Quiet) {
+      Fail 'the role sidecar contains a trigger. It runs before the schema, so a trigger there cannot work. Regenerate from export-role.sql.'
+    }
+    Write-Ok 'role sidecar: creates the role, and nothing that depends on public'
+
+    Write-Note 'generating the auth.users trigger sidecar (applied AFTER the schema)...'
+    Invoke-Pg -Target $prod -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $authTrig,
+                   '-f', (Join-Path $SqlDir 'export-auth-triggers.sql'))
+    $trigEmitted = (Select-String -Path $authTrig -Pattern 'CREATE TRIGGER' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+    if ($trigEmitted -lt 1) {
+      Fail 'the trigger sidecar contains no CREATE TRIGGER. Production has two custom triggers on auth.users; losing them silently loses user provisioning.'
+    }
+    if (Select-String -Path $authTrig -Pattern 'drop trigger' -Quiet) {
+      Fail 'the trigger sidecar contains DROP TRIGGER. postgres does not own auth.users, so a DROP would fail on any re-run. Regenerate from export-auth-triggers.sql.'
+    }
+    Write-Ok "auth trigger sidecar: $trigEmitted trigger(s), guarded, no DROP, with a pre-check that their functions exist"
+
+    Write-Note 'generating the storage bucket sidecar...'
+    Invoke-Pg -Target $prod -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $stBuckets,
+                   '-f', (Join-Path $SqlDir 'export-storage-buckets.sql'))
+    if (Select-String -Path $stBuckets -Pattern 'ERROR: production has' -Quiet) {
       Fail 'production has a PUBLIC storage bucket. The generator refused. Review it before copying anything to a publicly reachable staging site.'
     }
-    $bucketCount = (Select-String -Path $storage -Pattern 'insert into storage\.buckets' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
-    $spCount     = (Select-String -Path $storage -Pattern '^create policy' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
-    Write-Ok "storage sidecar: $bucketCount bucket(s), all written as public=false, and $spCount storage policy(ies)"
+    $bucketCount = (Select-String -Path $stBuckets -Pattern 'insert into storage\.buckets' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+    Write-Ok "storage buckets: $bucketCount, every one written as public=false"
+
+    Write-Note 'generating the storage policy sidecar (expected to be refused)...'
+    Invoke-Pg -Target $prod -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $stPolicies,
+                   '-f', (Join-Path $SqlDir 'export-storage-policies.sql'))
+    $spCount = (Select-String -Path $stPolicies -Pattern 'create policy' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+    Write-Ok "storage policies: $spCount generated"
+    Write-Note 'CREATE POLICY needs ownership of storage.objects, which postgres does not'
+    Write-Note 'have. Step 5f applies these non-fatally and reports the refusal.'
 
     # Version strings only. Needed so that, after step 7, the Supabase CLI does
     # not try to replay 830 migrations against staging.
@@ -794,16 +851,18 @@ where n.nspname='public' and c.relkind='r'
 
     Write-Head 'the two assertions that make this "schema only" a fact'
     Assert-NoData $schemaUse
-    foreach ($f in @($schemaUse, $sidecar, $storage, $ledger)) { Assert-NoSecrets $f }
+    foreach ($f in @($schemaUse, $role, $authTrig, $stBuckets, $stPolicies, $ledger)) { Assert-NoSecrets $f }
 
     @(
       "exported   : $(Get-Date -Format o)"
       "source     : $PROD_REF (read-only)"
       "schema     : $schemaUse  sha256=$((Get-FileHash -Algorithm SHA256 $schemaUse).Hash)"
-      "sidecar    : $sidecar"
-      "storage    : $storage  ($bucketCount buckets, $spCount policies)"
+      "role       : $role  (apply BEFORE the schema)"
+      "auth trig  : $authTrig  ($trigEmitted trigger(s), apply AFTER the schema)"
+      "buckets    : $stBuckets  ($bucketCount)"
+      "policies   : $stPolicies  ($spCount, expected to be refused)"
       "ledger     : $ledger  ($ledgerRows versions)"
-      "stripped   : $stripped CREATE/ALTER SCHEMA public statement(s)"
+      "stripped   : $stripped CREATE/ALTER SCHEMA public, $strippedAcl ALTER DEFAULT PRIVILEGES FOR ROLE <other>"
       'asserted   : 0 COPY, 0 INSERT, no credential shape in any artifact'
     ) | Set-Content -Path (Marker 3) -Encoding utf8
 
@@ -870,6 +929,7 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
     Write-Note 'touches, so staging keeps its current count of 0.'
 
     Write-Head 'storage objects to be created'
+    $storage = Join-Path $WorkDir 'prod-storage-buckets.sql'
     Get-Content -Path $storage | Where-Object { $_ -match '^insert into storage\.buckets' } |
       ForEach-Object { Write-Note (($_ -replace '^insert into storage\.buckets.*?values \(', '') -replace '\).*$', '') }
 
@@ -921,11 +981,15 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
     Write-Note 'confirming the target one more time, from its contents...'
     Test-Identity -Target $staging -Expect 'staging' | Out-Null
 
-    $schemaUse = Join-Path $WorkDir 'prod-public-schema.sql'
-    $sidecar   = Join-Path $WorkDir 'prod-sidecar.sql'
-    $storage   = Join-Path $WorkDir 'prod-storage.sql'
-    foreach ($f in @($schemaUse, $sidecar, $storage)) {
-      if (-not (Test-Path $f)) { Fail "$f is missing. Re-run -Step 3." }
+    $schemaUse  = Join-Path $WorkDir 'prod-public-schema.sql'
+    $role       = Join-Path $WorkDir 'prod-role.sql'
+    $authTrig   = Join-Path $WorkDir 'prod-auth-triggers.sql'
+    $stBuckets  = Join-Path $WorkDir 'prod-storage-buckets.sql'
+    $stPolicies = Join-Path $WorkDir 'prod-storage-policies.sql'
+    foreach ($f in @($schemaUse, $role, $authTrig, $stBuckets, $stPolicies)) {
+      if (-not (Test-Path $f)) {
+        Fail "$f is missing. Re-run -Step 3 to regenerate the sidecars; it is read-only on production and keeps the existing backup."
+      }
     }
 
     $pgOptParts = @("-c tq.reset_batch=$ResetBatch")
@@ -956,12 +1020,15 @@ select concat_ws(' ',
       -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', (Join-Path $SqlDir 'reset-staging-public.sql'))
     Write-Ok 'public is empty; its ACL and default privileges are untouched'
 
-    Write-Head '5b. the custom role and the auth.users triggers'
-    # Small enough to stay atomic: one role, two triggers.
-    # Before the schema, because two functions in the dump are owned by the role.
+    Write-Head '5b. the custom role (BEFORE the schema)'
+    # The role ONLY. It has to exist before the schema, because the dump
+    # assigns ownership of two public functions to it. The auth.users triggers
+    # used to be in this same file, and that was wrong in the other direction:
+    # they call functions that live in public, so they cannot exist until after
+    # the schema restore. See 5d.
     Invoke-Pg -Target $staging -Tool psql `
-      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $sidecar)
-    Write-Ok 'role present; auth.users triggers recreated'
+      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $role)
+    Write-Ok 'tesseract_audience_writer present, and postgres is a member of it'
 
     <#
       5c. The schema restore. NOT --single-transaction either, for the same
@@ -986,26 +1053,73 @@ select concat_ws(' ',
       -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', $schemaUse)
     Write-Ok 'schema restored'
 
-    Write-Head '5d. storage buckets and storage.objects policies (separate transaction)'
-    # Separate on purpose: storage.buckets carries Supabase control triggers,
-    # and a refusal there must not roll back a correct schema restore.
+    Write-Head '5d. the auth.users triggers (AFTER the schema, because they need it)'
+    # These execute public.handle_new_user() and public.deactivate_user_coverage().
+    # 5a dropped those functions and CASCADE took the triggers with them --
+    # confirmed on staging: 2 custom triggers before, 0 after. The file itself
+    # checks the functions are present before attempting a trigger, so a wrong
+    # order fails with a message naming the cause rather than
+    # "function does not exist".
+    #
+    # No DROP TRIGGER in that file: postgres has the TRIGGER privilege on
+    # auth.users but does NOT own it, so a DROP would be refused on any
+    # re-run. Each trigger is created only if absent.
+    Invoke-Pg -Target $staging -Tool psql `
+      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $authTrig)
+    $trigNow = [int](Get-Scalar -Target $staging -Sql @"
+select count(*) from pg_trigger t
+  join pg_class c on c.oid = t.tgrelid
+  join pg_namespace n on n.oid = c.relnamespace
+where not t.tgisinternal and n.nspname = 'auth' and c.relname = 'users'
+"@)
+    if ($trigNow -lt 2) {
+      Fail "auth.users carries $trigNow custom trigger(s); production has 2. User provisioning would be silently broken on staging."
+    }
+    Write-Ok "auth.users carries $trigNow custom trigger(s), matching production"
+
+    Write-Head '5e. storage buckets (own transaction)'
+    # storage.buckets carries Supabase control triggers, and a refusal there
+    # must not roll back a correct schema restore. postgres HAS insert on it.
     Invoke-Pg -Target $staging -Tool psql -AllowFailure `
-      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $storage)
-    $code = $script:LastPgExit
-    if ($code -ne 0) {
-      Write-Host '  NOTE storage objects were REFUSED (exit ' -NoNewline -ForegroundColor Yellow
-      Write-Host "$code). The schema restore above is unaffected." -ForegroundColor Yellow
-      Write-Note 'Create the seven private buckets in Dashboard > Storage, then re-run this'
-      Write-Note 'step. Schema parity in step 6 does not depend on them; only storage-backed'
-      Write-Note 'flows (attachments, captures, org exports) do.'
+      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $stBuckets)
+    $bucketExit = $script:LastPgExit
+    $bucketNow = [int](Get-Scalar -Target $staging -Sql 'select count(*) from storage.buckets')
+    $publicNow = [int](Get-Scalar -Target $staging -Sql 'select count(*) from storage.buckets where public')
+    if ($bucketExit -eq 0) { Write-Ok "$bucketNow bucket(s) on staging, $publicNow of them public" }
+    else {
+      Write-Host "  NOTE storage buckets were refused (exit $bucketExit). $bucketNow bucket(s) present." -ForegroundColor Yellow
+      Write-Note 'Create them in Dashboard > Storage. Schema parity in step 6 does not'
+      Write-Note 'depend on them; only storage-backed flows do.'
+    }
+    if ($publicNow -ne 0) {
+      Fail "$publicNow PUBLIC bucket(s) on staging. The site is publicly reachable; a public bucket there is a public bucket."
+    }
+
+    Write-Head '5f. storage.objects policies (expected to be refused, non-fatal)'
+    # CREATE POLICY requires OWNERSHIP of the table. storage.objects is owned
+    # by supabase_storage_admin and postgres is not a member of it -- verified
+    # pg_has_role('postgres','supabase_storage_admin','MEMBER') = false. So
+    # this is attempted, reported, and not treated as a failure of the restore.
+    Invoke-Pg -Target $staging -Tool psql -AllowFailure `
+      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', $stPolicies)
+    $polExit = $script:LastPgExit
+    $polNow = [int](Get-Scalar -Target $staging -Sql "select count(*) from pg_policies where schemaname='storage'")
+    if ($polExit -eq 0 -and $polNow -gt 0) {
+      Write-Ok "$polNow storage policy(ies) applied"
     } else {
-      Write-Ok 'buckets and storage policies applied'
+      Write-Host "  EXPECTED: storage policies refused (exit $polExit); $polNow present." -ForegroundColor Yellow
+      Write-Note 'postgres does not own storage.objects, so it cannot create policies on it.'
+      Write-Note "The generated file is $stPolicies -- it can be applied from the"
+      Write-Note 'Dashboard SQL editor, which runs with more authority than the pooler role.'
+      Write-Note 'Nothing else in this procedure depends on it.'
     }
 
     @(
       "restored   : $(Get-Date -Format o)"
       "target     : $STAGING_REF"
-      "storage    : exit $code"
+      "auth trig  : $trigNow on auth.users"
+      "buckets    : exit $bucketExit, $bucketNow present, $publicNow public"
+      "policies   : exit $polExit, $polNow present (refusal here is expected)"
     ) | Set-Content -Path (Marker 5) -Encoding utf8
 
     Write-Host ''
@@ -1028,7 +1142,24 @@ select concat_ws(' ',
 
     # ledger_table is expected to differ until step 7 creates it.
     $expectedToDiffer = @('ledger_table')
+
+    # Two fields CANNOT be reproduced through this connection, and a lower
+    # value on staging is tighter than production rather than drifted. They are
+    # reported, and they fail only if staging comes out HIGHER -- which would be
+    # a widening, not a shortfall.
+    #
+    #   storage_policies  CREATE POLICY needs ownership of storage.objects,
+    #                     owned by supabase_storage_admin; postgres is not a
+    #                     member. Production has 23, staging will have 0.
+    #
+    #   defacl_anon_fn    production's public schema carries TWO default-ACL
+    #                     sets granting anon EXECUTE on future functions, one
+    #                     from postgres and one from supabase_admin. Only the
+    #                     postgres one is replayable, so staging ends at 1.
+    #                     Fewer anon grants is not a parity failure.
+    $tighterIsFine = @('storage_policies', 'defacl_anon_fn')
     $mismatch = @()
+    $tighter = @()
 
     Write-Head 'field-by-field'
     foreach ($k in $p.Keys) {
@@ -1038,6 +1169,9 @@ select concat_ws(' ',
         Write-Host ('  ok   {0,-18} {1}' -f $k, (& $short $pv)) -ForegroundColor Green
       } elseif ($expectedToDiffer -contains $k) {
         Write-Host ('  --   {0,-18} prod={1} staging={2}  (expected to differ until step 7)' -f $k, $pv, $sv) -ForegroundColor DarkGray
+      } elseif ($tighterIsFine -contains $k -and ($pv -as [int]) -ne $null -and ($sv -as [int]) -ne $null -and [int]$sv -le [int]$pv) {
+        Write-Host ('  --   {0,-18} prod={1} staging={2}  (tighter than production, not reproducible here)' -f $k, $pv, $sv) -ForegroundColor Yellow
+        $tighter += "$k (prod=$pv, staging=$sv)"
       } else {
         Write-Host ('  FAIL {0,-18} prod={1} staging={2}' -f $k, (& $short $pv), (& $short $sv)) -ForegroundColor Red
         $mismatch += $k
@@ -1079,6 +1213,14 @@ select concat_ws('|',
     }
 
     Write-Host ''
+    if ($tighter.Count -gt 0) {
+      Write-Host "  $($tighter.Count) field(s) are TIGHTER than production, which is not a failure:" -ForegroundColor Yellow
+      foreach ($t in $tighter) { Write-Note $t }
+      Write-Note 'Both need an authority the pooler role does not have. The generated'
+      Write-Note 'storage policy file can be applied from the Dashboard SQL editor if'
+      Write-Note 'storage-backed flows (attachments, captures, org exports) are needed.'
+      Write-Host ''
+    }
     if ($mismatch.Count -gt 0) {
       Write-Host "  $($mismatch.Count) problem(s): $($mismatch -join ', ')" -ForegroundColor Red
       Write-Host '  Staging is NOT at parity. Do not deploy to it. The backup from step 2 restores it.' -ForegroundColor Red
@@ -1091,7 +1233,12 @@ select concat_ws('|',
       "staging    : $sRow"
       "security   : $sec"
     ) | Set-Content -Path (Marker 6) -Encoding utf8
-    Write-Host '  PARITY PROVEN. Every field matches except the ledger, which step 7 creates.' -ForegroundColor Green
+    if ($tighter.Count -gt 0) {
+      Write-Host "  PARITY PROVEN. Every field matches except the ledger (step 7 creates it) and" -ForegroundColor Green
+      Write-Host "  $($tighter.Count) field(s) staging holds TIGHTER than production, listed above." -ForegroundColor Green
+    } else {
+      Write-Host '  PARITY PROVEN. Every field matches except the ledger, which step 7 creates.' -ForegroundColor Green
+    }
     Write-Host ''
     Write-Host '  Next: .\Restore-StagingFromProduction.ps1 -Step 7   (the six staging-only migrations)' -ForegroundColor Yellow
   }

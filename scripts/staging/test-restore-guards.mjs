@@ -182,6 +182,28 @@ function buildFixture(db, { ledgerRows, assets, prices, marketDataCache, tables 
       select 'SYM', current_date - i, 1 from generate_series(1, ${prices}) i;
   `)
 
+  // The dependency shape that broke step 5b on 2026-12-12: a custom role that
+  // owns a public function (so it must exist BEFORE the schema restore) and an
+  // auth.users trigger that calls a public function (so it can only exist
+  // AFTER it). One file cannot satisfy both, which is the whole point.
+  psqlAdmin(db, `
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname='tesseract_audience_writer')
+        then create role tesseract_audience_writer nologin noinherit nosuperuser nocreatedb nocreaterole nobypassrls;
+      end if;
+    end $$;
+    grant tesseract_audience_writer to "postgres.${PROD_REF}";
+    grant tesseract_audience_writer to "postgres.${STAGING_REF}";
+    create or replace function public.set_contribution_audience() returns void
+      language plpgsql as $fn$ begin end $fn$;
+    alter function public.set_contribution_audience() owner to tesseract_audience_writer;
+
+    create or replace function public.deactivate_user_coverage() returns trigger
+      language plpgsql security definer as $fn$ begin return new; end $fn$;
+    drop trigger if exists trigger_deactivate_coverage_on_user_ban on auth.users;
+    create trigger trigger_deactivate_coverage_on_user_ban after update on auth.users
+      for each row execute function public.deactivate_user_coverage();`)
+
   if (marketDataCache) {
     psqlAdmin(db, `
       create table public.market_data_cache (k text primary key, v jsonb);
@@ -743,6 +765,296 @@ try {
     results.push({ name: label, ok: good })
     console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
     if (!good) console.log(`         exit=${r.status} ${out.replace(/\s+/g, ' ').slice(0, 300)}`)
+  }
+
+  /*
+   * ── The whole sequence, end to end, on disposable databases ───────────
+   *
+   * Steps 1 through 6 against fixtures that carry the dependency shape which
+   * broke step 5b: a custom role owning a public function (needed BEFORE the
+   * schema) and an auth.users trigger calling a public function (possible only
+   * AFTER it).
+   */
+  console.log('\nthe full sequence, steps 1-6, on a disposable database')
+
+  /*
+   * This cluster was started with max_locks_per_transaction=10 so that the
+   * tests above could provoke real lock exhaustion. `pg_dump` takes an ACCESS
+   * SHARE lock on every table in ONE transaction, so with that ceiling it
+   * cannot dump a 313-table fixture at all -- `out of shared memory` from
+   * pg_dump itself, before any of this procedure's code runs.
+   *
+   * That is an artefact of the test rig, not a property of the procedure.
+   * Production is configured with max_locks_per_transaction=256 against ~60
+   * connections (roughly 15,000 slots) and dumps fine; step 2 and step 3 both
+   * completed against the live databases on 2026-12-12.
+   *
+   * The lock tests above have already recorded their results, so the ceiling
+   * is raised here for the end-to-end run. Raising it EARLIER would have made
+   * the lock-exhaustion tests vacuous.
+   */
+  console.log('  ..   raising max_locks_per_transaction for the dump-based steps')
+  console.log('       (the lock-exhaustion tests above have already run at the tiny ceiling)')
+  execFileSync(bin('pg_ctl'), ['-D', DATA, '-m', 'fast', 'stop'], { stdio: 'ignore' })
+  execFileSync(bin('pg_ctl'), ['-D', DATA,
+    '-o', `-p ${PORT} -h 127.0.0.1 -c max_locks_per_transaction=1024 -c max_connections=20`,
+    '-l', path.join(DATA, 'log'), '-w', 'start'], { stdio: 'ignore' })
+
+  const e2eWork = freshWork('e2e')
+  const E2E_DB = 'e2etarget'
+  execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', E2E_DB],
+    { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
+  buildFixture(E2E_DB, { ledgerRows: 0, assets: 10, prices: 0, marketDataCache: false, tables: 0 })
+  const E2E_URL = url(`postgres.${STAGING_REF}`, E2E_DB)
+
+  const stepOk = (n, extraArgs = []) => {
+    const { ok, out } = runPs(['-Step', String(n), ...extraArgs],
+      { prodUrl: PROD_URL, stagingUrl: E2E_URL, work: e2eWork })
+    return { ok, out }
+  }
+
+  let e2eBroke = null
+  for (const [n, extra] of [[1, []], [2, []], [3, []], [4, ['-IAcceptTheReview']], [5, []]]) {
+    const { ok, out } = stepOk(n, extra)
+    results.push({ name: `end to end: step ${n} succeeds`, ok })
+    console.log(`${ok ? '  ok  ' : '  FAIL'} end to end: step ${n} succeeds`)
+    if (!ok) {
+      console.log(`         ${out.replace(/\s+/g, ' ').slice(0, 700)}`)
+      e2eBroke = n
+      break
+    }
+  }
+
+  if (e2eBroke === null) {
+    const n = sql => { try { return (psqlAdmin(E2E_DB, sql).match(/-?\d+/) ?? ['x'])[0] } catch { return 'err' } }
+    const roleThere = (psqlAdmin(E2E_DB, `select count(*) from pg_roles where rolname='tesseract_audience_writer'`).match(/\d+/) ?? [0])[0]
+    const trigThere = n(`select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
+      join pg_namespace s on s.oid=c.relnamespace
+      where not t.tgisinternal and s.nspname='auth' and c.relname='users'`)
+    const tablesThere = n(`select count(*) from pg_class c join pg_namespace s on s.oid=c.relnamespace
+      where s.nspname='public' and c.relkind='r'`)
+    const ownedFn = n(`select count(*) from pg_proc p join pg_namespace s on s.oid=p.pronamespace
+      where s.nspname='public' and pg_get_userbyid(p.proowner)='tesseract_audience_writer'`)
+    const rowsThere = n(`select coalesce(sum(n_live_tup),0) from pg_stat_user_tables where schemaname='public'`)
+
+    const good = roleThere === '1' && trigThere === '2' && Number(tablesThere) > 300
+      && Number(ownedFn) >= 1 && rowsThere === '0'
+    const label = 'end to end: the role, BOTH auth triggers, the schema and the role-owned function all land'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    console.log(`         role=${roleThere} auth triggers=${trigThere} tables=${tablesThere} role-owned functions=${ownedFn} rows in public=${rowsThere}`)
+
+    const { ok: ok6, out: out6 } = stepOk(6)
+    const parity = ok6 && /PARITY PROVEN/.test(out6)
+    results.push({ name: 'end to end: step 6 proves parity against the source', ok: parity })
+    console.log(`${parity ? '  ok  ' : '  FAIL'} end to end: step 6 proves parity against the source`)
+    if (!parity) console.log(`         ${out6.replace(/\s+/g, ' ').slice(0, 800)}`)
+
+    /*
+     * Step 6 lets storage_policies and defacl_anon_fn come out LOWER on
+     * staging, because neither can be reproduced through the pooler role. A
+     * HIGHER value is drift and must still fail, or the relaxation is a hole.
+     * This runs on the target step 6 has just PASSED, so the only thing that
+     * changes is the field under test.
+     */
+    const defaclOf = db => (psqlAdmin(db, `select count(*) from pg_default_acl d
+      join pg_namespace n on n.oid=d.defaclnamespace
+      where n.nspname='public' and d.defaclobjtype='f' and d.defaclacl::text like '%anon=X%'`).match(/\d+/) ?? ['x'])[0]
+    // Two distinct grantors are needed to exceed production: the login role
+    // already holds one row from the replayed dump, so a second grantor adds
+    // a row rather than updating the existing one.
+    psqlAdmin(E2E_DB, `
+      do $$ begin
+        if not exists (select 1 from pg_roles where rolname='widener') then create role widener nologin; end if;
+      end $$;
+      grant widener to current_user;
+      grant usage, create on schema public to widener;
+      alter default privileges for role widener in schema public grant execute on functions to anon;
+      alter default privileges in schema public grant execute on functions to anon;`)
+    console.log(`         defacl_anon_fn now: source=${defaclOf('prodlike')} target=${defaclOf(E2E_DB)}`)
+    const { ok: ok6w, out: out6w } = stepOk(6)
+    const caught = !ok6w && /defacl_anon_fn/.test(out6w)
+    const label3 = 'the tighter-is-fine relaxation still FAILS when staging comes out WIDER than production'
+    results.push({ name: label3, ok: caught })
+    console.log(`${caught ? '  ok  ' : '  FAIL'} ${label3}`)
+    console.log(`         ${(out6w.match(/FAIL\s+defacl_anon_fn[^\r\n]*/) ?? out6w.match(/\d+ problem\(s\):[^\r\n]*/) ?? ['(no line naming the field)'])[0].trim().slice(0, 130)}`)
+    psqlAdmin(E2E_DB, `
+      alter default privileges for role widener in schema public revoke execute on functions from anon;
+      alter default privileges in schema public revoke execute on functions from anon;`)
+
+    /*
+     * Recovery from the state staging is in RIGHT NOW: 5a has run (public
+     * empty), 5b rolled back (no role), and CASCADE took the auth triggers.
+     * Re-running step 5 from there must complete.
+     */
+    psqlAdmin(E2E_DB, `
+      drop trigger if exists on_auth_user_created on auth.users;
+      drop trigger if exists trigger_deactivate_coverage_on_user_ban on auth.users;`)
+    for (let from = 0; ; from++) {
+      const left = psqlAdmin(E2E_DB, `select count(*) from pg_class c join pg_namespace s on s.oid=c.relnamespace
+        where s.nspname='public' and c.relkind='r'
+          and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')`)
+      if ((left.match(/\d+/) ?? ['0'])[0] === '0' || from > 40) break
+      void 0
+      psqlAdmin(E2E_DB, `do $$ declare r record; n int := 0; begin
+        for r in select c.relname from pg_class c join pg_namespace s on s.oid=c.relnamespace
+                 where s.nspname='public' and c.relkind='r'
+                   and not exists (select 1 from pg_depend d
+                                   where d.objid = c.oid and d.deptype = 'e') limit 15 loop
+          execute format('drop table if exists public.%I cascade', r.relname);
+        end loop; end $$;`)
+    }
+    // Extension-owned functions are skipped, exactly as the shipped reset does:
+    // pgcrypto's digest() lives in public and cannot be dropped on its own.
+    psqlAdmin(E2E_DB, `do $$ declare r record; begin
+      for r in select p.oid::regprocedure::text as sig from pg_proc p
+               join pg_namespace s on s.oid=p.pronamespace
+               where s.nspname='public'
+                 and not exists (select 1 from pg_depend d
+                                 where d.objid = p.oid and d.deptype = 'e') loop
+        execute format('drop function if exists %s cascade', r.sig);
+      end loop; end $$;`)
+    psqlAdmin('postgres', `
+      do $$ begin
+        if exists (select 1 from pg_roles where rolname='tesseract_audience_writer') then
+          execute 'drop owned by tesseract_audience_writer cascade';
+        end if;
+      end $$;`)
+
+    const preTables = (psqlAdmin(E2E_DB, `select count(*) from pg_class c join pg_namespace s on s.oid=c.relnamespace
+      where s.nspname='public' and c.relkind in ('r','v','m','S')`).match(/\d+/) ?? ['x'])[0]
+    const preTrig = (psqlAdmin(E2E_DB, `select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
+      join pg_namespace s on s.oid=c.relnamespace
+      where not t.tgisinternal and s.nspname='auth' and c.relname='users'`).match(/\d+/) ?? ['x'])[0]
+    console.log(`         simulated the live partial state: relations in public=${preTables}, auth triggers=${preTrig}`)
+
+    const { ok: okR, out: outR } = stepOk(5)
+    const tablesAfter = (psqlAdmin(E2E_DB, `select count(*) from pg_class c join pg_namespace s on s.oid=c.relnamespace
+      where s.nspname='public' and c.relkind='r'`).match(/\d+/) ?? ['x'])[0]
+    const trigAfter = (psqlAdmin(E2E_DB, `select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
+      join pg_namespace s on s.oid=c.relnamespace
+      where not t.tgisinternal and s.nspname='auth' and c.relname='users'`).match(/\d+/) ?? ['x'])[0]
+    const recovered = okR && Number(tablesAfter) > 300 && trigAfter === '2'
+    const label2 = 'RECOVERY from the live partial state (public empty, no role, no triggers): step 5 completes'
+    results.push({ name: label2, ok: recovered })
+    console.log(`${recovered ? '  ok  ' : '  FAIL'} ${label2}`)
+    console.log(`         tables ${preTables} -> ${tablesAfter}   auth triggers ${preTrig} -> ${trigAfter}`)
+    if (!recovered) console.log(`         ${outR.replace(/\s+/g, ' ').slice(0, 800)}`)
+
+    // And step 5 run a THIRD time must still be clean, because the trigger
+    // file creates only what is absent rather than dropping first.
+    const { ok: ok3 } = stepOk(5)
+    results.push({ name: 'step 5 is re-runnable a third time (no DROP TRIGGER to fail on)', ok: ok3 })
+    console.log(`${ok3 ? '  ok  ' : '  FAIL'} step 5 is re-runnable a third time (no DROP TRIGGER to fail on)`)
+  }
+
+  {
+    // The ordering is load-bearing: applying the trigger sidecar BEFORE the
+    // schema must fail, with a message that names the cause.
+    const authFile = path.join(e2eWork, 'prod-auth-triggers.sql')
+    if (existsSync(authFile)) {
+      execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', 'ordertest'],
+        { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
+      psqlAdmin('ordertest', `
+        create schema if not exists auth;
+        create table if not exists auth.users (id uuid primary key);`)
+      const r = spawnSync(bin('psql'), [
+        '-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', '-d', 'ordertest',
+        '-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', authFile,
+      ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'postgres' } })
+      const out = (r.stderr ?? '') + (r.stdout ?? '')
+      const named = /Run the schema restore \(step 5c\) BEFORE this file/.test(out)
+      const good = r.status !== 0 && named
+      const label = 'the trigger sidecar applied BEFORE the schema fails, naming the cause'
+      results.push({ name: label, ok: good })
+      console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+      console.log(`         exit=${r.status} names the cause=${named}`)
+      if (!good) console.log(`         ${out.replace(/\s+/g, ' ').slice(0, 300)}`)
+    }
+  }
+
+  /*
+   * The ALTER DEFAULT PRIVILEGES filter, proven non-vacuous.
+   *
+   * Production's public schema carries SIX default-ACL sets: three granted by
+   * `postgres` and three by `supabase_admin`. `pg_dump` emits an
+   * `ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin ...` for the latter, and
+   * `postgres` is not a member of supabase_admin, so under ON_ERROR_STOP the
+   * schema restore would abort on it.
+   *
+   * Two things are shown here: the statement really does appear in a raw dump
+   * and really is absent from the filtered file, and the privilege rule it
+   * exists for really does reject a non-member.
+   */
+  console.log('\nthe ALTER DEFAULT PRIVILEGES filter')
+  {
+    const aclWork = freshWork('acl')
+    const ACL_DB = 'acltest'
+    execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', ACL_DB],
+      { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
+    buildFixture(ACL_DB, { ledgerRows: 830, assets: 149, prices: 2000, marketDataCache: true, tables: 310 })
+    // A fresh staging-shaped target: `staglike` was emptied by the reset test
+    // and `e2etarget` by the end-to-end run, and step 1 checks CONTENTS.
+    const ACL_TARGET = 'acltarget'
+    execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', ACL_TARGET],
+      { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
+    buildFixture(ACL_TARGET, { ledgerRows: 0, assets: 10, prices: 0, marketDataCache: false, tables: 0 })
+    const ACL_TARGET_URL = url(`postgres.${STAGING_REF}`, ACL_TARGET)
+    psqlAdmin('postgres', `
+      do $$ begin
+        if not exists (select 1 from pg_roles where rolname='fixture_admin')
+          then create role fixture_admin nologin; end if;
+        if not exists (select 1 from pg_roles where rolname='fixture_outsider')
+          then create role fixture_outsider login password 'outsider'; end if;
+      end $$;
+      grant fixture_admin to postgres;`)
+    psqlAdmin(ACL_DB, `
+      grant usage, create on schema public to fixture_admin;
+      alter default privileges for role fixture_admin in schema public grant select on tables to authenticated;`)
+    // postgres was a member only so the fixture could be built; take it away so
+    // the dump's statement is genuinely unexecutable, as on production.
+    psqlAdmin('postgres', 'revoke fixture_admin from postgres')
+
+    const { ok: ok1 } = runPs(['-Step', '1'],
+      { prodUrl: url(`postgres.${PROD_REF}`, ACL_DB), stagingUrl: ACL_TARGET_URL, work: aclWork })
+    const { ok: ok2 } = runPs(['-Step', '2'],
+      { prodUrl: url(`postgres.${PROD_REF}`, ACL_DB), stagingUrl: ACL_TARGET_URL, work: aclWork })
+    const { ok: ok3, out: out3 } = runPs(['-Step', '3'],
+      { prodUrl: url(`postgres.${PROD_REF}`, ACL_DB), stagingUrl: ACL_TARGET_URL, work: aclWork })
+
+    const raw = path.join(aclWork, 'prod-public-schema.raw.sql')
+    const use = path.join(aclWork, 'prod-public-schema.sql')
+    const rawTxt = existsSync(raw) ? readFileSync(raw, 'utf8') : ''
+    const useTxt = existsSync(use) ? readFileSync(use, 'utf8') : ''
+    const inRaw = /ALTER DEFAULT PRIVILEGES FOR ROLE fixture_admin/i.test(rawTxt)
+    const outOfUse = !/^\s*ALTER DEFAULT PRIVILEGES FOR ROLE fixture_admin/im.test(useTxt)
+    const reported = /stripped 1 ALTER DEFAULT PRIVILEGES|stripped \d+ ALTER DEFAULT PRIVILEGES/.test(out3)
+    // The postgres-granted sets must still be there: the filter is targeted,
+    // not a blanket removal of every default-privilege statement.
+    const keptOwn = /ALTER DEFAULT PRIVILEGES/i.test(useTxt)
+
+    if (!(ok1 && ok2 && ok3)) {
+      console.log(`         steps 1/2/3 ok: ${ok1}/${ok2}/${ok3}`)
+      console.log(`         ${out3.replace(/\s+/g, ' ').slice(0, 500)}`)
+    }
+    const good = ok1 && ok2 && ok3 && inRaw && outOfUse && reported
+    const label = 'the dump DOES carry ALTER DEFAULT PRIVILEGES FOR ROLE <other>, and the filter removes exactly it'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    console.log(`         present in raw dump=${inRaw}  absent from filtered=${outOfUse}  reported by the step=${reported}  other ALTER DEFAULT PRIVILEGES kept=${keptOwn}`)
+
+    // And the privilege rule itself: a non-member really is refused.
+    const r = spawnSync(bin('psql'), [
+      '-h', '127.0.0.1', '-p', PORT, '-U', 'fixture_outsider', '-d', ACL_DB,
+      '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+      '-c', 'alter default privileges for role fixture_admin in schema public grant select on tables to authenticated',
+    ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'outsider' } })
+    const errTxt = (r.stderr ?? '') + (r.stdout ?? '')
+    const refused = r.status !== 0 && /permission denied|must be (a )?member/i.test(errTxt)
+    const label2 = 'a non-member really is refused ALTER DEFAULT PRIVILEGES FOR ROLE, so the filter prevents a real abort'
+    results.push({ name: label2, ok: refused })
+    console.log(`${refused ? '  ok  ' : '  FAIL'} ${label2}`)
+    console.log(`         exit=${r.status}: ${errTxt.replace(/\s+/g, ' ').trim().slice(0, 150)}`)
   }
 
   console.log('\nverify-parity.sql')
