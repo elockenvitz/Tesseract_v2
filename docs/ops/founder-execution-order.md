@@ -2,6 +2,66 @@
 
 **One list, in the order it must run.** Everything measured on 2026-12-11.
 
+---
+
+## Copy-paste block: every command that needs the SHA
+
+`main` is at **`85bbe1086da31459b1e1f929c011cc7b78d71a64`** as of 2026-12-11,
+and I verified it is an ancestor of `origin/main`, which is what the
+workflows check. Five commands below need it, so they are written out
+complete. **If you merge anything else before running these, get the new SHA
+with `git rev-parse origin/main` and substitute it.**
+
+```bash
+# Step 1. Ingestion. No SHA needed.
+gh workflow run ingest.yml --repo elockenvitz/Tesseract_v2
+
+# Step 6a. MANDATORY before publishing. Dry run, read the plan, then re-run
+# with dry_run=false.
+gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
+  -f mode=apply -f version=20261211170000 \
+  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt -f dry_run=true \
+  -f pooler_host=aws-0-us-east-1.pooler.supabase.com
+
+# Step 6b. The corporate-action registry.
+gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
+  -f mode=apply -f version=20261211190000 \
+  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt -f dry_run=true \
+  -f pooler_host=aws-0-us-east-1.pooler.supabase.com
+
+# Step 6c. Snapshot totals. Nothing calls these yet; not urgent.
+gh workflow run apply-migration.yml --repo elockenvitz/Tesseract_v2 \
+  -f mode=apply -f version=20261211210000 \
+  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt -f dry_run=true \
+  -f pooler_host=aws-0-us-east-1.pooler.supabase.com
+
+# Step 8. Edge Functions. ai-chat carries the corporate-action disclosure.
+gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
+  -f function=ai-chat \
+  -f sha=85bbe1086da31459b1e1f929c011cc7b78d71a64 \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt
+
+# Step 8. yahoo-chart-proxy, pinned to its own reviewed SHA, NOT main's.
+gh workflow run deploy-edge-function.yml --repo elockenvitz/Tesseract_v2 \
+  -f function=yahoo-chart-proxy \
+  -f sha=fb3a8e844b920813ae3a75cd5efc74eb2497f741 \
+  -f confirm_prod_ref=wfcebeagznzgeuyysbnt
+```
+
+**Three things in that block are easy to get wrong:**
+
+- **`dry_run=true` on every migration, first.** Read the plan it prints and
+  confirm it lists only the version you named. Then re-run the identical
+  command with `dry_run=false`. Nothing changes until you do.
+- **`pooler_host` is effectively required.** The direct DB host is IPv6-only
+  and a GitHub runner has no IPv6, so the job cannot connect without it.
+- **`yahoo-chart-proxy` uses a different SHA on purpose.**
+  `fb3a8e844b920813ae3a75cd5efc74eb2497f741` is the reviewed commit for that
+  function. Do not substitute main's.
+
 Read the three rules first; they are what the ordering is protecting.
 
 1. **Step 6 must come before step 7.** Publishing the frontend without
