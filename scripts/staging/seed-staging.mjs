@@ -645,19 +645,73 @@ if (!res.ok && text.includes('Demo users already exist')) {
       'rows they own. Organizations and portfolios are left alone.',
   )
 
-  const del = await fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      apikey: SERVICE_KEY,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ organization_id: body.organization_id }),
+  /*
+   * ── Why this does not call the function's DELETE route ────────────────
+   *
+   * It was calling it, and the route cannot finish. With the purge column
+   * fixed, the row deletes succeed and the AUTH deletion then fails:
+   *
+   *   cleanup HTTP 500
+   *   { "success": false, "removed": 0,
+   *     "auth_failures": ["f8060dd1...: Database error deleting user",
+   *                       "7e5726dd...: Database error deleting user",
+   *                       "351d7d51...: Database error deleting user"] }
+   *
+   * MEASURED cause: more than SIXTY foreign keys reference auth.users with
+   * ON DELETE NO ACTION or SET NULL rather than CASCADE -- accepted_trades
+   * (x3), accepted_trade_comments, teams, trade_batches, research_fields,
+   * coverage_roles, calendar_events, removal_requests, and so on. Deleting
+   * a user requires clearing every referencing row first, and the
+   * teardown's list of eight is nowhere near that. So deleting a demo seat
+   * is not a thing that function can currently do, and the fail-closed
+   * design correctly refuses rather than half-doing it.
+   *
+   * Reported as a finding. NOT fixed here: enumerating 60+ FKs is its own
+   * piece of work, and the recording environment does not need it.
+   *
+   * What the 409 actually keys on is narrow -- demo users who are MEMBERS
+   * of the organization:
+   *
+   *   .from('organization_memberships').select('user_id')
+   *     .eq('organization_id', organization_id)
+   *
+   * So the reset only has to remove the seats' membership and team rows.
+   * The seeder then adopts the SAME auth accounts on its next pass, because
+   * `is_demo_user` and `demo_org_id` still match, resets their passwords,
+   * and re-adds them. No user is deleted, so none of those foreign keys is
+   * touched, and the seats keep their ids and the password you configured.
+   *
+   * Scoped to the demo seats of this one organization, by the same two
+   * claims the seeder requires before adopting an account.
+   */
+  const { data: seatPage, error: seatErr } = await admin.auth.admin.listUsers({
+    page: 1,
+    perPage: 200,
   })
-  const delText = await del.text()
-  console.log(`  cleanup HTTP ${del.status}: ${delText.slice(0, 300)}`)
+  if (seatErr) fail(`Could not list auth users to scope the reset: ${seatErr.message}`)
 
-  if (!del.ok) fail('Cleanup failed, so re-seeding would hit the same refusal.')
+  const seatIds = (seatPage?.users ?? [])
+    .filter(
+      (u) =>
+        u.app_metadata?.is_demo_user === true &&
+        u.app_metadata?.demo_org_id === body.organization_id,
+    )
+    .map((u) => u.id)
+
+  if (seatIds.length === 0) {
+    fail('The seeder reported existing demo users but none carry this org\'s demo claims.')
+  }
+
+  for (const table of ['portfolio_team', 'organization_memberships']) {
+    const { error: delErr } = await admin
+      .from(table)
+      .delete()
+      .in('user_id', seatIds)
+      .eq(table === 'organization_memberships' ? 'organization_id' : 'portfolio_id',
+          table === 'organization_memberships' ? body.organization_id : body.portfolio_id)
+    if (delErr) fail(`Could not clear ${table} for the demo seats: ${delErr.message}`)
+  }
+  console.log(`  cleared membership and team rows for ${seatIds.length} demo seat(s); no user deleted`)
 
   // The cleanup deletes the auth users, so the next call creates fresh
   // seats -- which lands back on the missing-profile-row problem above.
