@@ -168,9 +168,41 @@ So:
 
 ## Production database access
 
-**The Supabase MCP SQL capability is production read-write access.** There is
-one project, `wfcebeagznzgeuyysbnt`, and it is live. There is no staging
-database; production is never a substitute for one.
+**The Supabase MCP SQL capability is production read-write access**, and it
+is scoped to `wfcebeagznzgeuyysbnt`, which is live. Every MCP SQL call in
+this session hits production. **Production is never a substitute for a
+staging database.**
+
+**There are TWO Supabase projects.** This section used to say there was one
+and no staging database. Corrected 2026-12-11:
+
+| | Project ref | Role |
+|---|---|---|
+| Production | `wfcebeagznzgeuyysbnt` | live, what MCP is pointed at |
+| **Staging** | **`pdajkwtrrjcqnjsyvyqt`** | the `tesseract-platform-staging` Netlify site calls it |
+
+Staging is confirmed alive: an unauthenticated GET to
+`https://pdajkwtrrjcqnjsyvyqt.supabase.co/auth/v1/health` answers **HTTP
+401** ("No API key found in request"), which proves DNS resolves and the
+gateway is running. A deleted or paused project does not answer that way.
+**Do not read a key to test this; 401 is the answer you want.**
+
+Two things to know before relying on it:
+- **MCP cannot reach it.** The connection is scoped to production, so
+  staging's schema, users and data cannot be read from this session. Any
+  claim about what staging contains needs a connection to it first.
+- **The staging frontend is stale and unprotected.** Its live deploy was
+  built 2026-05-22 from commit `3dffdfa7`, and the Netlify site has
+  `requiresPassword: false` and `requiresSSOTeamLogin: false`.
+
+How this was found, because the method is reusable and needs no credential:
+a Supabase frontend necessarily ships its project ref, and the ref is a
+public identifier. Read the published bundle and grep it:
+
+```
+curl -s https://<site>/ | grep -oE 'assets/index-[A-Za-z0-9_-]+\.js'
+grep -oE '[a-z]{20}\.supabase\.co' bundle.js | sort -u
+```
 
 Read `docs/production-database-access.md` before any database work. The short
 form:

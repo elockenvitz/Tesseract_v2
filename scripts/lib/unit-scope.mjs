@@ -714,6 +714,23 @@ export const GATED_DIRS = [
    * its own with the self-test to re-prove.
    */
 
+  // The calendar connect kill switch. GATED rather than deferred, which is
+  // unusual for a `src/components` directory, because the thing it protects
+  // is not a rendering detail.
+  //
+  // `calendar-oauth-start` sets `redirect_uri` to
+  // `calendar-oauth-callback`, and that deployment is being removed rather
+  // than repaired. With the callback gone and the button live, a click
+  // sends a user to Google, collects their consent, and returns them to a
+  // 404 while holding a live authorization code. So the switch has to stay
+  // off until the callback is back on the deploy allowlist, the fixed
+  // version is shipped through CI, and 20261210120000 is applied.
+  //
+  // The suite asserts the guard sits BEFORE both side effects in
+  // `handleConnect`, not merely that the button is hidden. Someone
+  // "cleaning up an unused flag" is exactly how this regresses, and the
+  // pre-push gate is where that should be caught rather than in review.
+  'src/components/calendar',
 ]
 
 /**
