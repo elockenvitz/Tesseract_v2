@@ -80,17 +80,65 @@ re-checks them.
 
 ### Step 2 -- back up staging
 
-Dumps staging's `public` schema and its data, plus staging's two `auth.users`
-trigger definitions, into `%USERPROFILE%\tesseract-staging-restore`. Verifies
-each file carries pg_dump's completion trailer and records a SHA-256.
+Writes four artifacts into `%USERPROFILE%\tesseract-staging-restore`:
+
+- `...-public.dump` — a **custom-format archive** of schema *and* data. This
+  is the restorable one.
+- `...-public-schema.sql` — a readable text copy of the schema. Not the
+  restore path; it is what you diff when you want to know what staging looked
+  like, because `git diff` cannot read a custom-format archive.
+- `...-public.toc.use.txt` — the archive's table of contents with
+  `CREATE SCHEMA public` commented out. **Required** by the restore commands.
+- `...-auth-triggers.sql` — the `auth.users` trigger definitions.
 
 Scoped to `public` on purpose, because `public` is the only schema step 5
 destroys. Your staging auth user, and everything in `auth`, `storage`,
 `cron` and `vault`, is untouched throughout.
 
-**Look for:** three `ok` lines with byte counts, and
-`captured 2 auth.users trigger definition(s)`. The restore instructions are
+**Look for:** `archive TOC: N entries, TABLE DATA for X of X live table(s)`
+(the two numbers must be equal), `every block decompresses`, and
+`captured 2 auth.users trigger definition(s)`. The restore commands are
 written into `02-backup.ok` in that same directory.
+
+#### Why this step was rewritten on 2026-12-12
+
+The first version died at line 216 of a 2 MB dump with
+`pg_dump: warning: there are circular foreign-key constraints` and
+`FullyQualifiedErrorId: NativeCommandError`, on a pg_dump that had **exited
+0**. Three separate defects, each fixed and each now covered by a test:
+
+1. **A warning was being treated as a fatal error.** `& exe @args 2>&1` turns
+   every stderr line into a PowerShell ErrorRecord, and under
+   `$ErrorActionPreference = 'Stop'` the first one is a terminating
+   `NativeCommandError`. Redirecting to a file is *not* sufficient on its own
+   — the harness proves `Stop` + `2> file` still dies. The fix is
+   `Continue` + `2> file`, with the **exit code** deciding success and stderr
+   only explaining it. Unrecognised warnings are still printed in yellow.
+
+2. **The dump was being corrupted in flight.** Output was piped through
+   `Out-File -Encoding utf8`, which in PowerShell 5.1 prepends a UTF-8 BOM
+   (psql fails on the first statement of a BOM-prefixed file), rewrites every
+   newline, and — because stderr had been merged in — **interleaved pg_dump's
+   warning text into the .sql file**. Every tool now writes its own output with
+   `-f` or `-o`; no payload byte passes through PowerShell. This defect also
+   affected step 3's production schema export.
+
+3. **The data backup would not have restored.** The circular-FK warning is
+   pg_dump telling you there is no order in which plain `--data-only`
+   statements satisfy every foreign key — true of this schema. The usual
+   answer, `--disable-triggers`, needs superuser, and the Supabase pooler role
+   is not one. A custom-format archive sidesteps it: `pg_restore` puts FOREIGN
+   KEY constraints in the **post-data** section, so restoring
+   `pre-data → data → post-data` loads every row while no FK exists, then adds
+   them once.
+
+The warning no longer appears at all, and that is the point rather than a
+cover-up: it is specific to `--data-only`, which this step no longer uses.
+
+**Completeness is now verified by reading the artifact back,** not by trusting
+the exit code: the TOC must parse, it must hold a `TABLE DATA` entry for every
+live table in `public` (a shortfall means a table was skipped — the failure a
+byte count cannot see), and every data block must decompress.
 
 ### Step 3 -- export production, structure only
 
@@ -255,9 +303,10 @@ written, so the step is re-runnable after a fix.
 npm run test:restore-guards
 ```
 
-Builds a throwaway local PostgreSQL cluster with two fixture databases, one
-shaped like production and one like staging, and hands each guard the input
-it exists to reject. 13/13 as of 2026-12-12:
+Builds a throwaway local PostgreSQL cluster with fixture databases shaped like
+production and like staging — including a pair of tables with **deliberately
+circular foreign keys** — and hands each guard the input it exists to reject.
+21/21 as of 2026-12-12:
 
 ```
   ok   a missing TQ_STAGING_DB_URL refuses
@@ -272,17 +321,49 @@ it exists to reject. 13/13 as of 2026-12-12:
   ok   the reset refuses a database with a migration ledger
   ok   -AllowPopulated does NOT bypass the ledger refusal
   ok   the reset empties public, keeps the schema, its default privileges and its extensions
+  ok   the fixture really does provoke the circular-FK warning (pg_dump exit 0)
+  ok   only ErrorActionPreference=Continue PLUS 2>file survives the warning
+         old      (Stop + 2>&1 | Out-File) : TERMINATED NativeCommandError
+         partial  (Stop + 2> file)         : TERMINATED NativeCommandError
+         new      (Continue + 2> file)     : SURVIVED exit=0
+  ok   step 1 accepts the pristine staging fixture
+  ok   step 2 completes and verifies the archive by reading it back
+  ok   the backup RESTORES despite the circular foreign keys (pre-data, data, post-data)
+         sections pre-data=0 data=0 post-data=0   circ_a=1 circ_b=1 assets=10 foreign keys restored=2
+  ok   without the filtered TOC the restore FAILS, so --use-list is load-bearing
+  ok   a genuine failure in step 2 still aborts and writes no marker
+  ok   a truncated archive is rejected by the read-back
   ok   verify-parity.sql returns every documented field
 ```
 
-The ninth line is there on purpose. A guard that refuses everything is not a
-guard, so the harness also proves the one correct pairing is accepted.
+Four of those lines exist specifically to stop the suite flattering itself:
 
-Writing that harness found two real defects in my own code, which is the
-argument for having it: the same-database check compared host, port and user
-but not the database name, and so refused a legitimate pairing; and the reset
-would have failed outright on any project with an extension installed in
-`public`.
+- **`a genuine production source and staging target is ACCEPTED`** — a guard
+  that refuses everything is not a guard.
+- **`the fixture really does provoke the circular-FK warning`** — without it,
+  the warning-survival test could pass because no warning ever fired.
+- **the `partial` arm** — `Stop` + `2> file` still dies, so the fix is the
+  *combination*. A two-arm test would have credited the redirection alone.
+- **`without the filtered TOC the restore FAILS`** — otherwise `--use-list`
+  could be decoration.
+
+Writing this harness found **four** real defects in my own code, which is the
+argument for having it:
+
+1. the same-database check compared host, port and user but not the database
+   name, and so refused a legitimate pairing;
+2. the reset would have failed outright on any project with an extension
+   installed in `public`;
+3. a pg_dump warning killed step 2 mid-dump (the three defects described
+   under step 2 above);
+4. the restore instructions I had written **did not work** — `pre-data`
+   failed on `schema "public" already exists` and, under `--exit-on-error`,
+   restored nothing at all. That is why step 2 now emits a filtered TOC and
+   the commands pass `--use-list`.
+
+Number 4 is the one worth dwelling on. The backup had been verified as
+*complete*. It had never been verified as *restorable*, and those are
+different claims.
 
 ---
 

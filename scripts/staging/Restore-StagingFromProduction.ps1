@@ -105,8 +105,9 @@ if ($SslMode -ne 'require') {
 
 $SqlDir   = $PSScriptRoot
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$Psql     = Join-Path $PgBin 'psql.exe'
-$PgDump   = Join-Path $PgBin 'pg_dump.exe'
+$Psql      = Join-Path $PgBin 'psql.exe'
+$PgDump    = Join-Path $PgBin 'pg_dump.exe'
+$PgRestore = Join-Path $PgBin 'pg_restore.exe'
 
 # The six repo migrations production has NOT had applied, verified by object
 # existence on 2026-12-12 and not by the ledger (the ledger disagrees with the
@@ -183,24 +184,96 @@ function Get-Target([string]$Which) {
   shell history and crash dumps. Clears the variables in `finally` so a later
   command in the same session cannot inherit a connection by accident.
 #>
+<#
+  Warnings pg_dump emits on a healthy database. They are NOT failures and must
+  never terminate a run.
+
+  `circular foreign-key constraints` is the one that stopped step 2 on
+  2026-12-12. It is pg_dump telling you it could not find a data load order
+  that satisfies every foreign key at every moment -- true of this schema, and
+  handled by loading data while the constraints do not exist yet (see step 2's
+  -Fc archive and the three-section restore). It says nothing about the dump's
+  completeness.
+#>
+$BenignDumpWarnings = @(
+  'there are circular foreign-key constraints'
+  'consider using a full dump instead of a --data-only'
+  'could not resolve dependency loop'
+  'warning: database with OID'
+)
+
+function Test-BenignStderr([string[]]$Lines) {
+  foreach ($l in $Lines) {
+    if ([string]::IsNullOrWhiteSpace($l)) { continue }
+    $ok = $false
+    foreach ($w in $BenignDumpWarnings) { if ($l -like "*$w*") { $ok = $true; break } }
+    # pg_dump prefixes continuation lines with "Hint:" / leading whitespace.
+    if (-not $ok -and $l -match '^\s' ) { $ok = $true }
+    if (-not $ok) { return $false }
+  }
+  return $true
+}
+
+<#
+  Runs psql / pg_dump / pg_restore with the connection supplied ENTIRELY
+  through the environment, so no host, user, database or password appears in
+  argv -- argv is visible to every other process on the machine and lands in
+  shell history and crash dumps. Clears the variables in `finally` so a later
+  command in the same session cannot inherit a connection by accident.
+
+  ── Three things this function gets right that the first version got wrong ──
+
+  1. **stderr never enters the PowerShell pipeline.** `& exe 2>&1` turns every
+     stderr line into an ErrorRecord, and under `$ErrorActionPreference =
+     'Stop'` the first one raises a terminating NativeCommandError. That is
+     what killed step 2 at line 216 of a 2 MB dump on a pg_dump WARNING, with
+     exit code 0. stderr now goes straight to its own file and is classified
+     by `Test-BenignStderr` AFTER the exit code is read. The exit code decides
+     success; stderr only explains it.
+
+  2. **Payload bytes never pass through PowerShell.** The old code piped
+     stdout into `Out-File -Encoding utf8`, which in PowerShell 5.1 prepends a
+     UTF-8 BOM, rewrites every newline to CRLF, and -- because stderr had been
+     merged in -- interleaved pg_dump's warning text INTO the .sql file. A BOM
+     alone makes psql fail on the first statement. Every tool now writes its
+     own output with `-f` (pg_dump, pg_restore) or `-o` (psql).
+
+  3. **The exit code is read from the process, not inferred.** `$LASTEXITCODE`
+     after a pipeline reflects the last pipeline element, not necessarily the
+     native command.
+#>
 function Invoke-Pg {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)] $Target,
-    [Parameter(Mandatory)] [ValidateSet('psql', 'pg_dump')] [string]$Tool,
+    [Parameter(Mandatory)] [ValidateSet('psql', 'pg_dump', 'pg_restore')] [string]$Tool,
     [Parameter(Mandatory)] [string[]]$Arguments,
-    [string]$OutFile,
+    [string]$StderrFile,
     [string]$PgOptions,
-    [switch]$AllowFailure
+    [switch]$AllowFailure,
+    [switch]$QuietStderr
   )
 
-  $exe = if ($Tool -eq 'psql') { $Psql } else { $PgDump }
+  $exe = switch ($Tool) {
+    'psql'       { $Psql }
+    'pg_dump'    { $PgDump }
+    'pg_restore' { $PgRestore }
+  }
   if (-not (Test-Path $exe)) { Fail "$exe not found. Pass -PgBin, or set PGBIN." }
+
+  $ownErr = $false
+  if (-not $StderrFile) {
+    $StderrFile = Join-Path $WorkDir ('.stderr-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $ownErr = $true
+  }
 
   $saved = @{}
   foreach ($k in 'PGHOST','PGPORT','PGUSER','PGPASSWORD','PGDATABASE','PGSSLMODE','PGOPTIONS','PGCONNECT_TIMEOUT','PGAPPNAME') {
     $saved[$k] = [Environment]::GetEnvironmentVariable($k)
   }
+  $prevEap = $ErrorActionPreference
+  $code = $null
+  $script:LastPgExit = $null
   try {
     $env:PGHOST            = $Target.PgHost
     $env:PGPORT            = [string]$Target.Port
@@ -212,34 +285,64 @@ function Invoke-Pg {
     $env:PGAPPNAME         = 'tq-staging-restore'
     if ($PgOptions) { $env:PGOPTIONS = $PgOptions } else { $env:PGOPTIONS = $null }
 
-    if ($OutFile) {
-      & $exe @Arguments 2>&1 | Out-File -FilePath $OutFile -Encoding utf8
-    } else {
-      & $exe @Arguments 2>&1 | ForEach-Object { Write-Host "       $_" }
-    }
+    # Continue, not Stop: a native command writing to stderr must not be a
+    # terminating error. The exit code below is what decides.
+    $ErrorActionPreference = 'Continue'
+    & $exe @Arguments 2> $StderrFile
     $code = $LASTEXITCODE
+    $script:LastPgExit = $code
   }
   finally {
+    $ErrorActionPreference = $prevEap
     foreach ($k in $saved.Keys) {
       [Environment]::SetEnvironmentVariable($k, $saved[$k])
     }
   }
 
-  # "Aborts on any SQL error": PowerShell's $ErrorActionPreference does not see
-  # a native exit code, so every invocation is checked explicitly.
-  if ($code -ne 0 -and -not $AllowFailure) {
-    Fail "$Tool exited $code against $($Target.Which). Nothing further was run."
+  $errLines = @()
+  if (Test-Path $StderrFile) {
+    $errLines = @(Get-Content -Path $StderrFile -ErrorAction SilentlyContinue |
+                  Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
   }
-  return $code
+
+  if ($code -ne 0) {
+    foreach ($l in $errLines) { Write-Host "       $l" -ForegroundColor Red }
+    if ($ownErr) { Remove-Item -Force -ErrorAction SilentlyContinue $StderrFile }
+    if (-not $AllowFailure) {
+      Fail "$Tool exited $code against $($Target.Which). Nothing further was run. stderr is above."
+    }
+    return
+  }
+
+  # Exit 0. Anything on stderr is a warning; say so rather than hiding it,
+  # and say so loudly if it is one we do not recognise.
+  if ($errLines.Count -gt 0 -and -not $QuietStderr) {
+    $benign = Test-BenignStderr $errLines
+    foreach ($l in $errLines) {
+      Write-Host ("       " + $l) -ForegroundColor $(if ($benign) { 'DarkGray' } else { 'Yellow' })
+    }
+    if ($benign) {
+      Write-Note "(known pg_dump warning, exit code 0 -- not a failure; completeness is verified separately below)"
+    } else {
+      Write-Host '       NOTE: unrecognised warning on stderr. The tool still exited 0, so this' -ForegroundColor Yellow
+      Write-Host '       run continues, but read the line above before trusting the artifact.' -ForegroundColor Yellow
+    }
+  }
+  if ($ownErr) { Remove-Item -Force -ErrorAction SilentlyContinue $StderrFile }
+  return
 }
 
-# One-line scalar query. -A -t -q -X: unaligned, tuples only, quiet, no psqlrc.
+<#
+  One-line scalar query. -A -t -q -X: unaligned, tuples only, quiet, no psqlrc.
+  `-o` so psql writes the file itself; nothing is re-encoded.
+#>
 function Get-Scalar {
   param([Parameter(Mandatory)] $Target, [Parameter(Mandatory)] [string]$Sql)
   $tmp = Join-Path $WorkDir ('.scalar-' + [guid]::NewGuid().ToString('N') + '.txt')
   try {
-    Invoke-Pg -Target $Target -Tool psql -OutFile $tmp `
-      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-c', $Sql) | Out-Null
+    Invoke-Pg -Target $Target -Tool psql -QuietStderr `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $tmp, '-c', $Sql) | Out-Null
+    if (-not (Test-Path $tmp)) { return '' }
     return ((Get-Content -Raw -Path $tmp) -replace '\s+$', '')
   } finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmp }
 }
@@ -424,29 +527,51 @@ switch ($Step) {
     $staging = Get-Target 'staging'
     Test-Identity -Target $staging -Expect 'staging' | Out-Null
 
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stamp   = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $bArch   = Join-Path $WorkDir "staging-backup-$stamp-public.dump"
     $bSchema = Join-Path $WorkDir "staging-backup-$stamp-public-schema.sql"
-    $bData   = Join-Path $WorkDir "staging-backup-$stamp-public-data.sql"
     $bAuth   = Join-Path $WorkDir "staging-backup-$stamp-auth-triggers.sql"
+    $bToc    = Join-Path $WorkDir "staging-backup-$stamp-public.toc.txt"
 
     # Scoped deliberately to `public`, because `public` is the only thing step 5
     # destroys. auth.users, storage.objects and every other schema are left
     # alone -- except for the two auth.users triggers, which depend on public
     # functions and therefore fall with them. Those are captured below, so the
     # backup covers exactly the blast radius and no more.
-    Write-Note 'dumping staging public (schema)...'
-    Invoke-Pg -Target $staging -Tool pg_dump -OutFile $bSchema `
-      -Arguments @('--schema=public', '--schema-only', '--no-publications', '--no-subscriptions')
+    #
+    # ── Why the restorable artifact is -Fc and not --data-only SQL ──────────
+    #
+    # This schema has CIRCULAR FOREIGN KEYS. pg_dump says so, and it is true:
+    # there is no order in which plain data-only INSERT/COPY statements satisfy
+    # every FK at every moment, so a --data-only SQL file can fail on restore
+    # through no fault of the dump. The usual answer, --disable-triggers, needs
+    # superuser, and the Supabase pooler role is not one.
+    #
+    # A custom-format archive sidesteps it entirely. pg_restore puts FOREIGN KEY
+    # constraints in the POST-DATA section, so restoring
+    # pre-data -> data -> post-data loads every row while no FK exists yet, then
+    # adds the constraints once. Circular references become a non-issue, and it
+    # needs no elevated privilege. The exact commands are written into the
+    # marker file below.
+    Write-Note 'dumping staging public to a custom-format archive (schema + data)...'
+    Invoke-Pg -Target $staging -Tool pg_dump `
+      -StderrFile "$bArch.stderr.txt" `
+      -Arguments @('--schema=public', '--format=custom', '--no-publications', '--no-subscriptions',
+                   '--file', $bArch)
+
+    # A human-readable schema copy as well. Not the restore path -- the archive
+    # is -- but a 2 MB text file is what you diff when you want to know what
+    # staging looked like, and `git diff` cannot read a -Fc archive.
+    Write-Note 'dumping staging public (schema, readable text copy)...'
+    Invoke-Pg -Target $staging -Tool pg_dump `
+      -StderrFile "$bSchema.stderr.txt" `
+      -Arguments @('--schema=public', '--schema-only', '--no-publications', '--no-subscriptions',
+                   '--file', $bSchema)
     $null = Assert-DumpComplete $bSchema
 
-    Write-Note 'dumping staging public (data)...'
-    Invoke-Pg -Target $staging -Tool pg_dump -OutFile $bData `
-      -Arguments @('--schema=public', '--data-only', '--no-publications', '--no-subscriptions')
-    $null = Assert-DumpComplete $bData
-
     Write-Note 'capturing staging auth.users triggers...'
-    Invoke-Pg -Target $staging -Tool psql -OutFile $bAuth `
-      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-c', @"
+    Invoke-Pg -Target $staging -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $bAuth, '-c', @"
 select format('drop trigger if exists %I on auth.users;', t.tgname) || chr(10)
        || pg_get_triggerdef(t.oid) || ';'
 from pg_trigger t join pg_class c on c.oid=t.tgrelid
@@ -454,27 +579,134 @@ from pg_trigger t join pg_class c on c.oid=t.tgrelid
 where not t.tgisinternal and n.nspname='auth' and c.relname='users'
 order by t.tgname
 "@)
-    $trigCount = (Select-String -Path $bAuth -Pattern '^CREATE TRIGGER' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+    $trigCount = (Select-String -Path $bAuth -Pattern 'CREATE TRIGGER' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
     if ($trigCount -lt 1) { Fail "captured $trigCount auth.users trigger(s). Production has 2 and staging had 2; a backup that captured none is not a backup." }
     Write-Ok "captured $trigCount auth.users trigger definition(s)"
 
-    # A backup that cannot be read is not a backup. These files are the only
-    # way back if step 5 goes wrong, so they are hashed and the hashes recorded.
+    # ── Independent completeness verification ──────────────────────────────
+    #
+    # "pg_dump exited 0" is the tool's own opinion. These checks read the
+    # artifact back and compare it against the live database, which is a
+    # different claim: that the archive holds an entry for every table, and
+    # that every data block in it decompresses.
+    Write-Head '2b. verify the backup by reading it back, not by trusting the exit code'
+
+    if (-not (Test-Path $bArch)) { Fail "$bArch was not written." }
+    $archLen = (Get-Item $bArch).Length
+    if ($archLen -lt 1024) { Fail "the archive is only $archLen bytes. Treat it as unusable." }
+
+    # 1. The table of contents parses. pg_restore --list fails on a truncated
+    #    or corrupt archive, so this is a real integrity test of the header
+    #    and the TOC.
+    Invoke-Pg -Target $staging -Tool pg_restore `
+      -Arguments @('--list', '--file', $bToc, $bArch)
+    $tocTables = (Select-String -Path $bToc -Pattern '\sTABLE DATA\s' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+    $tocTotal  = (Get-Content -Path $bToc | Where-Object { $_ -match '^\d+;' } | Measure-Object).Count
+
+    # ── The restore list, with `CREATE SCHEMA public` commented out ─────────
+    #
+    # The archive's pre-data section contains `CREATE SCHEMA public;`. The
+    # reset keeps the schema (it has to -- dropping it destroys default
+    # privileges `postgres` cannot recreate), so that statement fails with
+    # "schema public already exists", and under --exit-on-error it aborts the
+    # whole section. Measured in test-restore-guards.mjs: all three sections
+    # returned 1 and NOTHING was restored.
+    #
+    # pg_restore's own answer is a TOC list with the unwanted entry commented
+    # out by a leading semicolon, fed back via --use-list. Done here, at backup
+    # time, so the restore command in the marker file is correct as written
+    # rather than needing a judgement call at 2am.
+    $tocUse = [IO.Path]::ChangeExtension($bToc, 'use.txt')
+    $commented = 0
+    $tocLines = New-Object System.Collections.Generic.List[string]
+    foreach ($line in [System.IO.File]::ReadLines($bToc)) {
+      if ($line -match '^\d+;.*\bSCHEMA\b\s+-\s+public\b') {
+        $commented++
+        $tocLines.Add(';' + $line)
+      } else { $tocLines.Add($line) }
+    }
+    [System.IO.File]::WriteAllLines($tocUse, $tocLines, (New-Object System.Text.UTF8Encoding $false))
+    if ($commented -gt 0) {
+      Write-Ok "restore list written with $commented 'CREATE SCHEMA public' entry commented out"
+    } else {
+      Write-Note "no SCHEMA public entry in the TOC; the restore list is a straight copy"
+    }
+
+    # 2. Every base table in staging's public has a TABLE DATA entry. pg_dump
+    #    emits one per table even when the table is empty, so a shortfall means
+    #    a table was skipped -- the failure mode a byte count cannot see.
+    $liveTables = [int](Get-Scalar -Target $staging -Sql @"
+select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+where n.nspname='public' and c.relkind='r'
+  and not exists (select 1 from pg_depend d where d.objid=c.oid and d.deptype='e')
+"@)
+    if ($tocTables -lt $liveTables) {
+      Fail "the archive holds TABLE DATA for $tocTables table(s) but staging's public has $liveTables. $($liveTables - $tocTables) table(s) were NOT backed up. Refusing to continue."
+    }
+    Write-Ok "archive TOC: $tocTotal entries, TABLE DATA for $tocTables of $liveTables live table(s)"
+
+    # 3. Every data block decompresses. --list reads only the TOC; this reads
+    #    the whole archive and reconstructs the SQL, which is the only way to
+    #    find a corrupt block before you need it.
+    $probe = Join-Path $WorkDir ".restore-probe-$stamp.sql"
+    try {
+      Invoke-Pg -Target $staging -Tool pg_restore `
+        -Arguments @('--file', $probe, $bArch)
+      if (-not (Test-Path $probe)) { Fail 'pg_restore reconstructed nothing from the archive.' }
+      $probeLen = (Get-Item $probe).Length
+      if ($probeLen -lt 1024) { Fail "pg_restore reconstructed only $probeLen bytes from the archive." }
+      $probeFk = (Select-String -Path $probe -Pattern 'ADD CONSTRAINT .* FOREIGN KEY' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+      Write-Ok ("every block decompresses: {0:N0} bytes of SQL reconstructed, including {1} FOREIGN KEY constraint(s)" -f $probeLen, $probeFk)
+      Write-Note 'Those FKs are in the POST-DATA section, which is why the circular-FK'
+      Write-Note 'warning does not affect restorability: data loads before they exist.'
+    } finally { Remove-Item -Force -ErrorAction SilentlyContinue $probe }
+
+    $archSha = (Get-FileHash -Algorithm SHA256 $bArch).Hash
     @(
       "taken      : $(Get-Date -Format o)"
       "target     : $STAGING_REF  host=$($staging.PgHost):$($staging.Port)"
-      "scope      : schema `public` only -- the only schema step 5 destroys"
-      "schema     : $bSchema  sha256=$((Get-FileHash -Algorithm SHA256 $bSchema).Hash)"
-      "data       : $bData  sha256=$((Get-FileHash -Algorithm SHA256 $bData).Hash)"
+      "scope      : schema ``public`` only -- the only schema step 5 destroys"
+      "archive    : $bArch"
+      "             $archLen bytes  sha256=$archSha"
+      "             TOC $tocTotal entries, TABLE DATA for $tocTables of $liveTables table(s)"
+      "restore list: $tocUse  ($commented SCHEMA public entry commented out)"
+      "schema txt : $bSchema  sha256=$((Get-FileHash -Algorithm SHA256 $bSchema).Hash)"
       "auth trig  : $bAuth  ($trigCount trigger(s))"
       ''
-      'To restore staging to this state: reset public with'
-      '  scripts/staging/reset-staging-public.sql'
-      'then apply the schema file, the data file and the trigger file in that order.'
+      '── TO RESTORE STAGING TO THIS STATE ──────────────────────────────────'
+      ''
+      'The archive is custom-format on purpose: this schema has circular foreign'
+      'keys, so data must be loaded while no FK exists. pg_restore puts FKs in'
+      'the post-data section, so running the three sections in order does that'
+      'without needing superuser or --disable-triggers.'
+      ''
+      '  # 1. empty public (keeps the schema and its default privileges)'
+      '  psql -X -q -v ON_ERROR_STOP=1 -f scripts/staging/reset-staging-public.sql'
+      ''
+      '  # 2. tables, columns, types, functions -- no constraints yet.'
+      '  #    --use-list is REQUIRED: it is the copy of the TOC with'
+      '  #    `CREATE SCHEMA public` commented out. Without it this section'
+      '  #    fails on "schema public already exists" and, under'
+      '  #    --exit-on-error, restores nothing at all.'
+      "  pg_restore --section=pre-data  --no-owner --exit-on-error --use-list=`"$tocUse`" -d `$env:TQ_STAGING_DB_URL `"$bArch`""
+      ''
+      '  # 3. the rows, with no foreign key in existence to order them against'
+      "  pg_restore --section=data      --no-owner --exit-on-error --use-list=`"$tocUse`" -d `$env:TQ_STAGING_DB_URL `"$bArch`""
+      ''
+      '  # 4. constraints, indexes, triggers, grants -- FKs validate here, once'
+      "  pg_restore --section=post-data --no-owner --exit-on-error --use-list=`"$tocUse`" -d `$env:TQ_STAGING_DB_URL `"$bArch`""
+      ''
+      '  # 5. the auth.users triggers, which live outside public'
+      "  psql -X -q -v ON_ERROR_STOP=1 -f `"$bAuth`""
+      ''
+      'Do NOT pass --single-transaction to step 3 if the data is large; do pass'
+      '--exit-on-error to every one of them, which is what makes a failure stop'
+      'rather than leave a half-restored schema that looks fine.'
     ) | Set-Content -Path (Marker 2) -Encoding utf8
 
     Write-Host ''
     Write-Host "  Backup written to $WorkDir" -ForegroundColor Yellow
+    Write-Host "  Restore instructions are in $(Marker 2)" -ForegroundColor Yellow
     Write-Host '  Next: .\Restore-StagingFromProduction.ps1 -Step 3   (export production schema)' -ForegroundColor Yellow
   }
 
@@ -495,8 +727,9 @@ order by t.tgname
     # being reproduced, and two public functions are owned by the custom role
     # `tesseract_audience_writer`, which the sidecar creates first.
     Write-Note 'pg_dump --schema-only --schema=public ...'
-    Invoke-Pg -Target $prod -Tool pg_dump -OutFile $schemaRaw `
-      -Arguments @('--schema=public', '--schema-only', '--no-publications', '--no-subscriptions')
+    Invoke-Pg -Target $prod -Tool pg_dump -StderrFile "$schemaRaw.stderr.txt" `
+      -Arguments @('--schema=public', '--schema-only', '--no-publications', '--no-subscriptions',
+                   '--file', $schemaRaw)
     $null = Assert-DumpComplete $schemaRaw
 
     # pg_dump may or may not emit CREATE/ALTER SCHEMA public depending on who
@@ -504,18 +737,25 @@ order by t.tgname
     # those statements would fail under ON_ERROR_STOP. Stripped visibly rather
     # than hoped away.
     $stripped = 0
-    Get-Content -Path $schemaRaw | ForEach-Object {
-      if ($_ -match '^\s*CREATE SCHEMA public;' -or $_ -match '^\s*ALTER SCHEMA public OWNER TO') {
+    $filtered = New-Object System.Collections.Generic.List[string]
+    foreach ($line in [System.IO.File]::ReadLines($schemaRaw)) {
+      if ($line -match '^\s*CREATE SCHEMA public;' -or $line -match '^\s*ALTER SCHEMA public OWNER TO') {
         $stripped++
-        "-- stripped by Restore-StagingFromProduction.ps1 (step 5 keeps the existing schema): $_"
-      } else { $_ }
-    } | Set-Content -Path $schemaUse -Encoding utf8
+        $filtered.Add("-- stripped by Restore-StagingFromProduction.ps1 (step 5 keeps the existing schema): $line")
+      } else { $filtered.Add($line) }
+    }
+    # WriteAllLines with an explicit BOM-less UTF8, NOT `Set-Content -Encoding
+    # utf8`: PowerShell 5.1's utf8 writes a BOM, and psql fails on the first
+    # statement of a BOM-prefixed file. The file this produces is the one step 5
+    # feeds to the restore, so the encoding is load-bearing.
+    [System.IO.File]::WriteAllLines($schemaUse, $filtered, (New-Object System.Text.UTF8Encoding $false))
     if ($stripped -gt 0) { Write-Ok "stripped $stripped schema-level statement(s); the public schema on staging is kept, not recreated" }
     else { Write-Ok 'no CREATE/ALTER SCHEMA public statement in the dump' }
 
     Write-Note 'generating the sidecar (custom role, auth.users triggers)...'
-    Invoke-Pg -Target $prod -Tool psql -OutFile $sidecar `
-      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-f', (Join-Path $SqlDir 'export-sidecar.sql'))
+    Invoke-Pg -Target $prod -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $sidecar,
+                   '-f', (Join-Path $SqlDir 'export-sidecar.sql'))
     if (-not (Select-String -Path $sidecar -Pattern 'CREATE TRIGGER' -Quiet)) {
       Fail 'the sidecar contains no CREATE TRIGGER. Production has two custom triggers on auth.users; a sidecar without them would silently lose user provisioning.'
     }
@@ -525,8 +765,9 @@ order by t.tgname
     Write-Ok 'sidecar has the custom role and the auth.users triggers'
 
     Write-Note 'generating the storage sidecar (buckets, storage.objects policies)...'
-    Invoke-Pg -Target $prod -Tool psql -OutFile $storage `
-      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-f', (Join-Path $SqlDir 'export-storage.sql'))
+    Invoke-Pg -Target $prod -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $storage,
+                   '-f', (Join-Path $SqlDir 'export-storage.sql'))
     if (Select-String -Path $storage -Pattern 'ERROR: production has' -Quiet) {
       Fail 'production has a PUBLIC storage bucket. The generator refused. Review it before copying anything to a publicly reachable staging site.'
     }
@@ -537,8 +778,8 @@ order by t.tgname
     # Version strings only. Needed so that, after step 7, the Supabase CLI does
     # not try to replay 830 migrations against staging.
     Write-Note 'exporting the migration ledger (version strings only)...'
-    Invoke-Pg -Target $prod -Tool psql -OutFile $ledger `
-      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-c',
+    Invoke-Pg -Target $prod -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $ledger, '-c',
                    'copy (select version from supabase_migrations.schema_migrations order by version) to stdout')
     $ledgerRows = (Get-Content -Path $ledger | Where-Object { $_ -match '^\d{14}$' }).Count
     if ($ledgerRows -lt 800) { Fail "the ledger export holds only $ledgerRows versions; production had 830." }
@@ -704,8 +945,9 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
     Write-Head '5d. storage buckets and storage.objects policies (separate transaction)'
     # Separate on purpose: storage.buckets carries Supabase control triggers,
     # and a refusal there must not roll back a correct schema restore.
-    $code = Invoke-Pg -Target $staging -Tool psql -AllowFailure `
+    Invoke-Pg -Target $staging -Tool psql -AllowFailure `
       -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $storage)
+    $code = $script:LastPgExit
     if ($code -ne 0) {
       Write-Host '  NOTE storage objects were REFUSED (exit ' -NoNewline -ForegroundColor Yellow
       Write-Host "$code). The schema restore above is unaffected." -ForegroundColor Yellow

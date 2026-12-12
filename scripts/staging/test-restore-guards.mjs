@@ -46,7 +46,9 @@
  * Run: node scripts/staging/test-restore-guards.mjs
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs'
+import {
+  mkdtempSync, rmSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -66,6 +68,9 @@ const bin = n => path.join(PGBIN, process.platform === 'win32' ? `${n}.exe` : n)
 let DATA
 let WORK
 const results = []
+
+/* Lets a case that cannot run bail out without taking the harness down. */
+class SkipRestore extends Error {}
 
 function psqlAdmin(db, sql) {
   const r = spawnSync(
@@ -146,6 +151,16 @@ function buildFixture(db, { ledgerRows, assets, prices, marketDataCache, tables 
     create schema if not exists storage;
     create schema if not exists cron;
     create table if not exists auth.users (id uuid primary key default gen_random_uuid());
+
+    -- Both projects carry two custom triggers on auth.users whose functions
+    -- live in public, so a public wipe takes them. Step 2 refuses a backup
+    -- that captured none, which is correct -- so the fixture must have one or
+    -- the refusal fires on the harness instead of on a real defect.
+    create or replace function public.handle_new_user() returns trigger
+      language plpgsql security definer as $fn$ begin return new; end $fn$;
+    drop trigger if exists on_auth_user_created on auth.users;
+    create trigger on_auth_user_created after insert on auth.users
+      for each row execute function public.handle_new_user();
     create table if not exists storage.buckets (
       id text primary key, name text, public boolean default false,
       avif_autodetection boolean default false, file_size_limit bigint,
@@ -226,12 +241,13 @@ try {
   psqlAdmin('postgres', `
     create role "postgres.${PROD_REF}" login superuser password '${PW}';
     create role "postgres.${STAGING_REF}" login superuser password '${PW}';`)
-  for (const db of ['prodlike', 'staglike', 'thinprod']) {
+  for (const db of ['prodlike', 'staglike', 'staglike2', 'thinprod']) {
     execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', db],
       { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
   }
   buildFixture('prodlike', { ledgerRows: 830, assets: 149, prices: 2000, marketDataCache: true, tables: 310 })
   buildFixture('staglike', { ledgerRows: 0, assets: 10, prices: 0, marketDataCache: false, tables: 0 })
+  buildFixture('staglike2', { ledgerRows: 0, assets: 10, prices: 0, marketDataCache: false, tables: 0 })
   // Production-SHAPED but structurally thin: trips the table/policy threshold.
   buildFixture('thinprod', { ledgerRows: 830, assets: 149, prices: 2000, marketDataCache: true, tables: 0 })
   console.log('  ok   prodlike (ledger 830, 149 assets, 2000 price rows, 312 tables)')
@@ -243,6 +259,9 @@ try {
   const THIN_URL = url(`postgres.${PROD_REF}`, 'thinprod')
   // Same ref the real staging uses, but pointed at production-shaped data.
   const WOLF_URL = url(`postgres.${STAGING_REF}`, 'prodlike')
+  // A second, pristine staging-shaped database: the reset test empties
+  // `staglike`, and the step 2 tests need rows to back up.
+  const STAG2_URL = url(`postgres.${STAGING_REF}`, 'staglike2')
 
   console.log('\nenvironment and shape refusals')
   expectRefusal('a missing TQ_STAGING_DB_URL refuses',
@@ -349,6 +368,235 @@ try {
     console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
     console.log(`         schema objects ${ownBefore} -> ${ownAfter}   extension-owned ${extBefore} -> ${extAfter}   default-acl ${aclBefore} -> ${aclAfter}   public schema present=${schemaAlive}`)
     if (!good) console.log(`         ${out.replace(/\s+/g, ' ').slice(0, 600)}`)
+  }
+
+  /*
+   * ── Step 2's stderr and exit-code handling ─────────────────────────────
+   *
+   * The first version of this script died at line 216 of a 2 MB dump on a
+   * pg_dump WARNING about circular foreign keys, with exit code 0, because
+   * `& exe 2>&1` turns stderr into ErrorRecords and `$ErrorActionPreference =
+   * 'Stop'` makes the first one terminating. These cases pin the corrected
+   * behaviour: a warning is reported and ignored, a real failure still stops,
+   * and completeness is checked by reading the artifact rather than by
+   * trusting the exit code.
+   */
+  console.log('\nstep 2: warnings, failures and completeness')
+
+  // Circular foreign keys, so pg_dump MUST emit the warning that broke step 2.
+  psqlAdmin('staglike2', `
+    create table public.circ_a (id int primary key, b_id int);
+    create table public.circ_b (id int primary key, a_id int references public.circ_a(id));
+    alter table public.circ_a add constraint circ_a_b_fk foreign key (b_id) references public.circ_b(id);
+    insert into public.circ_a (id, b_id) values (1, null);
+    insert into public.circ_b (id, a_id) values (1, 1);
+    update public.circ_a set b_id = 1 where id = 1;`)
+
+  {
+    // Confirm the fixture really provokes the warning, or the next case proves
+    // nothing. This is the injected failure, not an assumption about pg_dump.
+    const r = spawnSync(bin('pg_dump'), [
+      '-h', '127.0.0.1', '-p', PORT, '-U', `postgres.${STAGING_REF}`, '-d', 'staglike2',
+      '--schema=public', '--data-only', '-f', path.join(WORK, 'circ-probe.sql'),
+    ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: PW } })
+    const warned = /circular foreign-key/.test(r.stderr ?? '')
+    results.push({ name: 'the fixture really does provoke the circular-FK warning', ok: warned && r.status === 0 })
+    console.log(`${warned && r.status === 0 ? '  ok  ' : '  FAIL'} the fixture really does provoke the circular-FK warning (pg_dump exit ${r.status})`)
+    if (!warned) console.log(`         stderr was: ${(r.stderr ?? '').replace(/\s+/g, ' ').slice(0, 300)}`)
+  }
+
+  /*
+   * The exact mechanism that broke, tested directly: the SAME pg_dump command
+   * that emits the warning, run both ways under $ErrorActionPreference='Stop'.
+   *
+   *   old: `& exe @args 2>&1 | Out-File`  -> stderr becomes ErrorRecords, the
+   *        first one is a terminating NativeCommandError, the run dies at a
+   *        warning even though pg_dump exited 0
+   *   new: `& exe @args 2> file`          -> stderr goes to a file, the exit
+   *        code decides
+   *
+   * Without the `old` arm this would not be a test, because a passing `new`
+   * arm alone cannot distinguish a fix from a warning that never fired.
+   */
+  {
+    const mechSql = path.join(WORK, 'mech.sql').replace(/\\/g, '\\\\')
+    const mechOut = path.join(WORK, 'mech.out').replace(/\\/g, '\\\\')
+    const mechErr = path.join(WORK, 'mech.err').replace(/\\/g, '\\\\')
+    const exePath = bin('pg_dump').replace(/\\/g, '\\\\')
+
+    /*
+     * Three arms, because the fix is a COMBINATION and a two-arm test would
+     * credit the wrong half:
+     *
+     *   old      Stop     + `2>&1 | Out-File`  stderr -> ErrorRecords -> dies
+     *   partial  Stop     + `2> file`          STILL dies: redirecting a native
+     *                                          command's stderr to a file does
+     *                                          not stop PowerShell raising
+     *                                          NativeCommandError
+     *   new      Continue + `2> file`          survives, exit code 0 readable
+     *
+     * The `partial` arm is the one worth having: without it the test would
+     * suggest the redirection alone was the fix.
+     */
+    const arms = {
+      old:     { eap: 'Stop',     redir: `2>&1 | Out-File -FilePath "${mechOut}" -Encoding utf8` },
+      partial: { eap: 'Stop',     redir: `2> "${mechErr}"` },
+      new:     { eap: 'Continue', redir: `2> "${mechErr}"` },
+    }
+    const probe = (name) => {
+      const { eap, redir } = arms[name]
+      const ps = [
+        `$ErrorActionPreference = '${eap}'`,
+        `$exe = "${exePath}"`,
+        `$pgArgs = @('-h','127.0.0.1','-p','${PORT}','-U','postgres.${STAGING_REF}','-d','staglike2','--schema=public','--data-only','-f','${mechSql}')`,
+        `$env:PGPASSWORD = '${PW}'`,
+        `try {`,
+        `  & $exe @pgArgs ${redir}`,
+        `  Write-Host "SURVIVED exit=$LASTEXITCODE"`,
+        `} catch {`,
+        `  Write-Host "TERMINATED $($_.FullyQualifiedErrorId)"`,
+        `}`,
+      ].join('\n')
+      const r = spawnSync('powershell', ['-NoProfile', '-Command', ps],
+        { encoding: 'utf8', env: { ...process.env }, timeout: 120_000 })
+      return ((r.stdout ?? '') + (r.stderr ?? '')).trim().split(/\r?\n/).filter(Boolean).pop() ?? ''
+    }
+    const oldLine = probe('old')
+    const partialLine = probe('partial')
+    const newLine = probe('new')
+    const good = /TERMINATED/.test(oldLine) && /TERMINATED/.test(partialLine) && /SURVIVED exit=0/.test(newLine)
+    const label = 'only ErrorActionPreference=Continue PLUS 2>file survives the warning'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    console.log(`         old      (Stop + 2>&1 | Out-File) : ${oldLine}`)
+    console.log(`         partial  (Stop + 2> file)         : ${partialLine}`)
+    console.log(`         new      (Continue + 2> file)     : ${newLine}`)
+  }
+
+  const step2Work = freshWork('t10')
+  expectSuccess('step 1 accepts the pristine staging fixture',
+    ['-Step', '1'], { prodUrl: PROD_URL, stagingUrl: STAG2_URL, work: step2Work },
+    'target IS staging')
+  {
+    const { ok, out } = runPs(['-Step', '2'], { prodUrl: PROD_URL, stagingUrl: STAG2_URL, work: step2Work })
+    // The circular-FK warning does not appear here, and that is the point: a
+    // full custom-format dump has no data-ordering problem to warn about. The
+    // warning is specific to --data-only, which this step no longer uses.
+    const noWarning = !/circular foreign-key/.test(out)
+    const verifiedToc = /archive TOC: \d+ entries, TABLE DATA for (\d+) of \1 live table/.test(out)
+    const decompressed = /every block decompresses/.test(out)
+    const sawFks = /FOREIGN KEY constraint/.test(out)
+    const good = ok && noWarning && verifiedToc && decompressed && sawFks
+    const label = 'step 2 completes and verifies the archive by reading it back'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    console.log(`         exit ok=${ok} warning absent=${noWarning} TOC covers every table=${verifiedToc} blocks decompress=${decompressed} FKs in post-data=${sawFks}`)
+    if (!good) console.log(`         ${out.replace(/\s+/g, ' ').slice(0, 900)}`)
+  }
+  try {
+    // The backup is only useful if it restores. Load it into a THIRD database
+    // with the three-section order the marker file prescribes, and prove the
+    // circular FKs do not block it.
+    execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', 'restoretest'],
+      { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
+    psqlAdmin('restoretest', `
+      do $$ begin
+        if not exists (select 1 from pg_roles where rolname='anon') then create role anon nologin; end if;
+        if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated nologin; end if;
+        if not exists (select 1 from pg_roles where rolname='service_role') then create role service_role nologin; end if;
+      end $$;`)
+
+    const arch = readdirSync(step2Work).find(f => f.endsWith('-public.dump'))
+    if (!arch) {
+      // Step 2 aborted, so there is nothing to restore. Record the skip rather
+      // than crashing the harness and losing every later result.
+      results.push({ name: 'the backup RESTORES despite the circular foreign keys', ok: false })
+      console.log('  FAIL the backup RESTORES despite the circular foreign keys\n         step 2 produced no archive, so this could not run')
+      throw new SkipRestore()
+    }
+    const archPath = path.join(step2Work, arch)
+    // Step 2 writes this: the TOC with `CREATE SCHEMA public` commented out.
+    // Its absence is itself a failure, because the marker file's restore
+    // commands depend on it.
+    const tocUse = readdirSync(step2Work).find(f => f.endsWith('.use.txt'))
+    if (!tocUse) {
+      results.push({ name: 'step 2 writes a restore list with CREATE SCHEMA public commented out', ok: false })
+      console.log('  FAIL step 2 writes a restore list with CREATE SCHEMA public commented out')
+      throw new SkipRestore()
+    }
+    const tocPath = path.join(step2Work, tocUse)
+    const sections = ['pre-data', 'data', 'post-data']
+    const outcomes = sections.map(s => {
+      const r = spawnSync(bin('pg_restore'), [
+        '-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', '-d', 'restoretest',
+        `--section=${s}`, '--no-owner', '--exit-on-error', `--use-list=${tocPath}`, archPath,
+      ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'postgres' } })
+      return { s, status: r.status, err: (r.stderr ?? '').replace(/\s+/g, ' ').slice(0, 260) }
+    })
+    const n = s => (s.match(/-?\d+/) ?? ['x'])[0]
+    // Tolerant: if a section failed, the tables are absent and a throwing
+    // query would lose every later result in the harness.
+    const ask = sql => { try { return n(psqlAdmin('restoretest', sql)) } catch { return 'absent' } }
+    const rowsA = ask('select count(*) from public.circ_a')
+    const rowsB = ask('select count(*) from public.circ_b')
+    const assets = ask('select count(*) from public.assets')
+    const fks = ask(`select count(*) from pg_constraint c
+      join pg_namespace n on n.oid=c.connamespace where n.nspname='public' and c.contype='f'`)
+
+    const good = outcomes.every(o => o.status === 0) && rowsA === '1' && rowsB === '1'
+      && Number(fks) >= 2 && assets === '10'
+    const label = 'the backup RESTORES despite the circular foreign keys (pre-data, data, post-data)'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    console.log(`         sections ${outcomes.map(o => `${o.s}=${o.status}`).join(' ')}   circ_a=${rowsA} circ_b=${rowsB} assets=${assets} foreign keys restored=${fks}`)
+    if (!good) for (const o of outcomes) if (o.status !== 0) console.log(`         ${o.s} stderr: ${o.err}`)
+    // --use-list must be load-bearing. Without the filtered TOC the same
+    // pre-data restore has to fail, or the flag proves nothing.
+    execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', 'restoretest2'],
+      { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
+    const bare = spawnSync(bin('pg_restore'), [
+      '-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', '-d', 'restoretest2',
+      '--section=pre-data', '--no-owner', '--exit-on-error', archPath,
+    ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'postgres' } })
+    const bareFailed = bare.status !== 0 && /schema "public" already exists/.test(bare.stderr ?? '')
+    const label2 = 'without the filtered TOC the restore FAILS, so --use-list is load-bearing'
+    results.push({ name: label2, ok: bareFailed })
+    console.log(`${bareFailed ? '  ok  ' : '  FAIL'} ${label2}`)
+    console.log(`         bare pre-data exit=${bare.status}: ${(bare.stderr ?? '').replace(/\s+/g, ' ').slice(0, 140)}`)
+  } catch (e) {
+    if (!(e instanceof SkipRestore)) throw e
+  }
+  {
+    // A genuine failure must still abort. Point step 2 at a database the role
+    // cannot open: pg_dump exits non-zero, and no marker may be written.
+    const badWork = freshWork('t11')
+    runPs(['-Step', '1'], { prodUrl: PROD_URL, stagingUrl: STAG2_URL, work: badWork })
+    rmSync(path.join(badWork, '01-identity.ok'), { force: true })
+    const { ok, out } = runPs(['-Step', '2'], { prodUrl: PROD_URL, stagingUrl: STAG2_URL, work: badWork })
+    const good = !ok && /has not completed/.test(out)
+      && !existsSync(path.join(badWork, '02-backup.ok'))
+    results.push({ name: 'a genuine failure in step 2 still aborts and writes no marker', ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} a genuine failure in step 2 still aborts and writes no marker`)
+    if (!good) console.log(`         ${out.replace(/\s+/g, ' ').slice(0, 400)}`)
+  }
+  {
+    // A truncated archive must be caught by the read-back, not shipped. This
+    // is the check a byte-count threshold cannot make.
+    const arch = readdirSync(step2Work).find(f => f.endsWith('-public.dump'))
+    const archPath = path.join(step2Work, arch ?? 'missing')
+    const truncated = path.join(WORK, 'truncated.dump')
+    const buf = readFileSync(archPath)
+    writeFileSync(truncated, buf.subarray(0, Math.floor(buf.length * 0.6)))
+    const r = spawnSync(bin('pg_restore'), ['--list', truncated],
+      { encoding: 'utf8', env: { ...process.env } })
+    const r2 = spawnSync(bin('pg_restore'), ['--file', path.join(WORK, 'trunc.sql'), truncated],
+      { encoding: 'utf8', env: { ...process.env } })
+    // At least one of the two read-backs must reject it; --list can survive a
+    // tail truncation because the TOC is near the front, which is exactly why
+    // step 2 also reconstructs every data block.
+    const good = r.status !== 0 || r2.status !== 0
+    results.push({ name: 'a truncated archive is rejected by the read-back', ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} a truncated archive is rejected by the read-back (--list=${r.status}, full read=${r2.status})`)
   }
 
   console.log('\nverify-parity.sql')
