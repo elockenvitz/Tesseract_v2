@@ -195,19 +195,38 @@ successor.
 
 ---
 
-# D. A loose end the note and the measurement disagree about
+# D. RESOLVED: the note was right and my measurement was wrong
 
-`market-data-exceptions.mjs` records that AVB's stored series is wrong:
-*"256 rows from 2025-08-18 to 2026-08-24 at roughly $63-68, which is not a
-plausible AvalonBay price against a 52-week range of $160-216."*
+I reported "0 rows in `price_history_cache` for AVB" and said the exception
+file's 256-row note disagreed with it. **The note was correct. My query was
+wrong.**
 
-**I measured 0 rows in `price_history_cache` for AVB today.** So either those
-rows were cleaned up since 2026-11-07, or they are keyed somewhere a join on
-`asset_id` does not reach.
+**`price_history_cache.asset_id` is NULL on all 51,740 rows.** The column
+exists; the ingestion never populates it; the table is keyed by `symbol`. I
+joined on `asset_id` and got nothing, which looks exactly like "there is no
+data" rather than "you joined on the wrong key".
 
-It blocks nothing, and §A stops new rows arriving. I am flagging it rather
-than resolving it because I genuinely do not know which of the two it is,
-and the note and the measurement cannot both be current.
+Keyed correctly:
+
+| Symbol | Rows | Range | Close range |
+|---|---|---|---|
+| AVB | **256** | 2025-08-18 to 2026-08-24 | $57.58 to $193.62 |
+| ROKU | **310** | 2025-08-18 to 2026-11-09 | $82.93 to $162.77 |
+
+Both match the exception file exactly, including ROKU's history ending at the
+2026-11-09 halt.
+
+**And the AVB contamination is real.** A $57.58 to $193.62 range on one name
+is not one security's year. The low end is implausible for AvalonBay against
+a 52-week range of roughly $160 to $216; the ~$184 rows are plausible.
+Marking the asset delisted stops new rows arriving. It does not clean up the
+existing series, and nothing in this file claims otherwise.
+
+**The dead column is adjacent debt, not a live defect.** I checked before
+saying so: no shipped code in `src` or `supabase/functions` selects or
+filters `price_history_cache` by `asset_id`, and the ingestion does not write
+it. Recorded because it will cost the next person the same wrong measurement
+it cost me.
 
 ---
 
