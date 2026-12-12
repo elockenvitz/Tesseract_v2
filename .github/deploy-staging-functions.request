@@ -1,0 +1,23 @@
+# Edge Functions to deploy to the STAGING project (pdajkwtrrjcqnjsyvyqt).
+#
+# Changing this file is what triggers .github/workflows/deploy-staging-functions.yml.
+# An ordinary push to `staging` deploys nothing.
+#
+# Only names on the workflow's allowlist are accepted. Deliberately absent:
+#
+#   workflow-automation  -- runs every minute and would drift the demo data
+#                           between recording takes
+#   calendar-sync        -- needs a Google OAuth round trip nobody will show
+#   article-extract, calendar-oauth-callback, export-jobs-runner,
+#   fetch-stock-prices, org-deletion-runner, sso-token-exchange
+#                        -- authz-registry.json records these as having no
+#                           caller authorization; they stay off the allowlist
+#
+# 2026-12-12: first staging deploy. Staging had zero functions.
+seed-pilot-data
+ai-chat
+yahoo-chart-proxy
+eodhd-market-data
+market-events
+market-news
+fetch-url-metadata

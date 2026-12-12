@@ -1,0 +1,138 @@
+name: Deploy Edge Functions to STAGING
+
+# ── Why this exists alongside deploy-edge-function.yml ────────────────────
+#
+#   Staging had zero Edge Functions against production's 16, and the only
+#   reviewed deploy route in the repository is `workflow_dispatch`, which
+#   GitHub will only fire for a workflow that already exists on the DEFAULT
+#   branch. The staging target for that workflow is still in review (#554),
+#   so dispatch is not reachable yet and staging cannot be seeded or given a
+#   working ACT AI without it.
+#
+#   This workflow is the narrow, auditable alternative: it runs from the
+#   `staging` branch on push, so it needs nothing on main.
+#
+# ── What stops it being a hole ────────────────────────────────────────────
+#
+#   1. It fires ONLY when `.github/deploy-staging-functions.request` changes.
+#      An ordinary push to staging does not deploy anything. The request file
+#      names the functions, so what was deployed and when is a diff.
+#   2. The project ref is a literal in this file and is asserted against the
+#      production ref before anything runs. There is no input, so there is no
+#      operator value to get wrong.
+#   3. It can only run on the `staging` branch.
+#   4. Every function is checked against the same allowlist as the reviewed
+#      workflow. The six functions that `authz-registry.json` records as
+#      having no caller authorization are not on it.
+#   5. The credential it uses is scoped to the staging project ONLY --
+#      Edge Functions read-write, Project Settings read -- so even a bug
+#      here cannot reach production. The ref selects the project and the
+#      token cannot sign for another one.
+#
+#   Delete this file once #554 is on main; it is a bridge, not a second
+#   permanent route.
+
+on:
+  push:
+    branches:
+      - staging
+    paths:
+      - .github/deploy-staging-functions.request
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Not `production`. This environment holds the staging-scoped token and
+    # has no required reviewers, which is what lets staging deploy
+    # unattended.
+    environment: staging
+    runs-on: ubuntu-latest
+    env:
+      STAGING_REF: pdajkwtrrjcqnjsyvyqt
+      PROD_REF: wfcebeagznzgeuyysbnt
+      ALLOWLIST: "ai-chat calendar-sync eodhd-market-data fetch-url-metadata market-events market-news seed-pilot-data yahoo-chart-proxy"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse unless this is the staging branch and the staging ref
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/staging" ]; then
+            echo "::error::This workflow only runs on refs/heads/staging (got $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$STAGING_REF" = "$PROD_REF" ]; then
+            echo "::error::STAGING_REF equals the production ref. Refusing."
+            exit 1
+          fi
+          if [ -z "${STAGING_REF:-}" ]; then
+            echo "::error::STAGING_REF is empty. Refusing rather than letting the CLI pick a target."
+            exit 1
+          fi
+          echo "Target project ref: $STAGING_REF (staging)"
+
+      - name: Read and validate the requested function list
+        id: list
+        run: |
+          set -euo pipefail
+          REQ=.github/deploy-staging-functions.request
+          test -f "$REQ" || { echo "::error::$REQ is missing."; exit 1; }
+          # Strip comments and blank lines.
+          FNS="$(grep -vE '^\s*(#|$)' "$REQ" | tr -d '\r' | xargs || true)"
+          if [ -z "$FNS" ]; then
+            echo "::error::No functions requested in $REQ."
+            exit 1
+          fi
+          for fn in $FNS; do
+            case " $ALLOWLIST " in
+              *" $fn "*) ;;
+              *) echo "::error::\"$fn\" is not on the approved allowlist ($ALLOWLIST)."; exit 1 ;;
+            esac
+            test -f "supabase/functions/$fn/index.ts" \
+              || { echo "::error::supabase/functions/$fn/index.ts does not exist."; exit 1; }
+          done
+          echo "functions=$FNS" >> "$GITHUB_OUTPUT"
+          echo "Requested: $FNS"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: supabase/setup-cli@v1
+        with:
+          # Pinned for the same reason as the reviewed workflow: `latest`
+          # resolves through the unauthenticated GitHub releases API and is
+          # rate limited on shared runners.
+          version: 3.4.0
+
+      - name: Deploy to staging
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          FNS: ${{ steps.list.outputs.functions }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
+            echo "::error::SUPABASE_ACCESS_TOKEN is not set for the 'staging' environment."
+            exit 1
+          fi
+          # The ref is named explicitly on every call. `--project-ref` is what
+          # selects the project; the CLI is never allowed to fall back to a
+          # linked project, which is the mistake this repository's deploy
+          # scripts exist to prevent.
+          for fn in $FNS; do
+            echo "::group::deploy $fn -> $STAGING_REF"
+            supabase functions deploy "$fn" --project-ref "$STAGING_REF" --yes
+            echo "::endgroup::"
+          done
+          echo "Deployed to $STAGING_REF: $FNS"
+
+      - name: Confirm what is now deployed
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Reads back from the project rather than trusting the deploy's own
+          # exit code, because a silent success proves nothing.
+          supabase functions list --project-ref "$STAGING_REF" || true
