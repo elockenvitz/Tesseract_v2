@@ -1,23 +1,8 @@
-# Edge Functions to deploy to the STAGING project (pdajkwtrrjcqnjsyvyqt).
+# Functions to deploy to STAGING (pdajkwtrrjcqnjsyvyqt) only.
+# One name per line; comments and blank lines ignored.
 #
-# Changing this file is what triggers .github/workflows/deploy-staging-functions.yml.
-# An ordinary push to `staging` deploys nothing.
-#
-# Only names on the workflow's allowlist are accepted. Deliberately absent:
-#
-#   workflow-automation  -- runs every minute and would drift the demo data
-#                           between recording takes
-#   calendar-sync        -- needs a Google OAuth round trip nobody will show
-#   article-extract, calendar-oauth-callback, export-jobs-runner,
-#   fetch-stock-prices, org-deletion-runner, sso-token-exchange
-#                        -- authz-registry.json records these as having no
-#                           caller authorization; they stay off the allowlist
-#
-# 2026-12-12: first staging deploy. Staging had zero functions.
+# 2026-12-12 redeploy: seed-pilot-data now pairs each allowlisted demo org
+# id with the name it must have, so the staging demo tenant
+# (Brightwater Capital) passes the name confirmation while production
+# (Tesseract Demo) is untouched.
 seed-pilot-data
-ai-chat
-yahoo-chart-proxy
-eodhd-market-data
-market-events
-market-news
-fetch-url-metadata
