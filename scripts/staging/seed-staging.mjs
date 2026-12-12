@@ -508,6 +508,115 @@ async function ensureAssetUniverse() {
   }
 }
 
+/*
+ * ── The global default scenarios, which the seeder also never creates ───
+ *
+ * Seed run 15 succeeded and still reported:
+ *
+ *   "analyst_price_targets": 0, "valuation_revisions": 0,
+ *   "price_targets": 0, "outcomes_resolved": 0,
+ *   "skipped_valuations": ["MSFT Bull", "MSFT Base", "MSFT Bear",
+ *                          "NVDA Bull", ... 15 of them]
+ *
+ * So the corpus had coverage, notes, ideas, a decision request, a committed
+ * trade and reviews -- but no valuations, and therefore no price targets and
+ * no outcomes, which is most of the analytical story.
+ *
+ * seed-research resolves scenarios where `is_default` is true and never
+ * creates one, reasoning that scenarios_set_organization_id() derives the
+ * tenant from current_org_id(), which is null under service_role, so an
+ * insert "would raise rather than silently mis-tenant a row".
+ *
+ * That is true of a CUSTOM scenario and not of a default one. Reading the
+ * trigger:
+ *
+ *   IF NEW.is_default IS TRUE THEN
+ *     NEW.organization_id := NULL;   -- a global default has no tenant
+ *     RETURN NEW;
+ *   END IF;
+ *   ...
+ *   NEW.organization_id := public.current_org_id();
+ *   IF NEW.organization_id IS NULL THEN
+ *     RAISE EXCEPTION 'scenarios: a custom scenario requires an active organization';
+ *
+ * The default branch returns before the exception can be reached, and nulls
+ * the tenant itself. So a global default IS insertable under service_role,
+ * and the trigger is what guarantees it lands untenanted.
+ *
+ * SHAPE FROM PRODUCTION, measured 2026-12-12: 138 default scenarios across
+ * 46 assets -- exactly three names, with one description and colour each,
+ * identical on every asset. Reproduced verbatim rather than invented.
+ *
+ * All 38 assets get the set, not just the 7 the fixture touches, because a
+ * demo where only some assets can hold a valuation is a demo with a trap in
+ * it.
+ */
+const DEFAULT_SCENARIOS = [
+  { name: 'Bull', description: 'Optimistic scenario with upside drivers materializing', color: '#22c55e' },
+  { name: 'Base', description: 'Most likely scenario given current information', color: '#3b82f6' },
+  { name: 'Bear', description: 'Pessimistic scenario with downside risks materializing', color: '#ef4444' },
+]
+
+async function ensureDefaultScenarios() {
+  const { data: assetRows, error: assetErr } = await admin
+    .from('assets')
+    .select('id, symbol')
+  if (assetErr) fail(`Could not read assets for scenarios: ${assetErr.message}`)
+  if (!assetRows?.length) fail('No assets, so default scenarios cannot be attached.')
+
+  const { data: existing, error: readErr } = await admin
+    .from('scenarios')
+    .select('asset_id, name')
+    .eq('is_default', true)
+  if (readErr) fail(`Could not read default scenarios: ${readErr.message}`)
+
+  const have = new Set((existing ?? []).map((s) => `${s.asset_id}:${s.name}`))
+
+  const missing = []
+  for (const asset of assetRows) {
+    for (const scenario of DEFAULT_SCENARIOS) {
+      if (have.has(`${asset.id}:${scenario.name}`)) continue
+      missing.push({
+        asset_id: asset.id,
+        name: scenario.name,
+        description: scenario.description,
+        color: scenario.color,
+        is_default: true,
+        // organization_id is deliberately NOT set. The trigger nulls it for
+        // a default, and that is the mechanism that keeps it untenanted.
+      })
+    }
+  }
+
+  if (missing.length === 0) {
+    console.log(`scenarios: ${have.size} defaults already present`)
+    return
+  }
+
+  const { error: insErr } = await admin.from('scenarios').insert(missing)
+  if (insErr) fail(`Could not create default scenarios: ${insErr.message}`)
+
+  // Read back, and check the tenancy the trigger is responsible for.
+  const { data: after, error: afterErr } = await admin
+    .from('scenarios')
+    .select('asset_id, organization_id')
+    .eq('is_default', true)
+  if (afterErr) fail(`Could not read default scenarios back: ${afterErr.message}`)
+
+  const tenanted = (after ?? []).filter((s) => s.organization_id !== null)
+  if (tenanted.length > 0) {
+    fail(
+      `${tenanted.length} default scenario(s) carry an organization_id. A global ` +
+        'default must be untenanted, so one tenant would be seeing another\'s row.',
+    )
+  }
+
+  console.log(
+    `scenarios: ${have.size} -> ${after?.length ?? '?'} defaults ` +
+      `(${missing.length} created, all untenanted)`,
+  )
+}
+
 async function backfillSeatProfiles(organizationId) {
   const { data: page, error: listErr } = await admin.auth.admin.listUsers({
     page: 1,
@@ -566,6 +675,7 @@ console.log(`  portfolio ${body.portfolio_id}, include_research=${body.include_r
 console.log(`  body keys: [${Object.keys(body).join(', ')}]`)
 
 await ensureAssetUniverse()
+await ensureDefaultScenarios()
 await backfillSeatProfiles(body.organization_id)
 
 const callSeeder = () =>
