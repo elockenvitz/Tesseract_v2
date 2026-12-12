@@ -2,6 +2,6 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 7: demo allowlist now pairs Brightwater Capital with its id,
-# and the function was redeployed to staging at 17:52Z.
+# 2026-12-12 run 8: demo seat profile rows are backfilled around the
+# broken handle_new_user trigger.
 {}
