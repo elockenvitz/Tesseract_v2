@@ -62,6 +62,23 @@ they shaped the guard design:
 | `02-demo-rounding.sql` | Sets `toward_zero` rounding on the two Tesseract Demo portfolios. | header of the same file |
 | `03-pilot-default-rounding.sql` | Makes `toward_zero` the default for newly created pilot portfolios. Existing portfolios elsewhere are untouched. | header of the same file |
 | `04-demo-synthetic-benchmarks.sql` | Loads clearly labeled **synthetic** benchmark weights for the two Demo books, so benchmark-relative analytics render at all. | `rollback/04-demo-synthetic-benchmarks-rollback.sql` |
+| `05-roku-avb-lifecycle.sql` | Marks ROKU and AVB `lifecycle_status = 'delisted'`. **Lifecycle only** — three columns, two `assets` rows, and it asserts that no holding quantity, price or price-history row moved. | `rollback/05-roku-avb-lifecycle-rollback.sql` |
+
+## On `05` specifically
+
+Its guards are proven rather than asserted. `npm run test:manual-roku-avb-lifecycle`
+spins up a throwaway local PostgreSQL, loads a fixture with production's own
+row counts, and injects each failure the script claims to catch — a re-run, a
+reassigned symbol, a trigger that restates holdings mid-transaction, a trigger
+that marks a third asset, and a rollback pointed at a `lifecycle_status`
+somebody else set. All five were observed rejecting; 25/25 checks pass.
+
+It does **not** fix ROKU's valuation, and the file says so twice. The position
+is still priced off the undated `assets.current_price` of 68.50 against a
+terminal 160.52. Marking it delisted also removes it from the freshness
+universe, so the understatement loses the check that was complaining about it.
+That is the direct cost of "no holdings restatement" and the reason the honest
+fix is still a `corporate_actions` row plus reconciliation.
 
 ## On `04` specifically
 
