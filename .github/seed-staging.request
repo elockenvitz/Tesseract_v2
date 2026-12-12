@@ -1,7 +1,6 @@
 # Body posted to seed-pilot-data. One JSON object, comments ignored.
 #
-# organization_id is supplied by the script from the provisioned tenant,
-# so it does not need to appear here.
+# organization_id is supplied by the script from the provisioned tenant.
 #
-# 2026-12-12 run 3: provision the tenant first, then seed it.
+# 2026-12-12 run 4: verifyOtp moved off the service-role client.
 {}
