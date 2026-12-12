@@ -1,8 +1,5 @@
 # Functions to deploy to STAGING (pdajkwtrrjcqnjsyvyqt) only.
-# One name per line; comments and blank lines ignored.
 #
-# 2026-12-12 redeploy: seed-pilot-data now pairs each allowlisted demo org
-# id with the name it must have, so the staging demo tenant
-# (Brightwater Capital) passes the name confirmation while production
-# (Tesseract Demo) is untouched.
+# 2026-12-12 redeploy: the seeder now writes each demo seat public.users row
+# itself instead of trusting the on_auth_user_created trigger.
 seed-pilot-data
