@@ -30,6 +30,7 @@
  * The admin's email is never hardcoded either: it is looked up from
  * `platform_admins`, so this script carries no personal data.
  */
+import { readFile } from 'node:fs/promises'
 import { createClient } from '@supabase/supabase-js'
 
 const REF = process.env.STAGING_REF
@@ -435,6 +436,78 @@ for (const spec of PORTFOLIOS) {
  * covers seats that already exist, the retry covers seats this very run
  * created.
  */
+/*
+ * ── The global asset universe, which the seeder requires and never creates ──
+ *
+ * Seed run 10 returned HTTP 200 with success: true and this body:
+ *
+ *   "seeded": { "trade_ideas": 0, "lab_variant": 0, "decision_requests": 0,
+ *               "accepted_trades": 0,
+ *               "research": { "coverage": 0, "notes": 0,
+ *                             "analyst_price_targets": 0, "price_targets": 0,
+ *                             "decision_reviews": 0, "outcomes_resolved": 0 },
+ *               "skipped_symbols": [ all 38 ] }
+ *
+ * A success with an empty corpus. Not a silent failure, to the seeder's
+ * credit -- it reports every symbol it could not resolve -- but a status
+ * code that means nothing on its own, which is why the row counts get read
+ * back after every run.
+ *
+ * Both lookup sites resolve symbols against EXISTING rows and deliberately
+ * never insert: "Never insert. A symbol that is absent is reported, not
+ * created." That is the right call for a function that real pilot clients
+ * invoke; it just means the universe is a precondition, and staging's
+ * restore brought the schema with public.assets at 0 rows.
+ *
+ * The rows come from scripts/staging/assets-universe.json, read from
+ * production by read-only query and carried verbatim -- see the
+ * `_provenance` block in that file, including the `exchange: "Unknown"`
+ * placeholder that is production's own state and is NOT corrected here.
+ *
+ * `assets` carries no organization_id. It is global reference data, the
+ * documented ownership exception, so this adds no tenant-scoped rows and
+ * widens no policy.
+ */
+async function ensureAssetUniverse() {
+  const fixturePath = new URL('./assets-universe.json', import.meta.url)
+  const fixture = JSON.parse(await readFile(fixturePath, 'utf8'))
+  const rows = fixture.assets
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    fail('assets-universe.json carries no asset rows.')
+  }
+
+  const { count: before } = await admin
+    .from('assets')
+    .select('id', { count: 'exact', head: true })
+
+  // Upsert on the unique `symbol` key, so a re-run refreshes rather than
+  // duplicating, and an asset another path already created is left with its
+  // own id.
+  const { error } = await admin.from('assets').upsert(rows, { onConflict: 'symbol' })
+  if (error) fail(`Could not upsert the asset universe: ${error.message}`)
+
+  const { count: after } = await admin
+    .from('assets')
+    .select('id', { count: 'exact', head: true })
+
+  console.log(`assets: ${before ?? '?'} -> ${after ?? '?'} (${rows.length} symbols upserted)`)
+
+  // The seeder silently seeds nothing when a symbol is missing, so confirm
+  // the universe is actually resolvable before handing over to it.
+  const { data: resolved, error: readErr } = await admin
+    .from('assets')
+    .select('symbol')
+    .in('symbol', rows.map((r) => r.symbol))
+  if (readErr) fail(`Could not read the asset universe back: ${readErr.message}`)
+
+  const present = new Set((resolved ?? []).map((r) => r.symbol))
+  const missing = rows.map((r) => r.symbol).filter((s) => !present.has(s))
+  if (missing.length > 0) {
+    fail(`These symbols did not persist, so the seeder would skip them: ${missing.join(', ')}`)
+  }
+}
+
 async function backfillSeatProfiles(organizationId) {
   const { data: page, error: listErr } = await admin.auth.admin.listUsers({
     page: 1,
@@ -492,6 +565,7 @@ console.log(`calling seed-pilot-data for organization ${body.organization_id}`)
 console.log(`  portfolio ${body.portfolio_id}, include_research=${body.include_research}`)
 console.log(`  body keys: [${Object.keys(body).join(', ')}]`)
 
+await ensureAssetUniverse()
 await backfillSeatProfiles(body.organization_id)
 
 const callSeeder = () =>
