@@ -1016,14 +1016,39 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
       that would have failed.
     #>
     Write-Head 'every OWNER TO target in the export, and whether it can own there'
-    $ownerCounts = @{}
+    # Only EXECUTABLE statements count. Three things in this file say
+    # "OWNER TO" without ever running:
+    #
+    #   1. the lines step 3 commented out, which is how the first run of this
+    #      preflight reported pg_database_owner as a problem when the only
+    #      such statement -- ALTER SCHEMA public OWNER TO pg_database_owner --
+    #      had already been stripped on line 29
+    #   2. dollar-quoted function bodies, of which the export has 431
+    #   3. COMMENT ON ... IS '...' text
+    #
+    # So: skip comment lines, track dollar-quoted bodies, and require the
+    # statement to start at column 0, which is where pg_dump puts its own.
+    $ownerCounts  = @{}
+    $ownerIgnored = 0
+    $openTag      = $null
     foreach ($line in [System.IO.File]::ReadLines($schemaUse)) {
-      if ($line -match 'OWNER TO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*;') {
+      # Dollar-quote tracking first: a body's contents are not statements.
+      foreach ($m in [regex]::Matches($line, '\$[A-Za-z_0-9]*\$')) {
+        if ($null -eq $openTag) { $openTag = $m.Value }
+        elseif ($openTag -eq $m.Value) { $openTag = $null }
+      }
+      $isComment = $line -match '^\s*--'
+      $isBody    = $null -ne $openTag
+      if ($line -match '^ALTER\b.*OWNER TO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*;' -and -not $isComment -and -not $isBody) {
         $o = $Matches[1]
         if ($ownerCounts.ContainsKey($o)) { $ownerCounts[$o]++ } else { $ownerCounts[$o] = 1 }
       }
+      elseif ($line -match 'OWNER TO\s+"?[A-Za-z_][A-Za-z0-9_]*"?\s*;') { $ownerIgnored++ }
     }
-    if ($ownerCounts.Count -eq 0) { Fail 'the export names no owner at all. That cannot be right for a dump taken with privileges; check step 3.' }
+    if ($ownerCounts.Count -eq 0) { Fail 'the export names no executable owner at all. That cannot be right for a dump taken with privileges; check step 3.' }
+    if ($ownerIgnored -gt 0) {
+      Write-Note "$ownerIgnored further OWNER TO mention(s) are in stripped comments or function bodies and never execute"
+    }
     $tempGrantRoles = @()
     foreach ($line in [System.IO.File]::ReadLines($role)) {
       if ($line -match "grant create on schema public to ([A-Za-z_][A-Za-z0-9_]*)") { $tempGrantRoles += $Matches[1] }
@@ -1034,6 +1059,30 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
       $canCreate = if ($exists) { (Get-Scalar -Target $staging -Sql "select has_schema_privilege('$o','public','CREATE')::text") } else { 'n/a' }
       $covered = $tempGrantRoles -contains $o
       $n = $ownerCounts[$o]
+      <#
+        `pg_database_owner` is a PREDEFINED role, not an ordinary one: it is
+        NOLOGIN, it cannot be added to with GRANT, and its membership is
+        implicit -- whoever owns the current database is a member. On production
+        it holds UC on public because it OWNS public there; on staging public is
+        owned by `postgres`, so it holds nothing.
+
+        That means a LIVE `OWNER TO pg_database_owner` could not be fixed by
+        granting anything, so it gets its own message instead of the generic
+        "add it to export-role.sql" advice. The only such statement production
+        emits is `ALTER SCHEMA public OWNER TO pg_database_owner`, which step 3
+        strips because step 5 keeps the existing schema -- so in practice this
+        branch should never be reached.
+      #>
+      if ($o -eq 'pg_database_owner') {
+        $dbOwner = Get-Scalar -Target $staging -Sql 'select pg_get_userbyid(datdba) from pg_database where datname = current_database()'
+        $nspOwner = Get-Scalar -Target $staging -Sql "select pg_get_userbyid(nspowner) from pg_namespace where nspname = 'public'"
+        Write-Host ('  FAIL {0,-28} {1,5} executable statement(s)' -f $o, $n) -ForegroundColor Red
+        Write-Note "pg_database_owner is a predefined role: membership is implicit (the database owner, $dbOwner) and"
+        Write-Note "it cannot be granted CREATE. On staging public is owned by $nspOwner, so it holds nothing there."
+        Write-Note 'A live statement assigning ownership to it has to be STRIPPED, not granted around.'
+        $ownerProblems += "$o (predefined role, cannot be granted; strip the statement)"
+        continue
+      }
       if (-not $exists) {
         Write-Host ('  FAIL {0,-28} {1,5} statement(s) -- the role does NOT exist on staging' -f $o, $n) -ForegroundColor Red
         $ownerProblems += "$o (absent)"

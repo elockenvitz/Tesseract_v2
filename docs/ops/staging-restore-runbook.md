@@ -292,6 +292,30 @@ and the number of statements that would have failed. The suite proves this gate
 fails when it should by removing the temporary grant and confirming step 4
 refuses.
 
+**It counts only executable statements.** Its first version scanned every line
+and refused with
+
+```
+FAIL pg_database_owner  1 statement(s), no CREATE on public and no temporary grant
+```
+
+which was a false positive: the only such statement is `ALTER SCHEMA public
+OWNER TO pg_database_owner`, and step 3's own filter had already commented it
+out on line 29. A gate that reads its own strip comments as live SQL blocks a
+correct restore. So the scan now skips comment lines, tracks dollar-quoted
+function bodies (the export has 431 of them), and requires the statement to
+start at column 0 where `pg_dump` puts its own. On the real export that leaves
+exactly two owners, `postgres` (796) and `tesseract_audience_writer` (2), with
+one mention reported as ignored.
+
+`pg_database_owner` also gets its own branch, because it is a **predefined
+role**: `NOLOGIN`, membership implicit for whoever owns the database, and it
+cannot be granted anything. Measured on staging: `CREATE` false, `USAGE` false,
+`rolcanlogin` false, while `postgres` is an implicit member and owns `public`
+outright. So a live statement assigning ownership to it has to be stripped, not
+granted around, and the message says that instead of pointing at
+`export-role.sql`.
+
 #### The full audit of the production export
 
 Every statement class in the 66,000-line export was enumerated and checked
@@ -308,7 +332,7 @@ time:
 | `ALTER ... OWNER TO tesseract_audience_writer` | 2 | new owner needs `CREATE` on `public` | **false** -- temporary grant, reverted in 5d |
 | `ALTER DEFAULT PRIVILEGES FOR ROLE postgres` | 10 | membership in the grantor | **true** |
 | `ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin` | 12 | membership in the grantor | **false** -- stripped in step 3 |
-| `CREATE SCHEMA public` / `ALTER SCHEMA public OWNER` | 2 | n/a | stripped; 5a keeps the schema |
+| `CREATE SCHEMA public` / `ALTER SCHEMA public OWNER TO pg_database_owner` | 2 | n/a | stripped; 5a keeps the schema |
 | `COMMENT ON SCHEMA public` / `GRANT USAGE ON SCHEMA` | 5 | ownership of the schema | `postgres` owns `public` on staging |
 | column default calling `extensions.gen_random_bytes` | 1 | `USAGE` + `EXECUTE` | **true** |
 | `CREATE POLICY` on `storage.objects` (separate file) | 23 | ownership of `storage.objects` | **false** -- 5g, non-fatal |
@@ -587,7 +611,7 @@ is owned by another role with only `SELECT`/`REFERENCES`/`TRIGGER` granted,
 refused, and a default-ACL set is granted by a role the login role is not a
 member of. Under those conditions the harness reproduces
 `ERROR: permission denied for schema public` exactly, and then shows the fix
-clearing it. 40/40 as of 2026-12-12:
+clearing it. 41/41 as of 2026-12-12:
 
 ```
   ok   a missing TQ_STAGING_DB_URL refuses
@@ -633,6 +657,9 @@ clearing it. 40/40 as of 2026-12-12:
   ok   RECOVERY from the live partial state (public empty, no role, no triggers): step 5 completes
          tables 0 -> 313   auth triggers 0 -> 2
   ok   step 5 is re-runnable a third time (no DROP TRIGGER to fail on)
+  ok   the preflight ignores OWNER TO in stripped comments and function bodies
+         step 4 passed=true  decoy role never named=true  pg_database_owner never named=true
+         4 further OWNER TO mention(s) are in stripped comments or function bodies and never execute
   ok   step 4 REFUSES when an owner in the export cannot receive ownership on staging
          1 owner(s) cannot receive ownership on staging: tesseract_audience_writer (no CREATE, not covered)
   ok   the trigger sidecar applied BEFORE the schema fails, naming the cause
@@ -644,7 +671,7 @@ clearing it. 40/40 as of 2026-12-12:
   ok   verify-parity.sql returns every documented field
 ```
 
-Ten of those lines exist specifically to stop the suite flattering itself:
+Eleven of those lines exist specifically to stop the suite flattering itself:
 
 - **`a genuine production source and staging target is ACCEPTED`** — a guard
   that refuses everything is not a guard.
@@ -674,6 +701,12 @@ Ten of those lines exist specifically to stop the suite flattering itself:
   ownership transfer possible is the one thing in this procedure that widens a
   privilege, so its removal is asserted against production's measured values
   rather than assumed.
+- **`the preflight ignores OWNER TO in stripped comments and function bodies`**
+  — the other direction of the same gate. A commented-out statement and one at
+  column 0 inside a dollar-quoted body are injected, both naming a role that
+  does not exist, and step 4 must still pass. Without this the fix for the
+  pg_database_owner false positive could have been an over-correction that
+  stopped seeing live statements too.
 
 One caveat recorded honestly: the test cluster starts with
 `max_locks_per_transaction=10` so the lock-exhaustion tests can provoke a real

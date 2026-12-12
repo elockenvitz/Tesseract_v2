@@ -1214,6 +1214,47 @@ try {
      * keeps its CREATE revoked AND the temporary grant is removed from the role
      * sidecar, so nothing covers it. Step 4 must refuse and name the role.
      */
+    /*
+     * The preflight must count only EXECUTABLE statements.
+     *
+     * Its first version scanned every line, so it reported pg_database_owner
+     * as a blocker when the only such statement -- ALTER SCHEMA public OWNER
+     * TO pg_database_owner -- had already been commented out by step 3's own
+     * filter on line 29. A commented-out statement and one inside a
+     * dollar-quoted function body are both injected here, naming a role that
+     * does not exist at all, and step 4 must still pass.
+     */
+    const schemaFile = path.join(e2eWork, 'prod-public-schema.sql')
+    if (existsSync(schemaFile)) {
+      const originalSchema = readFileSync(schemaFile, 'utf8')
+      writeFileSync(schemaFile, originalSchema + [
+        '',
+        '-- stripped by Restore-StagingFromProduction.ps1 (step 5 keeps the existing schema): ALTER SCHEMA public OWNER TO pg_database_owner;',
+        '-- ALTER TABLE public.decoy OWNER TO role_that_does_not_exist;',
+        '',
+        'CREATE FUNCTION public.preflight_decoy() RETURNS void',
+        '    LANGUAGE plpgsql',
+        '    AS $decoy$',
+        'begin',
+        "execute 'noop';",
+        '-- the next line starts at column 0 inside a dollar-quoted body',
+        'ALTER TABLE public.decoy OWNER TO role_that_does_not_exist;',
+        'end',
+        '$decoy$;',
+        '',
+      ].join('\n'))
+      const { ok: okIgn, out: outIgn } = stepOk(4, ['-IAcceptTheReview'])
+      const quiet = okIgn && !/role_that_does_not_exist/.test(outIgn) && !/pg_database_owner/.test(outIgn)
+      const noted = /OWNER TO mention\(s\) are in stripped comments or function bodies/.test(outIgn)
+      const good = quiet && noted
+      const label = 'the preflight ignores OWNER TO in stripped comments and function bodies'
+      results.push({ name: label, ok: good })
+      console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+      console.log(`         step 4 passed=${okIgn}  decoy role never named=${!/role_that_does_not_exist/.test(outIgn)}  pg_database_owner never named=${!/pg_database_owner/.test(outIgn)}`)
+      console.log(`         ${(outIgn.match(/\d+ further OWNER TO mention[^\r\n]*/) ?? ['(no note about ignored mentions)'])[0].trim().slice(0, 130)}`)
+      writeFileSync(schemaFile, originalSchema)
+    }
+
     const roleFile = path.join(e2eWork, 'prod-role.sql')
     if (existsSync(roleFile)) {
       const original = readFileSync(roleFile, 'utf8')
