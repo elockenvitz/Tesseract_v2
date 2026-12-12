@@ -1,4 +1,4 @@
 # Body posted to seed-pilot-data. One JSON object, comments ignored.
 #
-# 2026-12-12: first staging seed. Staging has organizations=0, users=0.
+# 2026-12-12 run 2: first run failed fetching an anon key it did not need.
 {}
