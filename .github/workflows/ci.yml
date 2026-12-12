@@ -60,6 +60,32 @@ jobs:
       # that the display names branch protection requires still exist.
       - run: npm run guard:ci
       - run: npm run guard:holdings
+      # Every relation the frontend queries must exist in production.
+      #
+      # A `.from('name')` naming a relation production does not have is a
+      # PostgREST 42P01 at runtime, for every user, every time. The
+      # committed `src/types/database.ts` covers a small fraction of the 314
+      # relations, so the client's generics degrade to a permissive shape and
+      # the compiler has nothing to object to. Type-checking against the
+      # authoritative schema DOES catch it, and costs about 28 minutes
+      # against 2m20s today. This finds the same class in under a second.
+      #
+      # Runs BEFORE guard:types deliberately: it is fast and it names a
+      # RUNTIME failure, where the step after it is slow and names type debt.
+      #
+      # Two frictions, both stated rather than discovered later:
+      #   - Adding a table to production and querying it in the same change
+      #     needs docs/audit/baselines/production-relations.json refreshed
+      #     too, or this job goes red. The file's header says how.
+      #   - A relation DROPPED from production does NOT fail here, which is
+      #     why the inventory records its capture date and the guard prints
+      #     its age on every run.
+      #
+      # Test files are excluded from the scan. That exclusion is what made
+      # this wireable at all: a test fixture deliberately querying a
+      # misspelled relation is not a runtime path, and reporting it made the
+      # guard permanently red. See the comment in the script.
+      - run: npm run guard:relations
       - run: npm run guard:types
       # And the per-diagnostic guard, which catches what the ceiling above
       # structurally cannot: a NEW diagnostic introduced while unrelated ones
