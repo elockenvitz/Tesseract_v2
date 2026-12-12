@@ -108,6 +108,30 @@ interface PortfolioTeamRow {
   source_team_node_id?: string | null
 }
 
+/*
+ * Transcribed from the live schema, MEASURED on both projects 2026-12-12 via
+ * information_schema.columns, identical on each:
+ *
+ *   id, accepted_trade_id, user_id, content, comment_type, metadata, created_at
+ *
+ * The seeder does not insert into this table; the interface exists because the
+ * TEARDOWN deletes from it, and the teardown named a `created_by` column that
+ * has never existed on either project. There was no declaration here for that
+ * name to disagree with, so nothing caught it. With the row shape declared,
+ * the purge-pair check in
+ * src/lib/security/__tests__/seed-pilot-data-column-agreement.test.ts has
+ * something to verify against.
+ */
+interface AcceptedTradeCommentRow {
+  id?: string
+  accepted_trade_id: string
+  user_id: string
+  content: string
+  comment_type?: string | null
+  metadata?: Record<string, unknown> | null
+  created_at?: string
+}
+
 interface AssetRow {
   id?: string
   symbol: string
@@ -340,6 +364,7 @@ interface PilotTables {
   users: UserRow
   organization_memberships: OrganizationMembershipRow
   portfolio_team: PortfolioTeamRow
+  accepted_trade_comments: AcceptedTradeCommentRow
   assets: AssetRow
   trade_queue_items: TradeQueueItemRow
   trade_labs: TradeLabRow
@@ -1356,7 +1381,26 @@ async function handleCleanup(
     if (error) deleteFailures.push(`${table}.${column}: ${error.message}`)
   }
 
-  await purge('accepted_trade_comments', 'created_by')
+  /*
+   * `user_id`, not `created_by`. accepted_trade_comments has NEVER had a
+   * created_by column -- MEASURED on both projects 2026-12-12, and the
+   * column list is identical on each:
+   *
+   *   id, accepted_trade_id, user_id, content, comment_type, metadata,
+   *   created_at
+   *
+   * So every teardown ever attempted aborted here, on
+   *
+   *   "column accepted_trade_comments.created_by does not exist"
+   *
+   * and removed nothing. The fail-closed design above is what made that
+   * visible rather than silently orphaning rows, and it is also why the bug
+   * could sit here unnoticed: the reset path is not on the happy path.
+   *
+   * The other seven pairs were checked against the live schema at the same
+   * time and are all correct.
+   */
+  await purge('accepted_trade_comments', 'user_id')
   await purge('decision_requests', 'requested_by')
   await purge('accepted_trades', 'accepted_by')
   await purge('lab_variants', 'created_by')
