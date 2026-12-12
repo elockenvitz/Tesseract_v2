@@ -877,8 +877,8 @@ async function handleSeed(
    *
    * What IS done here: this function creates its users through the Admin API,
    * so it owns the invariant and must not assume a trigger ran. The upsert is
-   * idempotent, writes only the two columns handle_new_user() was meant to
-   * write, and leaves an existing row's other columns untouched.
+   * idempotent, writes the identity columns the product reads, and leaves an
+   * existing row's other columns untouched.
    */
   const ensureSeat = async (
     email: string,
@@ -887,9 +887,35 @@ async function handleSeed(
   ): Promise<string> => {
     const userId = await resolveSeat(email, fullName, demoRole)
 
+    /**
+     * The name goes in the profile row, not just the auth metadata.
+     *
+     * resolveSeat sets `full_name` in the Admin API's user_metadata, which is
+     * where auth keeps it. Nothing in the product reads that. Every surface
+     * that renders an author reads public.users.first_name / .last_name --
+     * the dashboard's own query is
+     * `users?select=id,email,first_name,last_name`.
+     *
+     * With those null, the UI falls back to the email local part, so a seeded
+     * demo attributes all of its research and trade ideas to
+     * "demo-pm-456942a9" instead of "Emily Thompson". That is the single most
+     * visible flaw in a recorded demo, and it is a data defect rather than a
+     * rendering one.
+     *
+     * First token is the given name, the remainder the family name, so a
+     * two-part surname survives.
+     */
+    const trimmed = fullName.trim()
+    const split = trimmed.indexOf(' ')
+    const firstName = split === -1 ? trimmed : trimmed.slice(0, split)
+    const lastName = split === -1 ? null : trimmed.slice(split + 1).trim() || null
+
     const { error: profileErr } = await admin
       .from('users')
-      .upsert({ id: userId, email }, { onConflict: 'id' })
+      .upsert(
+        { id: userId, email, first_name: firstName, last_name: lastName },
+        { onConflict: 'id' },
+      )
     if (profileErr) {
       throw new Error(
         `Created the ${demoRole} seat but could not write its public.users row: `

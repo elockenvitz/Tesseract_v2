@@ -650,16 +650,456 @@ async function backfillSeatProfiles(organizationId) {
   const missing = seats.filter((u) => !have.has(u.id))
   if (missing.length === 0) return 0
 
-  // Exactly the columns handle_new_user() was meant to write.
-  const { error: insErr } = await admin
-    .from('users')
-    .insert(missing.map((u) => ({ id: u.id, email: u.email })))
+  // Identity columns, names included. Auth keeps the name in user_metadata
+  // as `full_name`, and nothing in the product reads that -- every surface
+  // rendering an author reads public.users.first_name / .last_name. Leaving
+  // them null makes the UI fall back to the email local part, so the demo
+  // attributes its research to "demo-pm-456942a9" rather than to
+  // "Emily Thompson".
+  const { error: insErr } = await admin.from('users').insert(
+    missing.map((u) => {
+      const full = (u.user_metadata?.full_name ?? '').trim()
+      const cut = full.indexOf(' ')
+      return {
+        id: u.id,
+        email: u.email,
+        first_name: full ? (cut === -1 ? full : full.slice(0, cut)) : null,
+        last_name: cut === -1 ? null : full.slice(cut + 1).trim() || null,
+      }
+    }),
+  )
   if (insErr) {
     console.log(`  (could not backfill profile rows: ${insErr.message})`)
     return 0
   }
   console.log(`  backfilled ${missing.length} demo seat profile row(s)`)
   return missing.length
+}
+
+/**
+ * Repair seat names on rows that already exist.
+ *
+ * backfillSeatProfiles only INSERTS the rows that are missing. The three
+ * seats were created by an earlier run that wrote `{id, email}` and nothing
+ * else, and they cannot be deleted and recreated -- auth deletion is blocked
+ * by 60+ non-cascading foreign keys to auth.users. So an idempotent repair
+ * is the only way those rows ever get a name.
+ *
+ * Writes a name only where one is absent, so a name edited in the app is
+ * never overwritten by a reseed.
+ */
+async function repairSeatNames(organizationId) {
+  const { data: page, error: listErr } = await admin.auth.admin.listUsers({
+    page: 1,
+    perPage: 200,
+  })
+  if (listErr) {
+    console.log(`  (could not list auth users: ${listErr.message})`)
+    return 0
+  }
+
+  const seats = (page?.users ?? []).filter(
+    (u) =>
+      u.app_metadata?.is_demo_user === true &&
+      u.app_metadata?.demo_org_id === organizationId,
+  )
+  if (seats.length === 0) return 0
+
+  const { data: rows, error: readErr } = await admin
+    .from('users')
+    .select('id, first_name, last_name')
+    .in('id', seats.map((u) => u.id))
+  if (readErr) {
+    console.log(`  (could not read seat profile rows: ${readErr.message})`)
+    return 0
+  }
+
+  const nameless = new Set(
+    (rows ?? []).filter((r) => !r.first_name && !r.last_name).map((r) => r.id),
+  )
+  let repaired = 0
+  for (const u of seats) {
+    if (!nameless.has(u.id)) continue
+    const full = (u.user_metadata?.full_name ?? '').trim()
+    if (!full) continue
+    const cut = full.indexOf(' ')
+    const { error: updErr } = await admin
+      .from('users')
+      .update({
+        first_name: cut === -1 ? full : full.slice(0, cut),
+        last_name: cut === -1 ? null : full.slice(cut + 1).trim() || null,
+      })
+      .eq('id', u.id)
+    if (updErr) {
+      console.log(`  (could not name seat ${u.id}: ${updErr.message})`)
+      continue
+    }
+    repaired += 1
+  }
+
+  // Read back rather than trust the update count.
+  const { data: after } = await admin
+    .from('users')
+    .select('id, first_name')
+    .in('id', seats.map((u) => u.id))
+  const stillNameless = (after ?? []).filter((r) => !r.first_name).length
+  console.log(
+    `  seat names: ${repaired} repaired, ${stillNameless} still without a first name`,
+  )
+  if (stillNameless > 0) {
+    fail(
+      `${stillNameless} demo seat(s) have no first_name after the repair. Every card `
+      + `in the app would be attributed to an email local part.`,
+    )
+  }
+  return repaired
+}
+
+/**
+ * Put the platform admin on the portfolio's team.
+ *
+ * The three demo seats get portfolio_team rows from the seeder. The founder's
+ * own account does not, so reviewing the demo as themselves shows an org with
+ * a portfolio they are not on.
+ *
+ * Written to BOTH membership tables, because the product reads both and they
+ * disagree. SimulationPage decides execute authority as
+ *
+ *   portfolio_team.role in ('pm','portfolio manager')
+ *   OR portfolio_memberships.is_portfolio_manager
+ *   OR is_active_org_admin_of_current_org()
+ *
+ * so writing one and not the other leaves a half-provisioned account whose
+ * rights depend on which surface is asked. The admin already qualifies by the
+ * third arm; these rows make the first two agree with it.
+ *
+ * Role 'pm' is deliberate: it is the only role with execute authority, and
+ * this account exists to review every path. It does mean the founder appears
+ * in on-screen team lists alongside the three personas.
+ */
+async function ensureAdminOnPortfolioTeam(organizationId, portfolioId) {
+  /**
+   * Check-then-insert, not upsert.
+   *
+   * portfolio_team has no unique constraint on (portfolio_id, user_id). Its
+   * only unique index is
+   *
+   *   (portfolio_id, user_id, role, COALESCE(focus, ''))
+   *
+   * PostgREST cannot name a COALESCE expression as a conflict target, so an
+   * upsert here fails with 42P10 rather than being idempotent. The index also
+   * permits one user under two different roles on the same portfolio, so
+   * "already on this team" has to be asked as (portfolio_id, user_id) and not
+   * left to the constraint.
+   */
+  const { data: existingTeam, error: teamReadErr } = await admin
+    .from('portfolio_team')
+    .select('id, role')
+    .eq('portfolio_id', portfolioId)
+    .eq('user_id', adminUserId)
+  if (teamReadErr) {
+    console.log(`  (could not read portfolio_team: ${teamReadErr.message})`)
+  } else if ((existingTeam ?? []).length === 0) {
+    const { error: teamErr } = await admin
+      .from('portfolio_team')
+      .insert({ portfolio_id: portfolioId, user_id: adminUserId, role: 'pm' })
+    if (teamErr) {
+      console.log(`  (could not add admin to portfolio_team: ${teamErr.message})`)
+    }
+  }
+
+  const { error: memErr2 } = await admin
+    .from('portfolio_memberships')
+    .upsert(
+      {
+        portfolio_id: portfolioId,
+        user_id: adminUserId,
+        is_portfolio_manager: true,
+        title: 'Portfolio Manager',
+        access_permissions: {
+          can_view: true,
+          can_edit: true,
+          can_trade: true,
+          can_manage: true,
+        },
+      },
+      { onConflict: 'portfolio_id,user_id' },
+    )
+  if (memErr2) {
+    console.log(`  (could not add admin to portfolio_memberships: ${memErr2.message})`)
+  }
+
+  // Read back. A silent upsert failure here is the difference between the
+  // founder seeing the book and seeing an empty org.
+  const [{ count: teamCount }, { count: memCount }] = await Promise.all([
+    admin.from('portfolio_team').select('*', { count: 'exact', head: true })
+      .eq('portfolio_id', portfolioId).eq('user_id', adminUserId),
+    admin.from('portfolio_memberships').select('*', { count: 'exact', head: true })
+      .eq('portfolio_id', portfolioId).eq('user_id', adminUserId),
+  ])
+  console.log(
+    `  admin on portfolio team: portfolio_team=${teamCount ?? 0}, portfolio_memberships=${memCount ?? 0}`,
+  )
+  if (!teamCount) {
+    fail('The platform admin is not on the portfolio team after the upsert.')
+  }
+}
+
+/**
+ * Entitle ACT AI for this organization only, and leave it SWITCHED OFF.
+ *
+ * Two separate reasons for the two halves of that.
+ *
+ * Scope: a platform-wide switch is how this codebase previously entitled
+ * every organization at once. `organization_ai_entitlements` is keyed by
+ * organization_id, so the row is written for the demo org and for nothing
+ * else. Staging has two orgs and the second (Kestrel, the cross-tenant
+ * fixture) is deliberately left unentitled -- that asymmetry is itself a
+ * tenant-isolation test.
+ *
+ * Off: every ACT AI request bills a real Anthropic API call. The budget is
+ * the founder's to approve, so the row lands with platform_ai_enabled false
+ * and a deliberately small cap. Enabling it is then one boolean, not a
+ * seeding run.
+ *
+ * platform_ai_config mirrors production's values (read by read-only query on
+ * 2026-12-12: anthropic / claude-sonnet-5-5, allow_byok true, 100 daily and
+ * 2000 monthly requests, 500k daily tokens per user, 4096 max tokens per
+ * request) EXCEPT the money, which is cut to a staging-sized figure.
+ */
+const STAGING_AI_MONTHLY_BUDGET_USD = 5
+const STAGING_AI_MONTHLY_REQUESTS = 200
+
+async function ensureAiEntitlement(organizationId) {
+  const { count: platformRows } = await admin
+    .from('platform_ai_config')
+    .select('*', { count: 'exact', head: true })
+
+  if (!platformRows) {
+    const { error: pErr } = await admin.from('platform_ai_config').insert({
+      platform_ai_enabled: true,
+      platform_provider: 'anthropic',
+      platform_model: 'claude-sonnet-5-5',
+      allow_byok: true,
+      daily_request_limit: 100,
+      monthly_request_limit: STAGING_AI_MONTHLY_REQUESTS,
+      daily_token_limit_per_user: 500000,
+      monthly_budget_usd_per_user: STAGING_AI_MONTHLY_BUDGET_USD,
+      max_tokens_per_request: 4096,
+      platform_model_allowlist: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+      default_org_monthly_budget_usd: STAGING_AI_MONTHLY_BUDGET_USD,
+    })
+    if (pErr) {
+      console.log(`  (could not write platform_ai_config: ${pErr.message})`)
+    } else {
+      console.log('  platform_ai_config created (staging-sized budgets)')
+    }
+  } else {
+    console.log(`  platform_ai_config already present (${platformRows} row(s)), left alone`)
+  }
+
+  const { error: eErr } = await admin.from('organization_ai_entitlements').upsert(
+    {
+      organization_id: organizationId,
+      // OFF until the budget is approved. One boolean away from on.
+      platform_ai_enabled: false,
+      monthly_budget_usd: STAGING_AI_MONTHLY_BUDGET_USD,
+      monthly_request_limit: STAGING_AI_MONTHLY_REQUESTS,
+      model_allowlist: ['claude-haiku-5-5', 'claude-sonnet-5-5'],
+      notes:
+        'Staging demo org. Illustrative environment. Entitlement seeded disabled; '
+        + 'enable only after the AI testing budget is approved.',
+    },
+    { onConflict: 'organization_id' },
+  )
+  if (eErr) {
+    console.log(`  (could not write organization_ai_entitlements: ${eErr.message})`)
+    return
+  }
+
+  const { data: ents } = await admin
+    .from('organization_ai_entitlements')
+    .select('organization_id, platform_ai_enabled, monthly_budget_usd')
+  const enabled = (ents ?? []).filter((e) => e.platform_ai_enabled).length
+  console.log(
+    `  org AI entitlements: ${(ents ?? []).length} row(s), ${enabled} enabled`
+    + ` (expected 0 until the budget is approved)`,
+  )
+  if (enabled > 0) {
+    fail(
+      'An organization AI entitlement is enabled. No ACT AI request may bill before '
+      + 'the budget is approved.',
+    )
+  }
+}
+
+/**
+ * Build the demo book: 20 positions with a real cost basis and a real mark.
+ *
+ * Reads scripts/staging/holdings-book.json, whose `_provenance` block records
+ * where every price came from. The positions, share counts and weights are
+ * invented; the prices are production's own closes from
+ * public.price_history_cache, source yahoo_chart_v8, and nothing is
+ * interpolated.
+ *
+ * Three tables, each to the convention production actually uses:
+ *
+ *   portfolio_holdings             the current book. `price` and `cost` are
+ *                                  EQUAL on every production row and both
+ *                                  hold the COST BASIS per share -- market
+ *                                  value is resolved by the price authority,
+ *                                  not from this table. `date` is the
+ *                                  snapshot date, and the table carries one
+ *                                  row per (portfolio, asset, date).
+ *   portfolio_holdings_snapshots   the as-of record, carrying the total and
+ *                                  the illustrative-data marker.
+ *   portfolio_holdings_positions   the snapshot's lines, where `price` IS
+ *                                  the mark and cost_basis is separate.
+ *
+ * Why not `|| 0` anywhere: the ingest contract rejects a priceless row rather
+ * than writing a zero-valued holding, because a zero mark contributes nothing
+ * to market value and shows a 100% loss against any target. Every row here
+ * has a real price, and a symbol that cannot be resolved to an asset is
+ * reported and counted, never silently dropped.
+ */
+async function ensureHoldingsBook(organizationId, portfolioId) {
+  const raw = JSON.parse(
+    await readFile(new URL('./holdings-book.json', import.meta.url), 'utf8'),
+  )
+  const snapshotDate = raw.snapshot_date
+  const totalPortfolioValue = raw.total_market_value_usd
+  const specs = raw.positions
+
+  // Resolve symbols to assets, and take the sector from the asset row so the
+  // position's sector is the universe's own, not a second opinion.
+  const symbols = specs.map((p) => p.symbol)
+  const { data: assetRows, error: aErr } = await admin
+    .from('assets')
+    .select('id, symbol, sector')
+    .in('symbol', symbols)
+  if (aErr) fail(`Could not read assets for the holdings book: ${aErr.message}`)
+
+  const bySymbol = new Map((assetRows ?? []).map((a) => [a.symbol, a]))
+  const unresolved = symbols.filter((s) => !bySymbol.has(s))
+  if (unresolved.length > 0) {
+    fail(
+      `${unresolved.length} holdings symbol(s) have no asset row: ${unresolved.join(', ')}. `
+      + 'Run ensureAssetUniverse first; a missing asset would otherwise become a dropped position.',
+    )
+  }
+
+  // Share counts from the documented formula, then the realised weight.
+  const lines = specs.map((p) => {
+    const shares = Math.round((p.target_weight_pct / 100) * totalPortfolioValue / p.last_close)
+    const marketValue = Number((shares * p.last_close).toFixed(2))
+    return {
+      ...p,
+      asset: bySymbol.get(p.symbol),
+      shares,
+      marketValue,
+      weightPct: Number(((marketValue / totalPortfolioValue) * 100).toFixed(4)),
+    }
+  })
+
+  // A share count rounded to a whole share moves the weight slightly. Prove
+  // the drift is immaterial rather than assuming rounding is harmless.
+  const drifted = lines.filter((l) => Math.abs(l.weightPct - l.target_weight_pct) > 0.15)
+  if (drifted.length > 0) {
+    fail(
+      'Rounding moved a position weight more than 0.15pp from target: '
+      + drifted.map((l) => `${l.symbol} ${l.weightPct} vs ${l.target_weight_pct}`).join('; '),
+    )
+  }
+
+  const equityValue = Number(lines.reduce((s, l) => s + l.marketValue, 0).toFixed(2))
+  const costValue = Number(lines.reduce((s, l) => s + l.shares * l.cost, 0).toFixed(2))
+
+  // Idempotent: clear this portfolio's book for this snapshot date, then
+  // write it. Scoped to the one portfolio and the one date.
+  await admin.from('portfolio_holdings').delete()
+    .eq('portfolio_id', portfolioId).eq('date', snapshotDate)
+  const { data: oldSnaps } = await admin
+    .from('portfolio_holdings_snapshots')
+    .select('id')
+    .eq('portfolio_id', portfolioId)
+    .eq('snapshot_date', snapshotDate)
+  for (const s of oldSnaps ?? []) {
+    await admin.from('portfolio_holdings_positions').delete().eq('snapshot_id', s.id)
+  }
+  await admin.from('portfolio_holdings_snapshots').delete()
+    .eq('portfolio_id', portfolioId).eq('snapshot_date', snapshotDate)
+
+  const { data: snapshot, error: sErr } = await admin
+    .from('portfolio_holdings_snapshots')
+    .insert({
+      portfolio_id: portfolioId,
+      organization_id: organizationId,
+      snapshot_date: snapshotDate,
+      source: 'staging_demo_seed',
+      total_market_value: equityValue,
+      total_positions: lines.length,
+      uploaded_by: adminUserId,
+      notes:
+        'ILLUSTRATIVE DEMO DATA. Positions, share counts and weights are synthetic. '
+        + 'Prices are real closes from production price_history_cache (source '
+        + `yahoo_chart_v8): each cost basis is the actual close on its acquisition `
+        + `date, each mark the close of ${snapshotDate}. Equity market value `
+        + `${equityValue.toFixed(2)} against a ${totalPortfolioValue} fund; the `
+        + 'remainder is cash and is not represented as a position.',
+    })
+    .select('id')
+    .single()
+  if (sErr) fail(`Could not create the holdings snapshot: ${sErr.message}`)
+
+  const { error: posErr } = await admin.from('portfolio_holdings_positions').insert(
+    lines.map((l) => ({
+      snapshot_id: snapshot.id,
+      portfolio_id: portfolioId,
+      organization_id: organizationId,
+      asset_id: l.asset.id,
+      symbol: l.symbol,
+      shares: l.shares,
+      // In THIS table price is the mark and cost_basis is separate.
+      price: l.last_close,
+      market_value: l.marketValue,
+      cost_basis: l.cost,
+      weight_pct: l.weightPct,
+      sector: l.asset.sector ?? null,
+    })),
+  )
+  if (posErr) fail(`Could not write snapshot positions: ${posErr.message}`)
+
+  const { error: hErr } = await admin.from('portfolio_holdings').insert(
+    lines.map((l) => ({
+      portfolio_id: portfolioId,
+      asset_id: l.asset.id,
+      shares: l.shares,
+      // Production writes the cost basis to BOTH columns. Mirrored here
+      // rather than guessing that `price` means the mark.
+      price: l.cost,
+      cost: l.cost,
+      date: snapshotDate,
+      created_by: adminUserId,
+    })),
+  )
+  if (hErr) fail(`Could not write the current book: ${hErr.message}`)
+
+  // Read the counts back from the database rather than trusting the inserts.
+  const [{ count: holdCount }, { count: posCount }] = await Promise.all([
+    admin.from('portfolio_holdings').select('*', { count: 'exact', head: true })
+      .eq('portfolio_id', portfolioId).eq('date', snapshotDate),
+    admin.from('portfolio_holdings_positions').select('*', { count: 'exact', head: true })
+      .eq('snapshot_id', snapshot.id),
+  ])
+  console.log(
+    `  holdings book: ${holdCount ?? 0} current rows, ${posCount ?? 0} snapshot positions,`
+    + ` market ${(equityValue / 1e6).toFixed(1)}m vs cost ${(costValue / 1e6).toFixed(1)}m`,
+  )
+  if (holdCount !== lines.length || posCount !== lines.length) {
+    fail(
+      `Expected ${lines.length} rows in each holdings table, got ${holdCount} and ${posCount}.`,
+    )
+  }
 }
 
 // ── 8. Call the seeder ───────────────────────────────────────────────────
@@ -677,6 +1117,10 @@ console.log(`  body keys: [${Object.keys(body).join(', ')}]`)
 await ensureAssetUniverse()
 await ensureDefaultScenarios()
 await backfillSeatProfiles(body.organization_id)
+await repairSeatNames(body.organization_id)
+await ensureAdminOnPortfolioTeam(body.organization_id, body.portfolio_id)
+await ensureAiEntitlement(body.organization_id)
+await ensureHoldingsBook(body.organization_id, body.portfolio_id)
 
 const callSeeder = () =>
   fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {

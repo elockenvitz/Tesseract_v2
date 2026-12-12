@@ -1,0 +1,38 @@
+{
+  "_provenance": {
+    "what": "The Brightwater Global Equity demo book: 20 positions with a real cost basis and a real current mark.",
+    "illustrative": "Synthetic portfolio. The POSITIONS, SHARE COUNTS and WEIGHTS are invented for demonstration. The PRICES are not.",
+    "price_source": "public.price_history_cache on production (wfcebeagznzgeuyysbnt), read by read-only query on 2026-12-12. Every close carries source 'yahoo_chart_v8'.",
+    "cost_basis": "Each position's `cost` is the actual closing price of that symbol on `acquired_on` -- a real trading day, chosen per symbol so it falls inside the price history that exists for it. Nothing is interpolated, averaged or invented.",
+    "current_mark": "`last_close` is the latest close in the cache, 2026-12-11 for every symbol.",
+    "why_dates_differ": "The cache does not reach equally far back for every name (AAPL to 2024-11-19, MSFT to 2025-05-21, ASML and TSM only to 2025-12-01). Acquisition dates were chosen per symbol to land on a date that exists rather than taking a price from the wrong day or falling back silently to the earliest available row.",
+    "total_market_value_usd": 250000000,
+    "weights": "target_weight_pct is the intended share of the 250m market value. Share counts are derived at seed time as round(target_weight_pct / 100 * 250000000 / last_close), then the realised weights are asserted to be within 0.15pp of target.",
+    "p_and_l": "Deliberately mixed. Eight positions are underwater (ASML -34%, NFLX -36%, NVDA -32%, TSM -31%, UNH -18%, MSFT -12%, META -7%, JPM -4%) because a book where every name is up does not look like a real one, and because the product's own loss and review surfaces need losing positions to have anything to show.",
+    "table_convention": "On production, portfolio_holdings.price and .cost are equal on every row and both hold the COST BASIS per share. Market value is resolved by the price authority, not from this table. portfolio_holdings.date is the snapshot date, not the acquisition date, and the table carries one row per (portfolio, asset, date). The acquisition date therefore lives only here, in the fixture."
+  },
+  "snapshot_date": "2026-12-11",
+  "total_market_value_usd": 250000000,
+  "positions": [
+    { "symbol": "MSFT",  "target_weight_pct": 9.0, "acquired_on": "2025-06-30", "cost": 497.41,  "last_close": 439.91 },
+    { "symbol": "AAPL",  "target_weight_pct": 7.5, "acquired_on": "2024-12-31", "cost": 250.42,  "last_close": 338.65 },
+    { "symbol": "NVDA",  "target_weight_pct": 7.0, "acquired_on": "2025-12-31", "cost": 186.50,  "last_close": 127.53 },
+    { "symbol": "AMZN",  "target_weight_pct": 6.5, "acquired_on": "2025-09-30", "cost": 219.57,  "last_close": 252.39 },
+    { "symbol": "GOOGL", "target_weight_pct": 6.5, "acquired_on": "2025-09-30", "cost": 243.10,  "last_close": 268.85 },
+    { "symbol": "LLY",   "target_weight_pct": 6.0, "acquired_on": "2025-12-31", "cost": 1074.68, "last_close": 1374.86 },
+    { "symbol": "META",  "target_weight_pct": 5.0, "acquired_on": "2025-06-30", "cost": 738.09,  "last_close": 687.34 },
+    { "symbol": "JPM",   "target_weight_pct": 5.0, "acquired_on": "2025-09-30", "cost": 315.43,  "last_close": 302.90 },
+    { "symbol": "V",     "target_weight_pct": 5.0, "acquired_on": "2025-12-31", "cost": 350.71,  "last_close": 429.40 },
+    { "symbol": "AVGO",  "target_weight_pct": 4.5, "acquired_on": "2025-09-30", "cost": 329.91,  "last_close": 350.80 },
+    { "symbol": "COST",  "target_weight_pct": 4.5, "acquired_on": "2026-03-31", "cost": 996.43,  "last_close": 1048.88 },
+    { "symbol": "TSM",   "target_weight_pct": 4.5, "acquired_on": "2026-06-30", "cost": 477.57,  "last_close": 330.97 },
+    { "symbol": "CAT",   "target_weight_pct": 3.5, "acquired_on": "2025-06-30", "cost": 388.21,  "last_close": 530.00 },
+    { "symbol": "HD",    "target_weight_pct": 3.5, "acquired_on": "2026-03-31", "cost": 328.89,  "last_close": 346.02 },
+    { "symbol": "PG",    "target_weight_pct": 3.5, "acquired_on": "2025-12-31", "cost": 143.31,  "last_close": 173.06 },
+    { "symbol": "UNH",   "target_weight_pct": 3.5, "acquired_on": "2026-06-30", "cost": 415.63,  "last_close": 341.69 },
+    { "symbol": "ASML",  "target_weight_pct": 3.0, "acquired_on": "2026-06-30", "cost": 1989.44, "last_close": 1313.11 },
+    { "symbol": "LIN",   "target_weight_pct": 3.0, "acquired_on": "2026-03-31", "cost": 495.76,  "last_close": 504.56 },
+    { "symbol": "NFLX",  "target_weight_pct": 2.5, "acquired_on": "2026-03-31", "cost": 96.15,   "last_close": 61.89 },
+    { "symbol": "SHW",   "target_weight_pct": 2.5, "acquired_on": "2026-09-30", "cost": 323.27,  "last_close": 351.96 }
+  ]
+}
