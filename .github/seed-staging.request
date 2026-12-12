@@ -1,6 +1,6 @@
 # Body posted to seed-pilot-data. One JSON object, comments ignored.
 #
-# organization_id is supplied by the script from the provisioned tenant.
+# organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 5: apikey and Authorization separated.
+# 2026-12-12 run 6: a portfolio exists in each tenant.
 {}
