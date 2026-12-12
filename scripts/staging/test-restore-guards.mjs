@@ -200,16 +200,20 @@ function buildFixture(db, { ledgerRows, assets, prices, marketDataCache, tables 
   // Filler tables so the "far fewer tables than measured" threshold can be
   // exercised from both sides.
   if (tables > 0) {
-    psqlAdmin(db, `
-      do $$ begin
-        for i in 1..${tables} loop
-          execute format('create table public.filler_%s (id int primary key)', i);
-          execute format('alter table public.filler_%s enable row level security', i);
-          execute format('create policy p_%s on public.filler_%s for select to authenticated using (true)', i, i);
-          execute format('create policy q_%s on public.filler_%s for insert to authenticated with check (true)', i, i);
-          execute format('create policy r_%s on public.filler_%s for update to authenticated using (true)', i, i);
-        end loop;
-      end $$;`)
+    const STEP = 20
+    for (let from = 1; from <= tables; from += STEP) {
+      const to = Math.min(from + STEP - 1, tables)
+      psqlAdmin(db, `
+        do $$ begin
+          for i in ${from}..${to} loop
+            execute format('create table public.filler_%s (id int primary key)', i);
+            execute format('alter table public.filler_%s enable row level security', i);
+            execute format('create policy p_%s on public.filler_%s for select to authenticated using (true)', i, i);
+            execute format('create policy q_%s on public.filler_%s for insert to authenticated with check (true)', i, i);
+            execute format('create policy r_%s on public.filler_%s for update to authenticated using (true)', i, i);
+          end loop;
+        end $$;`)
+    }
   }
 
   // Default privileges on public, so the reset script's "did they change?"
@@ -233,7 +237,16 @@ try {
   console.log(`work directories under ${WORK}\n`)
 
   execFileSync(bin('initdb'), ['-D', DATA, '-U', 'postgres', '--auth=trust', '-E', 'UTF8'], { stdio: 'ignore' })
-  execFileSync(bin('pg_ctl'), ['-D', DATA, '-o', `-p ${PORT} -h 127.0.0.1`, '-l', path.join(DATA, 'log'), 'start'], { stdio: 'ignore' })
+  /*
+   * A DELIBERATELY TINY LOCK TABLE: max_locks_per_transaction=10 with
+   * max_connections=10 gives ~100 lock slots, against Supabase's few
+   * thousand. Without this the local cluster has so much headroom that the
+   * `out of shared memory` failure cannot be reproduced, and the batching fix
+   * would be untestable -- a gate that cannot observe its own failure mode.
+   */
+  execFileSync(bin('pg_ctl'), ['-D', DATA,
+    '-o', `-p ${PORT} -h 127.0.0.1 -c max_locks_per_transaction=10 -c max_connections=10`,
+    '-l', path.join(DATA, 'log'), 'start'], { stdio: 'ignore' })
 
   console.log('fixtures')
   // Login roles named exactly as the Supabase session pooler names them, so a
@@ -597,6 +610,139 @@ try {
     const good = r.status !== 0 || r2.status !== 0
     results.push({ name: 'a truncated archive is rejected by the read-back', ok: good })
     console.log(`${good ? '  ok  ' : '  FAIL'} a truncated archive is rejected by the read-back (--list=${r.status}, full read=${r2.status})`)
+  }
+
+  /*
+   * ── Lock exhaustion, reproduced and then fixed ────────────────────────
+   *
+   * Step 5 died on 2026-12-12 with `out of shared memory / increase
+   * max_locks_per_transaction` on the 205th DROP TABLE, because every drop
+   * sat in one transaction and a lock is held until that transaction ends.
+   *
+   * These two cases are the gate proving its own failure mode: the SAME drop
+   * work, in one transaction versus committed in batches, against a cluster
+   * configured with ~100 lock slots. If the first arm ever stops failing, the
+   * second arm has stopped being evidence.
+   */
+  console.log('\nlock exhaustion: one transaction vs batched commits')
+
+  const LOCK_DB = 'locktest'
+  execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', LOCK_DB],
+    { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
+  // Wide enough that each DROP ... CASCADE needs several locks: a primary key,
+  // two more indexes, a policy and a foreign key to the previous table.
+  psqlAdmin(LOCK_DB, `
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname='authenticated') then create role authenticated nologin; end if;
+    end $$;`)
+  for (let from = 1; from <= 120; from += 15) {
+    const to = Math.min(from + 14, 120)
+    psqlAdmin(LOCK_DB, `
+      do $$
+      begin
+        for i in ${from}..${to} loop
+          execute format('create table public.lk_%s (id int primary key, a text, b text, prev int)', i);
+          execute format('create index lk_%s_a on public.lk_%s (a)', i, i);
+          execute format('create index lk_%s_b on public.lk_%s (b)', i, i);
+          execute format('alter table public.lk_%s enable row level security', i);
+          execute format('create policy p_%s on public.lk_%s for select to authenticated using (true)', i, i);
+          if i > 1 then
+            execute format('alter table public.lk_%s add constraint lk_%s_prev_fk foreign key (prev) references public.lk_%s(id)', i, i, i - 1);
+          end if;
+        end loop;
+      end $$;`)
+  }
+  const lkBefore = Number((psqlAdmin(LOCK_DB,
+    `select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+     where n.nspname='public' and c.relkind='r'`).match(/\d+/) ?? [0])[0])
+
+  const runDrop = (sql) => {
+    const f = path.join(WORK, `drop-${Math.random().toString(36).slice(2)}.sql`)
+    writeFileSync(f, sql)
+    const r = spawnSync(bin('psql'), [
+      '-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', '-d', LOCK_DB,
+      '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', f,
+    ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: 'postgres' } })
+    return { status: r.status, err: (r.stderr ?? '') + (r.stdout ?? '') }
+  }
+  const remaining = () => Number((psqlAdmin(LOCK_DB,
+    `select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+     where n.nspname='public' and c.relkind='r'`).match(/\d+/) ?? [0])[0])
+
+  {
+    // ARM 1: the old shape. One transaction, no commits. Must exhaust locks.
+    const r = runDrop(`
+      begin;
+      do $d$
+      declare r record;
+      begin
+        for r in select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                 where n.nspname='public' and c.relkind='r' loop
+          execute format('drop table if exists public.%I cascade', r.relname);
+        end loop;
+      end $d$;
+      commit;`)
+    const exhausted = r.status !== 0 && /out of shared memory|max_locks_per_transaction/i.test(r.err)
+    const nothingDropped = remaining() === lkBefore
+    const good = exhausted && nothingDropped
+    const label = 'ONE transaction exhausts the lock table, and rolls everything back'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    console.log(`         exit=${r.status} tables ${lkBefore} -> ${remaining()}  (rollback left them all in place)`)
+    if (!exhausted) console.log(`         expected lock exhaustion, got: ${r.err.replace(/\s+/g, ' ').slice(0, 200)}`)
+  }
+  {
+    // ARM 2: the shipped file, against the same tables that just defeated
+    // arm 1. Must succeed.
+    const r = spawnSync(bin('psql'), [
+      '-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', '-d', LOCK_DB,
+      '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', path.join(HERE, 'reset-staging-public.sql'),
+    ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: PW, PGOPTIONS: '-c tq.reset_batch=10' } })
+    const out = (r.stdout ?? '') + (r.stderr ?? '')
+    const left = remaining()
+    const committed = /commit\(s\)/.test(out)
+    const good = r.status === 0 && left === 0 && committed
+    const label = 'the shipped batched reset empties the SAME schema that defeated one transaction'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    console.log(`         exit=${r.status} tables ${lkBefore} -> ${left}`)
+    const note = out.split(/\r?\n/).find(l => /dropped: /.test(l))
+    if (note) console.log(`         ${note.trim().slice(0, 160)}`)
+    if (!good) console.log(`         ${out.replace(/\s+/g, ' ').slice(0, 500)}`)
+  }
+  {
+    // Resumability: run it again on the now-empty schema. It must exit 0 and
+    // say so, because a half-finished reset is recovered by repeating it.
+    const r = spawnSync(bin('psql'), [
+      '-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', '-d', LOCK_DB,
+      '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', path.join(HERE, 'reset-staging-public.sql'),
+    ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: PW } })
+    const out = (r.stdout ?? '') + (r.stderr ?? '')
+    const good = r.status === 0 && /RESUMED or repeated run/.test(out)
+    results.push({ name: 'the reset is idempotent: a second run exits 0 and says it is a repeat', ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} the reset is idempotent: a second run exits 0 and says it is a repeat`)
+    if (!good) console.log(`         exit=${r.status} ${out.replace(/\s+/g, ' ').slice(0, 300)}`)
+  }
+  {
+    // And the identity guard still bites on a partially emptied database:
+    // a ledger present with production's row count must still refuse, even
+    // though public is now empty and the row-count tells cannot be read.
+    psqlAdmin(LOCK_DB, `
+      create schema if not exists supabase_migrations;
+      create table if not exists supabase_migrations.schema_migrations (version text primary key);
+      insert into supabase_migrations.schema_migrations (version)
+        select to_char(20250000000000::bigint + i, 'FM99999999999999')
+        from generate_series(1, 830) i on conflict do nothing;`)
+    const r = spawnSync(bin('psql'), [
+      '-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', '-d', LOCK_DB,
+      '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', path.join(HERE, 'reset-staging-public.sql'),
+    ], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: PW, PGOPTIONS: '-c tq.allow_populated=1' } })
+    const out = (r.stdout ?? '') + (r.stderr ?? '')
+    const good = r.status !== 0 && /migration-ledger rows/.test(out)
+    const label = 'on an EMPTY public the ledger refusal still fires, allow_populated notwithstanding'
+    results.push({ name: label, ok: good })
+    console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+    if (!good) console.log(`         exit=${r.status} ${out.replace(/\s+/g, ' ').slice(0, 300)}`)
   }
 
   console.log('\nverify-parity.sql')

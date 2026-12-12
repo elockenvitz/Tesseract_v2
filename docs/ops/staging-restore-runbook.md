@@ -25,7 +25,7 @@ $env:TQ_STAGING_DB_URL = '<staging session-pooler URI>'
 .\Restore-StagingFromProduction.ps1 -Step 3   # export prod schema     read-only on prod
 .\Restore-StagingFromProduction.ps1 -Step 4   # review                 read-only
 .\Restore-StagingFromProduction.ps1 -Step 4 -IAcceptTheReview
-.\Restore-StagingFromProduction.ps1 -Step 5 -AllowPopulated   # DESTRUCTIVE (staging)
+.\Restore-StagingFromProduction.ps1 -Step 5 -AllowPopulated   # DESTRUCTIVE (staging), resumable
 .\Restore-StagingFromProduction.ps1 -Step 6   # prove parity           read-only
 .\Restore-StagingFromProduction.ps1 -Step 7   # staging-only migrations
 ```
@@ -191,18 +191,98 @@ it.
 
 ### Step 5 -- reset and restore (the destructive one)
 
+#### Why this step was rewritten on 2026-12-12 (second time)
+
+The first attempt died on the 205th table:
+
+```
+ERROR: out of shared memory
+HINT:  You might need to increase "max_locks_per_transaction".
+CONTEXT: SQL statement "drop table if exists public.list_tags cascade"
+```
+
+`DROP TABLE ... CASCADE` takes a lock on the table and on every dependent
+object (indexes, constraints, policies, the toast table, owned sequences), and
+a lock is held until its transaction ends. The reset wrapped all 286 tables in
+one `begin; ... commit;`, so it asked for thousands of simultaneous locks. The
+shared lock table is sized at
+`max_locks_per_transaction * (max_connections + max_prepared_transactions)` and
+is shared with every other session on the instance. Raising it needs a server
+configuration change and a restart.
+
+**Nothing was lost.** The whole drop ran inside one `DO` block, which is a
+single statement, so Postgres rolled all of it back. Verified by read-only
+query immediately afterwards: 286 tables, 3,405 columns, 897 policies, 349
+functions, 9 views, 53 types, 3 default-ACL entries, `list_tags` present, 10
+assets, 3 organizations, 1 auth user, 2 `auth.users` triggers -- every number
+identical to the pre-reset baseline.
+
+The fix is **not** a bigger lock table. The transaction did not need to be that
+large. Drops now commit every `-ResetBatch` objects (default 20), so locks are
+released as it goes and peak usage stays flat no matter how many objects there
+are.
+
+What that gives up is atomicity. It is paid for with **resumability**: the
+reset is idempotent, tolerates a partially emptied schema, and finishes the job
+when re-run. A partially reset staging database is not damaged -- it is one
+that needs the same command again. Two details make that true rather than
+hopeful:
+
+- the identity guard reads the **migration ledger**, which lives outside
+  `public` and so survives a partial reset; it is checked with `to_regclass`
+  first, because a relation name is resolved at parse time and a direct count
+  against a dropped table is a syntax error, not a zero;
+- a second run on an already-empty schema prints
+  `This is a RESUMED or repeated run` and exits 0.
+
+**The restore had the same exposure, and worse.** Step 5c creates roughly 305
+tables, 1,316 indexes, 961 policies and 431 functions, and `CREATE` holds locks
+until commit exactly as `DROP` does. It was wrapped in `--single-transaction`,
+which would have asked the same too-low ceiling for even more slots than the
+reset did. That wrapper is gone. The guarantee it provided is replaced by
+re-runnability, and **step 6 is what establishes the result** -- a fingerprint
+over every column and every policy. A transaction boundary never established
+that.
+
+This was confirmed accidentally and usefully: with the test cluster's lock
+ceiling lowered to reproduce the failure, the harness's own fixture builder
+hit `out of shared memory` while *creating* 310 tables in one transaction.
+The create side needed the fix as much as the drop side.
+
+Both arms are now tested, against a cluster deliberately configured with
+~100 lock slots:
+
+```
+  ok   ONE transaction exhausts the lock table, and rolls everything back
+         exit=3 tables 120 -> 120  (rollback left them all in place)
+  ok   the shipped batched reset empties the SAME schema that defeated one transaction
+         exit=0 tables 120 -> 0
+  ok   the reset is idempotent: a second run exits 0 and says it is a repeat
+  ok   on an EMPTY public the ledger refusal still fires, allow_populated notwithstanding
+```
+
+The first line is the one that matters. If it ever stops failing, the second
+line has stopped being evidence.
+
+If `out of shared memory` recurs anyway -- the instance is shared, so a busy
+moment leaves less headroom -- lower the batch:
+
+```powershell
+.\Restore-StagingFromProduction.ps1 -Step 5 -AllowPopulated -ResetBatch 5
+```
+
 Re-verifies the target from its contents first, because the environment
 variable could have changed since step 1. Then, in four parts:
 
-1. **empties `public`** -- drops its contents, never the schema itself.
-   Dropping the schema would destroy its `pg_default_acl` rows, and half of
-   those were granted by `supabase_admin`, which `postgres` is not a member
-   of and therefore cannot recreate. Objects belonging to an extension are
-   skipped and reported.
+1. **empties `public`** -- drops its contents, never the schema itself,
+   committing every 20 objects. Dropping the schema would destroy its
+   `pg_default_acl` rows, and half of those were granted by `supabase_admin`,
+   which `postgres` is not a member of and therefore cannot recreate. Objects
+   belonging to an extension are skipped and reported.
 2. the custom role and the `auth.users` triggers, before the schema, because
    the dump assigns function ownership to that role
-3. **production's schema**, in a single transaction, so a failure anywhere
-   leaves staging exactly as part 1 left it rather than half-built
+3. **production's schema**. Not in a single transaction, for the lock reason
+   above; a failure here is recovered by re-running step 5
 4. buckets and storage policies, in a *separate* transaction, so a refusal
    there cannot roll back a correct 305-table restore
 
@@ -282,10 +362,11 @@ Neither is a database operation, and the script says so when it finishes.
 **Any step aborts.** Nothing has been applied unless you reached step 5.
 Send me the message.
 
-**Step 5 fails partway.** Parts 1-3 are each a single transaction, so staging
-is either pre-reset or post-reset-empty, not half-built. Re-run step 5; it
-re-verifies and starts again. If you want staging back as it was, step 2's
-marker file spells out the three files to apply.
+**Step 5 fails partway.** Re-run it. The reset is idempotent and resumable,
+and the restore is replayed from the same verified export, so a half-built
+schema is a state to repeat the command from rather than damage. If the
+failure is `out of shared memory`, add `-ResetBatch 5`. If you want staging
+back exactly as it was before, `02-backup.ok` holds the four commands.
 
 **Step 6 reports a mismatch.** Do not deploy to staging. Send me the field
 names it printed -- the point of the fingerprint is that it names what moved.

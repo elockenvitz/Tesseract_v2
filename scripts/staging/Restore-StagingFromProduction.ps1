@@ -74,6 +74,13 @@ param(
   [switch]$IAcceptTheReview,
   [switch]$AllowPopulated,
 
+  # Objects dropped per transaction in step 5a. 20 keeps peak lock usage flat
+  # and well under the instance's shared lock table, which 286 tables in one
+  # transaction exhausted on 2026-12-12. Lower it if `out of shared memory`
+  # recurs -- the instance is shared, so a busy moment leaves less headroom.
+  [ValidateRange(1, 500)]
+  [int]$ResetBatch = 20,
+
   [string]$PgBin = $(if ($env:PGBIN) { $env:PGBIN } else { 'C:\pgsql\bin' }),
   [string]$WorkDir = $(Join-Path $HOME 'tesseract-staging-restore'),
 
@@ -921,25 +928,62 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
       if (-not (Test-Path $f)) { Fail "$f is missing. Re-run -Step 3." }
     }
 
-    $pgOpts = if ($AllowPopulated) { '-c tq.allow_populated=1' } else { $null }
+    $pgOptParts = @("-c tq.reset_batch=$ResetBatch")
+    if ($AllowPopulated) { $pgOptParts += '-c tq.allow_populated=1' }
+    $pgOpts = $pgOptParts -join ' '
     if ($AllowPopulated) { Write-Note '-AllowPopulated given: the row-count refusals are relaxed. The ledger refusal is not.' }
+    Write-Note "drop batch size: $ResetBatch object(s) per transaction"
 
-    Write-Head '5a. empty public (one transaction; the schema itself is kept)'
+    # Read the lock ceiling before touching anything, so the number that
+    # matters is on the record next to the run that depends on it.
+    $locks = Get-Scalar -Target $staging -Sql @"
+select concat_ws(' ',
+  'max_locks_per_transaction=' || current_setting('max_locks_per_transaction'),
+  'max_connections=' || current_setting('max_connections'),
+  'approx_slots=' || (current_setting('max_locks_per_transaction')::int
+                      * (current_setting('max_connections')::int
+                         + current_setting('max_prepared_transactions')::int)),
+  'held_now=' || (select count(*) from pg_locks))
+"@
+    Write-Note $locks
+
+    Write-Head '5a. empty public, in batches (the schema itself is kept)'
+    # NOT --single-transaction. The reset commits every 20 objects on purpose:
+    # 286 DROP TABLE ... CASCADE in one transaction exhausted the instance's
+    # shared lock table on 2026-12-12 and died on the 205th table. See the
+    # header of reset-staging-public.sql.
     Invoke-Pg -Target $staging -Tool psql -PgOptions $pgOpts `
       -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', (Join-Path $SqlDir 'reset-staging-public.sql'))
     Write-Ok 'public is empty; its ACL and default privileges are untouched'
 
     Write-Head '5b. the custom role and the auth.users triggers'
+    # Small enough to stay atomic: one role, two triggers.
     # Before the schema, because two functions in the dump are owned by the role.
     Invoke-Pg -Target $staging -Tool psql `
       -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $sidecar)
     Write-Ok 'role present; auth.users triggers recreated'
 
-    Write-Head '5c. restore production''s public schema (one transaction)'
-    # --single-transaction so a failure anywhere leaves staging exactly as 5a
-    # left it, rather than half-built.
+    <#
+      5c. The schema restore. NOT --single-transaction either, for the same
+      reason as 5a and more acutely: this file creates roughly 305 tables,
+      1,316 indexes, 961 policies and 431 functions, and CREATE takes locks
+      that are held until commit just as DROP does. Wrapping it would ask the
+      instance for more lock slots than the reset did, against the same
+      ceiling that has already proven too low.
+
+      What is given up is atomicity: a failure part-way leaves a half-built
+      schema. What replaces it is RE-RUNNABILITY. Re-running -Step 5 empties
+      public again (the reset is idempotent and resumable) and restores from
+      the same verified export, so a half-built schema is a state to repeat
+      the command from, not damage. Step 6 is what establishes the result --
+      a fingerprint over every column and every policy -- and a transaction
+      boundary never established that.
+    #>
+    Write-Head '5c. restore production''s public schema'
+    Write-Note 'not wrapped in one transaction: see 5a. A failure here is recoverable'
+    Write-Note 'by re-running -Step 5, and step 6 is what proves the end state.'
     Invoke-Pg -Target $staging -Tool psql `
-      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $schemaUse)
+      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', $schemaUse)
     Write-Ok 'schema restored'
 
     Write-Head '5d. storage buckets and storage.objects policies (separate transaction)'
