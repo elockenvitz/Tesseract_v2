@@ -2,7 +2,7 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 18 (aaf41090): price_history_cache filled through
-# yahoo-chart-proxy, so the price authority has a mark and Unrealised P&L
-# stops reading +$0 on every position.
+# 2026-12-12 run 19 (e0ba017c): coverage counted per symbol with a HEAD
+# count, so the run stops failing on a truncated read, and the hard
+# assertion is now "every HELD position has a mark".
 {}
