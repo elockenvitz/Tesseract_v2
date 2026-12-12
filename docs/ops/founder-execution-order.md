@@ -334,6 +334,31 @@ UTC, and it is **locked**. Merging to `main` does not deploy.
 
 **Depends on: step 6a. Without exception.**
 
+### The release candidate compiles. Verified 2026-12-11.
+
+`npm run build` on current `main`:
+
+| | |
+|---|---|
+| Result | **built in 46.73s, no errors** |
+| Entry chunk | **5,119.83 kB** (1,339.68 kB gzipped) |
+| `dist` total | 15 MB |
+
+The entry chunk is worth noting: it was previously recorded at **8,950 kB**
+as a P0, so it is down by roughly 43%. Still large, still not a blocker.
+
+**What this does NOT prove, and you should know the limit.** The local build
+had **no `VITE_SUPABASE_URL` set**, which I confirmed by grepping `dist` for
+any `*.supabase.co` host and finding none. So this validates that the code
+compiles and bundles; it does **not** exercise anything that depends on a
+configured backend at build time. Netlify injects those variables in its own
+build context, so Netlify's build is the one that matters for that.
+
+**This is also the reason step 5d needs care:** if the staging Netlify
+context does not have its own Supabase variables, the staging build will
+either fail or come out pointing at production. Check the staging deploy
+context's environment variables before deploying, not after.
+
 Netlify > tesseract2025 > Deploys > unlock, then deploy `main`.
 
 **Verify by build SHA**, then open the five surfaces this release touches
