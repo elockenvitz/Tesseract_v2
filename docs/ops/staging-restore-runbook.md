@@ -502,6 +502,115 @@ relaxes the row-count refusals only. It cannot get past the migration-ledger
 check, which is the check that identifies production, and there is no flag
 that can.
 
+### Step 5-ACL -- reconcile object privileges (`-Step 5 -ReconcileAcl`)
+
+```
+.\Restore-StagingFromProduction.ps1 -Step 5 -ReconcileAcl
+```
+
+Nothing is dropped and nothing is restored. The switch short-circuits before
+5a: it generates a reconciliation from production read-only, applies it to
+staging, and verifies the result figure by figure.
+
+#### Why this step exists: what a dump cannot express
+
+Step 5 completed cleanly -- all 22 storage policies, the custom role at
+production's exact privileges -- and step 6 still refused:
+
+```
+FAIL anon_definer   prod=118 staging=332
+```
+
+332 is every `SECURITY DEFINER` function there is. Measured on both projects:
+
+|                                       | production | staging |
+| ------------------------------------- | ---------- | ------- |
+| definer functions `anon` can EXECUTE  | 118        | **332** |
+| tables with `anon` in the ACL         | 182        | **305** |
+| invoker functions `anon` can EXECUTE  | 88         | 99      |
+
+A staging table's ACL read
+
+```
+{postgres=arwdDxtm/postgres,anon=arwd/postgres,authenticated=arwd/postgres,service_role=arwdDxtm/postgres}
+```
+
+which is staging's `pg_default_acl` for tables, verbatim. Two defaults
+disagree, and the gap between them is invisible in a dump:
+
+* `CREATE` applies the **destination's** `pg_default_acl`. Staging's -- the
+  three entries 5a deliberately preserved -- grants `anon` `arwd` on new
+  tables and `EXECUTE` on new functions. Production's postgres-granted set
+  for tables has no `anon` at all.
+* `pg_dump` writes each object's ACL as a delta from the **built-in** default
+  (owner-only for a table, `EXECUTE TO PUBLIC` for a function), not from the
+  destination's `pg_default_acl`. So it emits `REVOKE ALL ... FROM PUBLIC`
+  and the grants production holds, and it never revokes `anon`, because on
+  production `anon` is simply not in those ACLs. There is nothing to express.
+
+Production reached 118 because later migrations explicitly revoked `anon` from
+214 definer functions. That act leaves no trace in a dump -- only its result
+does, expressed against the wrong baseline. So the grants staging's defaults
+added at CREATE time were never taken away.
+
+The same mechanism gave all 305 tables `anon` INSERT/SELECT/UPDATE/DELETE
+where production grants them on 182. RLS still applies, but a table-level
+grant plus one permissive policy is a real difference in reachable surface,
+and **the parity check never measured it** -- `anon_definer` caught the
+function half by luck of what it happened to count.
+
+#### What it does
+
+`scripts/staging/export-acl-reconcile.sql` runs read-only against production
+and emits, per object, a revoke from every grantee production uses followed by
+production's own grants for that object. It is a replay, not a tightening:
+where production is more permissive than staging, it **grants**.
+
+Grantees production uses, verified complete: `PUBLIC`, `anon`,
+`authenticated`, `postgres`, `service_role`, `tesseract_audience_writer`. No
+ACL entry anywhere carries a grant option. Object kinds are identical on both
+projects -- 305 tables, 9 views, 431 functions, no sequences, no procedures,
+no aggregates -- so 745 objects are covered with no exotic cases left.
+
+Section 3 then replays production's own `pg_default_acl` onto staging, so the
+next object created there does not reacquire the divergence. It changes the
+three entries' **contents**, never their count, so the reset script's
+default-privilege assertion still holds.
+
+There is no transaction wrapper. `GRANT` holds a lock per object to commit, and
+745 objects in one transaction is the shape that exhausted this instance's
+shared lock table on 2026-12-12. Every statement is idempotent -- replaying an
+ACL converges -- so a partial application is a state to re-run from.
+
+#### What it refuses to do
+
+It does not revoke `anon` broadly. Production genuinely lets `anon` execute
+118 definer functions and reach 182 tables, and the application depends on
+that. It does not weaken the parity check: `anon_definer` stays a hard field,
+compared strictly, in neither exemption list.
+
+#### Proof the step is not decoration
+
+Three checks in `npm run test:restore-guards`, all against a disposable
+cluster reshaped to the live projects' permission model:
+
+* The divergence is **injected the way it really arose** -- the target's
+  restoring role gets a default ACL granting `anon` on tables, the source's
+  does not, and the source revokes `anon` from one definer function through
+  `PUBLIC` as well as directly, which is precisely the act a dump cannot
+  record.
+* `step 6 CATCHES the default-ACL divergence a dump cannot express` --
+  step 6 must **fail**, naming `anon_definer`, before the fix. Measured
+  `source 1/0, target 2/313`.
+* `the ACL reconciliation converges on production, granting as well as
+  revoking` -- the target goes `2/313` to `1/0`, and a privilege production
+  grants `authenticated`, deliberately revoked on the target first, comes
+  **back**: source 2, target broken to 0, restored to 2. Without that second
+  half the step could be a blanket revoke and still pass.
+* `the reconciliation is idempotent` -- a second pass changes nothing.
+
+44/44 guard checks pass.
+
 ### Step 6 -- prove parity
 
 Runs the same fingerprint query against both projects and compares it field

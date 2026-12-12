@@ -332,6 +332,14 @@ function makeSupabaseLike(db, loginRole) {
     -- grant it either, and the temporary grant in the role sidecar is what
     -- makes its two ownership transfers possible.
     grant usage, create on schema public to ${DB_OWNER};
+    -- Staging's measured default ACL for tables grants anon arwd, production's
+    -- does not. That difference is why every restored table came out with anon
+    -- INSERT/SELECT/UPDATE/DELETE. Reproduced here so the reconciliation has a
+    -- real divergence to close.
+    alter default privileges for role "${loginRole}" in schema public
+      grant insert, select, update, delete on tables to anon;
+    alter default privileges for role "${loginRole}" in schema public
+      grant execute on functions to anon, authenticated, service_role;
 
     -- auth.users: the login role gets the three privileges measured on the
     -- live projects, and NOT ownership. CREATE TRIGGER needs only TRIGGER;
@@ -959,6 +967,24 @@ try {
     do $$ begin
       if not exists (select 1 from pg_roles where rolname='${PLATFORM_ADMIN}') then create role ${PLATFORM_ADMIN} nologin; end if;
     end $$;`)
+  /*
+   * Production reached 118 anon-executable definers because later migrations
+   * REVOKED anon from 214 of them. pg_dump records only the result, expressed
+   * as a delta from the BUILT-IN default, so that revoke leaves no trace. One
+   * such revoke is reproduced here: after the restore the target must end up
+   * with MORE anon-executable functions than the source.
+   */
+  // The source's defaults, under ITS restoring role, WITHOUT anon on tables --
+  // which is production's shape and the thing the target diverges from.
+  psqlAdmin('prodlike', `
+    alter default privileges for role "postgres.${PROD_REF}" in schema public
+      grant insert, select, update, delete on tables to authenticated, service_role;
+    alter default privileges for role "postgres.${PROD_REF}" in schema public
+      grant execute on functions to anon, authenticated, service_role;`)
+  psqlAdmin('prodlike', `
+    revoke execute on function public.handle_new_user() from public, anon;
+    revoke all on table public.assets from anon;
+    grant select on table public.assets, public.price_history_cache to authenticated;`)
   psqlAdmin('prodlike', `
     create table if not exists storage.objects (
       id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner uuid);
@@ -1098,10 +1124,71 @@ try {
     console.log(`${roleGood ? '  ok  ' : '  FAIL'} ${labelR}`)
     console.log(`         create=${rm[1]} (production: f)  usage=${rm[2]} (production: t)  routines owned=${rm[3]}`)
 
+    /*
+     * Step 6 must CATCH the default-ACL divergence before it is fixed. This is
+     * the defect the live run hit as
+     *   FAIL anon_definer  prod=118 staging=332
+     * and a parity check that missed it would have let staging go live with
+     * anon reaching every definer function and every table.
+     */
+    const aclProbe = db => (psqlAdmin(db, `select concat(
+      (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+         where n.nspname='public' and p.prokind='f' and p.prosecdef
+           and has_function_privilege('anon', p.oid, 'EXECUTE')), '/',
+      (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+         where n.nspname='public' and c.relkind='r'
+           and has_table_privilege('anon', c.oid, 'SELECT')))`).match(/(\d+\/\d+)/) ?? ['?/?'])[1]
+    const beforeSrc = aclProbe('prodlike')
+    const beforeTgt = aclProbe(E2E_DB)
+    const { ok: ok6pre, out: out6pre } = stepOk(6)
+    const caughtAcl = !ok6pre && /anon_definer/.test(out6pre)
+    const labelPre = 'step 6 CATCHES the default-ACL divergence a dump cannot express'
+    results.push({ name: labelPre, ok: caughtAcl })
+    console.log(`${caughtAcl ? '  ok  ' : '  FAIL'} ${labelPre}`)
+    console.log(`         anon definers/tables -- source ${beforeSrc}, target ${beforeTgt}`)
+    console.log(`         ${(out6pre.match(/FAIL\s+anon_definer[^\r\n]*/) ?? ['(no line naming anon_definer)'])[0].trim().slice(0, 120)}`)
+
+    /*
+     * The reconciliation must GRANT as well as revoke, or it is just a blanket
+     * tightening that would break the application. A privilege production
+     * genuinely gives `authenticated` is removed from the target first; the
+     * reconciliation has to put it back.
+     */
+    const authedProbe = db => (psqlAdmin(db, `select count(*) from pg_class c
+      join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='public' and c.relkind='r'
+        and has_table_privilege('authenticated', c.oid, 'SELECT')`).match(/\d+/) ?? ['?'])[0]
+    const authedSrc = authedProbe('prodlike')
+    psqlAdmin(E2E_DB, `revoke select on table public.assets, public.price_history_cache from authenticated`)
+    const authedBefore = authedProbe(E2E_DB)
+
+    const { ok: okRec, out: outRec } = stepOk(5, ['-ReconcileAcl'])
+    const afterSrc = aclProbe('prodlike')
+    const afterTgt = aclProbe(E2E_DB)
+    const authedAfter = authedProbe(E2E_DB)
+    const granted = authedAfter === authedSrc && Number(authedBefore) < Number(authedSrc)
+    const converged = okRec && afterSrc === afterTgt && granted
+    const labelRec = 'the ACL reconciliation converges on production, granting as well as revoking'
+    results.push({ name: labelRec, ok: converged })
+    console.log(`${converged ? '  ok  ' : '  FAIL'} ${labelRec}`)
+    console.log(`         anon definers/tables -- source ${afterSrc}, target ${afterTgt}  (was ${beforeTgt})`)
+    console.log(`         authenticated SELECT on tables -- source ${authedSrc}, target ${authedAfter}  (deliberately broken to ${authedBefore} first)`)
+    if (!okRec) {
+      for (const m of (outRec.replace(/\r?\n\s{2,}/g, ' ').match(/(ERROR|FAIL|ABORT)[^\r\n]*/g) ?? []).slice(0, 4)) {
+        console.log(`         ${m.trim().slice(0, 170)}`)
+      }
+    }
+
+    // Re-runnable: replaying an ACL converges, so a second pass changes nothing.
+    const { ok: okRec2 } = stepOk(5, ['-ReconcileAcl'])
+    const stable = okRec2 && aclProbe(E2E_DB) === afterTgt
+    results.push({ name: 'the reconciliation is idempotent: a second pass changes nothing', ok: stable })
+    console.log(`${stable ? '  ok  ' : '  FAIL'} the reconciliation is idempotent: a second pass changes nothing`)
+
     const { ok: ok6, out: out6 } = stepOk(6)
     const parity = ok6 && /PARITY PROVEN/.test(out6)
-    results.push({ name: 'end to end: step 6 proves parity against the source', ok: parity })
-    console.log(`${parity ? '  ok  ' : '  FAIL'} end to end: step 6 proves parity against the source`)
+    results.push({ name: 'end to end: step 6 proves parity once the ACLs are reconciled', ok: parity })
+    console.log(`${parity ? '  ok  ' : '  FAIL'} end to end: step 6 proves parity once the ACLs are reconciled`)
     if (!parity) console.log(`         ${out6.replace(/\s+/g, ' ').slice(0, 800)}`)
 
     /*

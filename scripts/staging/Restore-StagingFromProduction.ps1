@@ -74,6 +74,19 @@ param(
   [switch]$IAcceptTheReview,
   [switch]$AllowPopulated,
 
+  # With -Step 5, do ONLY the object-privilege reconciliation: generate it from
+  # production read-only, apply it to staging, verify the result. Nothing is
+  # dropped and nothing is restored -- it short-circuits before 5a.
+  #
+  # It exists because step 6 found, after an otherwise clean restore,
+  #   FAIL anon_definer  prod=118 staging=332
+  # which is every SECURITY DEFINER function. pg_dump writes each ACL as a
+  # delta from the BUILT-IN default, while CREATE applies the DESTINATION's
+  # pg_default_acl -- so the anon grants staging's defaults added were never
+  # revoked, because on production there is nothing to revoke. See the header
+  # of export-acl-reconcile.sql.
+  [switch]$ReconcileAcl,
+
   # Objects dropped per transaction in step 5a. 20 keeps peak lock usage flat
   # and well under the instance's shared lock table, which 286 tables in one
   # transaction exhausted on 2026-12-12. Lower it if `out of shared memory`
@@ -1156,6 +1169,110 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
     # variable could have changed between steps.
     Write-Note 'confirming the target one more time, from its contents...'
     Test-Identity -Target $staging -Expect 'staging' | Out-Null
+
+    if ($ReconcileAcl) {
+      Write-Head 'object-privilege reconciliation only -- nothing is dropped or restored'
+      $prodAcl = Get-Target 'prod'
+      Test-Identity -Target $prodAcl -Expect 'production' | Out-Null
+      $aclFile = Join-Path $WorkDir 'prod-acl-reconcile.sql'
+
+      # Measured before, so the report is a comparison and not an assertion.
+      $probe = @"
+select concat_ws('|',
+  'definers=' || (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+                    where n.nspname='public' and p.prokind='f' and p.prosecdef),
+  'anon_definer=' || (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+                        where n.nspname='public' and p.prokind='f' and p.prosecdef
+                          and has_function_privilege('anon', p.oid, 'EXECUTE')),
+  'anon_invoker=' || (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+                        where n.nspname='public' and p.prokind='f' and not p.prosecdef
+                          and has_function_privilege('anon', p.oid, 'EXECUTE')),
+  'tables=' || (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                  where n.nspname='public' and c.relkind='r'),
+  'anon_table_select=' || (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                             where n.nspname='public' and c.relkind='r'
+                               and has_table_privilege('anon', c.oid, 'SELECT')),
+  'anon_table_write=' || (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                            where n.nspname='public' and c.relkind='r'
+                              and (has_table_privilege('anon', c.oid, 'INSERT')
+                                or has_table_privilege('anon', c.oid, 'UPDATE')
+                                or has_table_privilege('anon', c.oid, 'DELETE'))),
+  'authed_table_select=' || (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                               where n.nspname='public' and c.relkind='r'
+                                 and has_table_privilege('authenticated', c.oid, 'SELECT')),
+  'svc_table_select=' || (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                            where n.nspname='public' and c.relkind='r'
+                              and has_table_privilege('service_role', c.oid, 'SELECT')))
+"@
+      $pBefore = Get-Scalar -Target $prodAcl -Sql $probe
+      $sBefore = Get-Scalar -Target $staging -Sql $probe
+      Write-Note "production: $pBefore"
+      Write-Note "staging   : $sBefore"
+
+      Write-Note 'generating the reconciliation from production (read-only)...'
+      Invoke-Pg -Target $prodAcl -Tool psql `
+        -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $aclFile,
+                     '-f', (Join-Path $SqlDir 'export-acl-reconcile.sql'))
+      Assert-NoData $aclFile
+      Assert-NoSecrets $aclFile
+      $nRevoke = (Select-String -Path $aclFile -Pattern '^revoke all on ' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+      $nGrant  = (Select-String -Path $aclFile -Pattern '^grant '         -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+      $nDefRev = (Select-String -Path $aclFile -Pattern '^alter default privileges in schema public revoke' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+      $nDefGrt = (Select-String -Path $aclFile -Pattern '^alter default privileges in schema public grant'  -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
+      if ($nRevoke -lt 100 -or $nGrant -lt 100) {
+        Fail "the reconciliation has only $nRevoke revoke(s) and $nGrant grant(s). Production has roughly 736 objects; a file this small means the generator produced nothing useful."
+      }
+      Write-Ok "reconciliation: $nRevoke object revoke(s), $nGrant object grant(s), $nDefRev default-privilege revoke(s), $nDefGrt default-privilege grant(s)"
+      Write-Note 'every revoke is followed by production''s own grants for that object, so'
+      Write-Note 'this is a replay and not a blanket revoke. Where production is MORE'
+      Write-Note 'permissive than staging, it grants.'
+
+      # No --single-transaction: GRANT holds a lock per object to commit, and
+      # 736 objects in one transaction is the shape that exhausted this
+      # instance's lock table. Every statement is idempotent, so a partial
+      # application is a state to re-run from.
+      Write-Head 'applying to staging'
+      Invoke-Pg -Target $staging -Tool psql `
+        -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', $aclFile)
+
+      Write-Head 'after'
+      $pAfter = Get-Scalar -Target $prodAcl -Sql $probe
+      $sAfter = Get-Scalar -Target $staging -Sql $probe
+      $pMap = @{}; foreach ($f in ($pAfter -split '\|')) { $kv = $f -split '=', 2; if ($kv.Count -eq 2) { $pMap[$kv[0]] = $kv[1] } }
+      $sMap = @{}; foreach ($f in ($sAfter -split '\|')) { $kv = $f -split '=', 2; if ($kv.Count -eq 2) { $sMap[$kv[0]] = $kv[1] } }
+      $aclBad = @()
+      foreach ($k in $pMap.Keys | Sort-Object) {
+        $pv = $pMap[$k]; $sv = if ($sMap.ContainsKey($k)) { $sMap[$k] } else { '(absent)' }
+        if ($pv -eq $sv) { Write-Host ('  ok   {0,-22} {1}' -f $k, $pv) -ForegroundColor Green }
+        else {
+          Write-Host ('  FAIL {0,-22} prod={1} staging={2}' -f $k, $pv, $sv) -ForegroundColor Red
+          $aclBad += $k
+        }
+      }
+      if ($aclBad.Count -gt 0) {
+        Fail "$($aclBad.Count) privilege figure(s) still differ: $($aclBad -join ', '). The reconciliation did not converge; re-run this step, and if it repeats the generator needs a look."
+      }
+
+      # The default ACLs must still be three entries. Their CONTENTS change;
+      # removing an entry would be a different thing and the reset script's
+      # assertion depends on the count.
+      $defNow = [int](Get-Scalar -Target $staging -Sql "select count(*) from pg_default_acl d join pg_namespace n on n.oid=d.defaclnamespace where n.nspname='public'")
+      Write-Ok "default-privilege entries on public: $defNow (contents aligned with production, entries kept)"
+
+      @(
+        "reconciled : $(Get-Date -Format o)"
+        "target     : $STAGING_REF"
+        "file       : $aclFile"
+        "statements : $nRevoke revoke, $nGrant grant, $nDefRev default revoke, $nDefGrt default grant"
+        "production : $pAfter"
+        "staging    : $sAfter"
+      ) | Set-Content -Path (Join-Path $WorkDir '05b-acl.ok') -Encoding utf8
+
+      Write-Host ''
+      Write-Host '  Object privileges now match production.' -ForegroundColor Green
+      Write-Host '  Next: .\Restore-StagingFromProduction.ps1 -Step 6   (prove parity)' -ForegroundColor Yellow
+      break
+    }
 
     $schemaUse  = Join-Path $WorkDir 'prod-public-schema.sql'
     $role       = Join-Path $WorkDir 'prod-role.sql'
