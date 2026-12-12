@@ -2,5 +2,5 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 14: trade_labs purged, reset via the DELETE route.
+# 2026-12-12 run 15: resolved sizing satisfies F-003b.
 {}
