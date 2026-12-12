@@ -2,8 +2,7 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 17 (98dbe5c9): seat names repaired in place, the 20-position
-# demo book written from production's own closes, the founder added to both
-# membership tables, and the ACT AI entitlement seeded DISABLED pending
-# budget approval.
+# 2026-12-12 run 18 (aaf41090): price_history_cache filled through
+# yahoo-chart-proxy, so the price authority has a mark and Unrealised P&L
+# stops reading +$0 on every position.
 {}
