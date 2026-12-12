@@ -22,7 +22,28 @@ import { stateOf } from '../../desktop-research/model'
 import { evaluateThesisStale } from '../../../engine/decisionEngine/evaluators/thesisStale'
 
 const src = (p: string) => readFileSync(path.join(process.cwd(), 'src', p), 'utf8')
-const NOW = new Date('2026-09-16T12:00:00Z')
+/*
+ * One real clock reading, not a literal.
+ *
+ * This was `new Date('2026-09-16T12:00:00Z')`, and it detonated on 2026-12-12.
+ * `stateOf` measures staleness against `new Date()` -- the real clock -- and
+ * STALE_DAYS is 90, so a fixture pinned to a fixed day drifts into the
+ * threshold and then past it. `daysAgo(3)` meant 2026-09-13, which was exactly
+ * 90 real days old that morning, so "a recent edit beats an older review"
+ * started asserting that a three-day-old edit was stale. `daysAgo(0)` was due
+ * to cross the same line on 2026-12-15 and take "reviewed today is not stale"
+ * with it.
+ *
+ * Read once and reused, deliberately: two readings a millisecond apart can
+ * land on either side of a day boundary and make `daysAgo(n)` disagree with
+ * itself between two assertions in the same test.
+ *
+ * The tests that pass NOW explicitly are unaffected either way -- they compare
+ * `daysAgo` output against `daysAgo` output, so they hold for any NOW. It is
+ * only the ones that reach the real clock through `stateOf` that need NOW to
+ * BE the real clock.
+ */
+const NOW = new Date()
 const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString()
 
 describe('the effective date', () => {
