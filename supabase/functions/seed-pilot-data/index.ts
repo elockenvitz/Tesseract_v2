@@ -268,6 +268,23 @@ interface LabVariantRow {
   decision_request_id?: string | null
 }
 
+/*
+ * Transcribed from the live schema, MEASURED on staging 2026-12-12. Only the
+ * columns this seeder sets or the teardown purges by are declared; the table
+ * has more.
+ *
+ * `simulation_trades.simulation_id` is NOT NULL and references
+ * simulations(id), so a simulation trade cannot exist without one of these.
+ */
+interface SimulationRow {
+  id?: string
+  portfolio_id: string
+  name: string
+  status?: string
+  baseline_total_value?: number | null
+  created_by?: string | null
+}
+
 interface SimulationTradeRow {
   id?: string
   simulation_id: string
@@ -369,6 +386,7 @@ interface PilotTables {
   trade_queue_items: TradeQueueItemRow
   trade_labs: TradeLabRow
   lab_variants: LabVariantRow
+  simulations: SimulationRow
   simulation_trades: SimulationTradeRow
   decision_requests: DecisionRequestRow
   accepted_trades: AcceptedTradeRow
@@ -1156,8 +1174,50 @@ async function handleSeed(
      * deliberately not added -- that would be a behaviour change beyond the
      * fix, and this seeder's intent is the legacy simulation link.
      */
+    /*
+     * ── simulation_id is NOT the lab id ─────────────────────────────────
+     *
+     * This read `simulation_id: labId`, passing a trade_labs id into a
+     * column that references simulations(id). Seed run 12:
+     *
+     *   "Failed to create simulation trade: insert or update on table
+     *    \"simulation_trades\" violates foreign key constraint
+     *    \"simulation_trades_simulation_id_fkey\""
+     *
+     * MEASURED on staging 2026-12-12:
+     *
+     *   simulation_trades.simulation_id  NOT NULL -> simulations(id)
+     *   simulation_trades.lab_id         nullable -> trade_labs(id)
+     *   public.simulations               0 rows
+     *
+     * So the table has a column for the lab, and it is not this one. The
+     * lab id went in the simulation slot, and the only reason it ever
+     * looked plausible is that both are uuids.
+     *
+     * A simulation is therefore created first -- portfolio_id and name are
+     * its only NOT NULL columns without a default -- and the trade then
+     * points at the simulation through simulation_id and at the lab through
+     * lab_id, which is what each column is for.
+     */
+    const { data: simulation, error: simErr } = await admin
+      .from('simulations')
+      .insert({
+        portfolio_id,
+        name: `${SAMPLE_VARIANT.symbol} sizing work`,
+        created_by: pmId,
+      })
+      .select('id')
+      .single()
+
+    if (simErr || !simulation) {
+      throw new Error(
+        `Failed to create the simulation the trade belongs to: ${simErr?.message ?? 'no row returned'}`,
+      )
+    }
+
     const { error: simTradeErr } = await admin.from('simulation_trades').insert({
-      simulation_id: labId,
+      simulation_id: simulation.id,
+      lab_id: labId,
       asset_id: variantAssetId,
       action: SAMPLE_VARIANT.action,
       created_by: pmId,
@@ -1405,6 +1465,10 @@ async function handleCleanup(
   await purge('accepted_trades', 'accepted_by')
   await purge('lab_variants', 'created_by')
   await purge('simulation_trades', 'created_by')
+  // AFTER simulation_trades, which references it. The seeder creates this
+  // row now, so the teardown has to remove it or every reset leaves an
+  // orphaned simulation behind.
+  await purge('simulations', 'created_by')
   await purge('trade_queue_items', 'created_by')
   await purge('portfolio_team', 'user_id')
   await purge('organization_memberships', 'user_id')
