@@ -2,5 +2,5 @@
 #
 # organization_id is supplied by the script from the provisioned tenant.
 #
-# 2026-12-12 run 4: verifyOtp moved off the service-role client.
+# 2026-12-12 run 5: apikey and Authorization separated.
 {}
