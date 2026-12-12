@@ -134,9 +134,149 @@ const accessToken = session?.session?.access_token
 if (!accessToken) fail('No access token returned from verifyOtp.')
 console.log('platform-admin session minted (token not logged)')
 
-// ── 4. Call the seeder ───────────────────────────────────────────────────
+/*
+ * ── 4. The profile row the restore could not carry ──────────────────────
+ *
+ * The app's first call on load is `GET /users?id=eq.<uid>`, and on staging it
+ * answered 406 -- no row -- then `POST /users` answered 403. Both are
+ * correct: `authenticated` has no INSERT on public.users (verified identical
+ * on production), because profile rows are written by the
+ * `on_auth_user_created` trigger at signup. This auth user predates the
+ * restore, so the trigger never fired for it and the restore carried no data
+ * rows.
+ *
+ * Written here with exactly the columns `handle_new_user()` writes, nothing
+ * more:
+ *
+ *     INSERT INTO users (id, email) VALUES (NEW.id, NEW.email)
+ *     ON CONFLICT (id) DO UPDATE SET email = ..., updated_at = now()
+ */
+const { data: existingProfile } = await admin
+  .from('users')
+  .select('id')
+  .eq('id', adminUserId)
+  .maybeSingle()
+
+if (existingProfile) {
+  console.log('profile row already present')
+} else {
+  const { error: insErr } = await admin
+    .from('users')
+    .insert({ id: adminUserId, email: adminEmail })
+  if (insErr) fail(`Could not create the profile row: ${insErr.message}`)
+  console.log('profile row created (mirrors handle_new_user)')
+}
+
+/*
+ * ── 5. Organizations, through the product's own path ────────────────────
+ *
+ * `seed-pilot-data` seeds INTO an organization and never creates one -- it
+ * refuses a request without a UUID organization_id:
+ *
+ *     seed-pilot-data HTTP 400  { "error": "invalid_organization_id" }
+ *
+ * and staging had organizations = 0. So provision first, using
+ * `provision_client_org` rather than inserting rows: it is the function the
+ * Admin Console and Ops page call, it checks `is_platform_admin()` itself,
+ * and it creates the whole tenant -- organization, organization_governance,
+ * org_onboarding_status, a default rating scale, the default research
+ * catalog, an audit_events row -- plus an ACTIVE org-admin membership when
+ * an auth.users row matches the admin email. Hand-inserting an organizations
+ * row would produce a tenant missing most of that.
+ *
+ * Called with the USER session, not the service-role client, so the
+ * function's own authorization actually runs.
+ *
+ * Two organizations on purpose. The first makes the real signed-in account
+ * an org admin so the application can be demonstrated at all. The second
+ * exists so tenant isolation can be tested against a tenant this account is
+ * NOT a member of -- an isolation test with only one org proves nothing.
+ */
+const userClient = createClient(URL_BASE, accessToken, {
+  auth: { autoRefreshToken: false, persistSession: false },
+})
+
+const DEMO_ORGS = [
+  {
+    name: 'Brightwater Capital',
+    slug: 'brightwater-capital',
+    // The signed-in platform admin, so this tenant is demonstrable. Looked
+    // up at runtime; never written into this file or logged.
+    adminEmail,
+    primary: true,
+  },
+  {
+    name: 'Kestrel Asset Management',
+    slug: 'kestrel-asset-management',
+    // Deliberately NOT the real account: this tenant must be one the demo
+    // user cannot see. A synthetic address leaves a pending invite instead
+    // of a membership.
+    adminEmail: 'cio@kestrel.invalid',
+    primary: false,
+  },
+]
+
+const { data: existingOrgs, error: orgReadErr } = await admin
+  .from('organizations')
+  .select('id, name, slug')
+if (orgReadErr) fail(`Could not read organizations: ${orgReadErr.message}`)
+
+const orgsBySlug = new Map((existingOrgs ?? []).map((o) => [o.slug, o]))
+console.log(`organizations before: ${existingOrgs?.length ?? 0}`)
+
+for (const spec of DEMO_ORGS) {
+  if (orgsBySlug.has(spec.slug)) {
+    console.log(`  ${spec.slug}: already exists`)
+    continue
+  }
+  const { data, error } = await userClient.rpc('provision_client_org', {
+    p_name: spec.name,
+    p_slug: spec.slug,
+    p_admin_email: spec.adminEmail,
+    p_settings: {},
+  })
+  if (error) fail(`provision_client_org("${spec.slug}") failed: ${error.message}`)
+  // The RPC returns an invite token when the admin email has no auth user.
+  // Not logged: it is a credential-equivalent.
+  const newId = data?.organization_id ?? data?.id ?? null
+  console.log(`  ${spec.slug}: provisioned${newId ? ` (${newId})` : ''}`)
+}
+
+const { data: orgsAfter, error: orgErr2 } = await admin
+  .from('organizations')
+  .select('id, name, slug')
+if (orgErr2) fail(`Could not re-read organizations: ${orgErr2.message}`)
+console.log(`organizations after: ${orgsAfter?.length ?? 0}`)
+
+const primarySpec = DEMO_ORGS.find((o) => o.primary)
+const primaryOrg = (orgsAfter ?? []).find((o) => o.slug === primarySpec.slug)
+if (!primaryOrg) fail(`The primary organization "${primarySpec.slug}" is missing after provisioning.`)
+
+// Confirm the membership that clears the invite gate, rather than assuming
+// the RPC's email match found the user.
+const { count: memberCount, error: memErr } = await admin
+  .from('organization_memberships')
+  .select('user_id', { count: 'exact', head: true })
+  .eq('organization_id', primaryOrg.id)
+  .eq('user_id', adminUserId)
+  .eq('status', 'active')
+if (memErr) fail(`Could not verify the membership: ${memErr.message}`)
+if (!memberCount) {
+  fail(
+    `The admin has no ACTIVE membership in ${primarySpec.slug}. The app will ` +
+      'still show the invitation gate. provision_client_org matches on ' +
+      'auth.users.email, so this means the lookup did not find the account.',
+  )
+}
+console.log(`membership confirmed: admin is an active member of ${primarySpec.slug}`)
+
+// ── 6. Call the seeder ───────────────────────────────────────────────────
 const body = process.env.SEED_BODY ? JSON.parse(process.env.SEED_BODY) : {}
-console.log(`calling seed-pilot-data with body keys: [${Object.keys(body).join(', ')}]`)
+// The seeder requires a UUID organization_id. Supply the provisioned one
+// unless the request file named a specific org.
+if (!body.organization_id) body.organization_id = primaryOrg.id
+console.log(`calling seed-pilot-data for organization ${body.organization_id}`)
+console.log(`body keys: [${Object.keys(body).join(', ')}]`)
 
 const res = await fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
   method: 'POST',
