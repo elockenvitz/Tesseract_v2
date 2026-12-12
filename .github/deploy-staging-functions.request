@@ -1,5 +1,5 @@
 # Functions to deploy to STAGING (pdajkwtrrjcqnjsyvyqt) only.
 #
-# 2026-12-12 redeploy: teardown purges accepted_trade_comments by user_id,
-# the column that table actually has.
+# 2026-12-12 redeploy: a simulation is created before the simulation trade,
+# and the lab id goes in lab_id rather than simulation_id.
 seed-pilot-data
