@@ -1,4 +1,7 @@
 # Body posted to seed-pilot-data. One JSON object, comments ignored.
 #
-# 2026-12-12 run 2: first run failed fetching an anon key it did not need.
+# organization_id is supplied by the script from the provisioned tenant,
+# so it does not need to appear here.
+#
+# 2026-12-12 run 3: provision the tenant first, then seed it.
 {}
