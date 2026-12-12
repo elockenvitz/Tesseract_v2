@@ -1,0 +1,90 @@
+name: Seed STAGING demo data
+
+# Same shape, and the same reasoning, as deploy-staging-functions.yml: it
+# runs from the `staging` branch because `workflow_dispatch` is only
+# available for workflows already on the default branch, and the reviewed
+# route is still in review.
+#
+# It fires only when .github/seed-staging.request changes, so an ordinary
+# push to staging seeds nothing and every run is a diff.
+#
+# Staging only, structurally:
+#   - the ref is a literal here and asserted against the production ref
+#   - the script decodes the service-role key's `ref` claim and refuses if it
+#     is not this project, so a key in the wrong secret cannot seed the wrong
+#     database
+#   - it only runs on refs/heads/staging
+#
+# No credential is ever printed: see the header of scripts/staging/seed-staging.mjs.
+
+on:
+  push:
+    branches:
+      - staging
+    paths:
+      - .github/seed-staging.request
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    environment: staging
+    runs-on: ubuntu-latest
+    env:
+      STAGING_REF: pdajkwtrrjcqnjsyvyqt
+      PROD_REF: wfcebeagznzgeuyysbnt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse unless this is the staging branch and the staging ref
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/staging" ]; then
+            echo "::error::This workflow only runs on refs/heads/staging (got $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$STAGING_REF" = "$PROD_REF" ]; then
+            echo "::error::STAGING_REF equals the production ref. Refusing."
+            exit 1
+          fi
+          echo "Target project ref: $STAGING_REF (staging)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm install --legacy-peer-deps --no-audit --no-fund --no-progress
+
+      - name: Seed
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Body comes from the request file: everything after the comments.
+          SEED_BODY="$(grep -vE '^\s*(#|$)' .github/seed-staging.request | tr -d '\r' | tr -d '\n')"
+          if [ -z "$SEED_BODY" ]; then SEED_BODY='{}'; fi
+          echo "request body: $SEED_BODY"
+          SEED_BODY="$SEED_BODY" node scripts/staging/seed-staging.mjs
+
+      - name: Report what is now in the database
+        if: always()
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          # Reads back rather than trusting the seeder's exit code. Counts
+          # only -- no row contents, so nothing personal reaches the log.
+          for t in organizations users portfolios assets ideas; do
+            n=$(curl -s --max-time 30 \
+              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Prefer: count=exact" \
+              -H "Range: 0-0" \
+              -o /dev/null -D - \
+              "https://$STAGING_REF.supabase.co/rest/v1/$t?select=id" \
+              | grep -i '^content-range' | tr -d '\r' | sed 's#.*/##' || true)
+            echo "  $t: ${n:-unknown}"
+          done
