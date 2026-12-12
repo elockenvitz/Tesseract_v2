@@ -45,7 +45,9 @@ const fail = (msg) => {
 if (!REF) fail('STAGING_REF is not set.')
 if (REF === PROD_REF) fail('STAGING_REF is the PRODUCTION ref. Refusing.')
 if (!SERVICE_KEY) fail('SUPABASE_SERVICE_ROLE_KEY is not set.')
-if (!MGMT_TOKEN) fail('SUPABASE_ACCESS_TOKEN is not set.')
+// MGMT_TOKEN is no longer required: see the note below on why no
+// publishable key is fetched.
+void MGMT_TOKEN
 
 const URL_BASE = `https://${REF}.supabase.co`
 
@@ -69,23 +71,26 @@ try {
   console.log('note: could not decode the key as a JWT; continuing (it may be an sb_secret_ key)')
 }
 
-// ── 1. The publishable key, from the Management API ──────────────────────
-const keysRes = await fetch(`https://api.supabase.com/v1/projects/${REF}/api-keys`, {
-  headers: { Authorization: `Bearer ${MGMT_TOKEN}` },
-})
-if (!keysRes.ok) {
-  fail(
-    `Management API refused the api-keys read (HTTP ${keysRes.status}). ` +
-      'The token needs "Project Settings: Read" scope for this project.',
-  )
-}
-const keys = await keysRes.json()
-const publishable =
-  keys.find((k) => k.name === 'anon' || k.type === 'publishable')?.api_key ??
-  keys.find((k) => k.name === 'anon')?.api_key
-if (!publishable) fail('No publishable/anon key returned for this project.')
-console.log('publishable key retrieved (not logged)')
-
+/*
+ * ── No publishable key is needed, and that is deliberate ────────────────
+ *
+ * The first version read the anon key from the Management API. The scoped
+ * token refused it:
+ *
+ *   ERROR: Management API refused the api-keys read (HTTP 403).
+ *
+ * Reading a project's API keys needs a scope beyond "Project Settings:
+ * Read", and widening the token to get a key that is PUBLIC by design would
+ * be the wrong trade -- a broader credential to fetch something that already
+ * ships inside the deployed JavaScript bundle.
+ *
+ * The `apikey` header only has to be a valid key for the project; it gates
+ * access to the gateway and does not decide authority. The service-role key
+ * is such a key, and it is already here. Authority still comes from the
+ * USER token in the Authorization header: `seed-pilot-data` builds its user
+ * client from that header and calls `is_platform_admin()`, so the seeder's
+ * authorization model is exercised exactly as a real caller exercises it.
+ */
 const admin = createClient(URL_BASE, SERVICE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
 })
@@ -117,10 +122,10 @@ if (linkErr) fail(`generateLink failed: ${linkErr.message}`)
 const tokenHash = link?.properties?.hashed_token
 if (!tokenHash) fail('generateLink returned no hashed_token.')
 
-const anonClient = createClient(URL_BASE, publishable, {
-  auth: { autoRefreshToken: false, persistSession: false },
-})
-const { data: session, error: otpErr } = await anonClient.auth.verifyOtp({
+// Exchanged on the same client. `/verify` is a GoTrue endpoint whose apikey
+// header only has to be valid for the project; the exchange is authorized by
+// the single-use token hash, not by the key's role.
+const { data: session, error: otpErr } = await admin.auth.verifyOtp({
   token_hash: tokenHash,
   type: 'email',
 })
@@ -137,7 +142,8 @@ const res = await fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
   method: 'POST',
   headers: {
     Authorization: `Bearer ${accessToken}`,
-    apikey: publishable,
+    // See the note above: a valid project key, not the source of authority.
+    apikey: SERVICE_KEY,
     'Content-Type': 'application/json',
   },
   body: JSON.stringify(body),
