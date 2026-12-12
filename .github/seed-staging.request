@@ -2,6 +2,8 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 16: global default scenarios exist, so valuations, price
-# targets and outcomes can seed.
+# 2026-12-12 run 17 (98dbe5c9): seat names repaired in place, the 20-position
+# demo book written from production's own closes, the founder added to both
+# membership tables, and the ACT AI entitlement seeded DISABLED pending
+# budget approval.
 {}
