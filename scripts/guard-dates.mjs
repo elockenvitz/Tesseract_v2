@@ -67,7 +67,38 @@ for (const days of OFFSETS) {
   console.log(`\n=== unit suite at +${days} days ===`)
   const run = spawnSync(
     process.execPath,
-    ['node_modules/vitest/vitest.mjs', 'run', '--project', 'unit'],
+    /*
+     * BOTH projects, added 2026-12-12. `unit-node` was absent, and its
+     * absence was not cosmetic: the third instance of this defect class
+     * landed exactly there -- src/lib/memory/__tests__/thesis-review.test.ts
+     * pinned NOW to 2026-09-16 while `stateOf` reads `new Date()` against a
+     * 90-day threshold, so `daysAgo(3)` became exactly 90 real days old that
+     * morning. It blocked the Netlify build instead of being caught here.
+     * 39 test files in this project pin a date literal, so the gap was
+     * populated rather than theoretical.
+     *
+     * ── Correction, because the old comment here was wrong ───────────────
+     *
+     * This file used to close by printing "`unit-node` loads no setup file",
+     * and the first attempt at this fix believed it: it extracted the shim
+     * into its own module and added `setupFiles` to the `unit-node` project.
+     * MEASURED on a clean tree, with the shim still inside setup.ts and
+     * `unit-node` declaring `setupFiles: []`:
+     *
+     *   TEST_CLOCK_OFFSET_DAYS=400 vitest run --project unit-node
+     *   PROBE now=2028-01-16T16:51:23.681Z
+     *
+     * The clock moved. Vitest MERGES the root `test.setupFiles` into a
+     * project that `extends: true`, rather than letting the project's `[]`
+     * override it, so `unit-node` has always loaded `src/test/setup.ts`. The
+     * extraction was reverted; nothing but this flag was ever needed.
+     *
+     * That merge is the load-bearing assumption of this gate's reach, and it
+     * is surprising enough to be worth asserting rather than trusting --
+     * src/test/__tests__/clock-reach.test.ts fails if the shift ever stops
+     * arriving in this project.
+     */
+    ['node_modules/vitest/vitest.mjs', 'run', '--project', 'unit', '--project', 'unit-node'],
     {
       stdio: 'inherit',
       env: {
@@ -112,4 +143,6 @@ passed a value the component then ignored.
 }
 
 console.log(`\nPASS: the unit suite survives +${OFFSETS.join(' and +')} days.`)
-console.log('      Scope: the `unit` project only. `unit-node` loads no setup file.')
+console.log('      Scope: the `unit` and `unit-node` projects. Both load src/test/setup.ts,')
+console.log('      measured, not assumed -- see clock-reach.test.ts, which fails if one stops.')
+console.log('      Not covered: the storybook project, and any suite with its own runner.')
