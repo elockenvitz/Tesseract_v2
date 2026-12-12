@@ -492,6 +492,10 @@ const SAMPLE_VARIANT = {
   symbol: 'NVDA',
   action: 'add' as const,
   sizing_input: '+0.5',
+  /* The share count this variant resolves to, carried onto its
+   * simulation_trades row. Synthetic and a round lot, like
+   * SAMPLE_ACCEPTED_TRADE.resolved_delta_shares. */
+  resolved_shares: 800,
 }
 
 // Decision request (analyst asks PM to review)
@@ -507,6 +511,12 @@ const SAMPLE_ACCEPTED_TRADE = {
   symbol: 'MSFT',
   action: 'add',
   sizing_input: '+0.5',
+  /* The resolved share count the promotion commits. See the F-003b comment
+   * at the insert: the trigger refuses a simulation-sourced trade that
+   * carries neither resolved shares nor a price, and shares is the honest
+   * one to supply because it asserts nothing about a market. Synthetic, and
+   * a round lot so it reads as illustrative. */
+  resolved_delta_shares: 1200,
   acceptance_note: 'Adding 50bps on Azure re-acceleration thesis. Will revisit after Q2 earnings.',
   /* 'trade_lab' is NOT an accepted value. Measured 2026-11-29:
    *   accepted_trades_source_check
@@ -1221,6 +1231,15 @@ async function handleSeed(
       asset_id: variantAssetId,
       action: SAMPLE_VARIANT.action,
       created_by: pmId,
+      /*
+       * The resolved share count, so the simulation and the trade promoted
+       * out of it agree on one number. F-003b's wording is the reason this
+       * matters: "a promotion commits a number the simulation ALREADY
+       * RESOLVED". A lab row with an empty sizing column next to a
+       * committed trade carrying 1,200 shares would contradict the story
+       * the demo is telling about its own record keeping.
+       */
+      shares: SAMPLE_VARIANT.resolved_shares,
     })
 
     if (simTradeErr) {
@@ -1287,6 +1306,34 @@ async function handleSeed(
           unit: 'weight',
           mode: 'delta',
         },
+        /*
+         * ── F-003b: a committed trade carries the resolved number ────────
+         *
+         * Without this the insert is refused by the database:
+         *
+         *   F-003b: refusing to commit a simulation trade with no resolved
+         *   sizing (asset_id ..., sizing_input +0.5). A promotion commits a
+         *   number the simulation already resolved; re-size in Trade Lab
+         *   and promote again.
+         *
+         * public.assert_simulation_sizing_resolved() raises when source is
+         * 'simulation' AND coalesce(target_shares, delta_shares) is null AND
+         * price_at_acceptance is null. The seeder was sending a weight delta
+         * and nothing else, so it was committing a trade whose sizing had
+         * never been resolved -- precisely what that trigger exists to stop.
+         * The guard was right and the fixture was wrong.
+         *
+         * SHARES, NOT A PRICE. Either column satisfies the trigger, and
+         * shares is the honest one: a share count is a decision output that
+         * the Trade Lab resolves, whereas price_at_acceptance asserts a
+         * market figure. Staging has no price history and no holdings, so
+         * any price here would be invented and would travel into the app as
+         * though it were real. A share count asserts nothing about a market.
+         *
+         * The value is synthetic, like every other number in this corpus,
+         * and is deliberately a round lot so it reads as illustrative.
+         */
+        delta_shares: SAMPLE_ACCEPTED_TRADE.resolved_delta_shares,
         source: SAMPLE_ACCEPTED_TRADE.source,
         acceptance_note: SAMPLE_ACCEPTED_TRADE.acceptance_note,
         accepted_by: pmId,
