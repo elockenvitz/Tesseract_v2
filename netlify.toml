@@ -60,6 +60,34 @@ command = "npm run legal:publish:build && npm run guard:unit && npm run guard:td
   # detection behaviour.
   functions = "netlify/functions"
 
+  # ── Where the built site is. Its absence was a live defect ──────────────
+  #
+  # This key was MISSING until 2026-12-12, and nothing noticed because this
+  # site had never completed a git build: the only deploy it had ever
+  # published was an uploaded zip from 2026-05-22, which carries its own
+  # publish directory. The first real build revealed it, in the failed log
+  # for deploy 6b1d7d6fe702fb062446958d:
+  #
+  #   /opt/build/repo          <- the repository ROOT, not the build output
+  #
+  # With no `publish`, Netlify publishes the repo root. That is not a broken
+  # path that fails loudly; it is a DIFFERENT SITE that deploys successfully:
+  #
+  #   - The root `index.html` is Vite's source template. It references
+  #     `/src/main.tsx`, which no browser can execute, so the app renders a
+  #     blank page while the deploy reports green.
+  #   - Everything else in the tree is served too -- `docs/`, `scripts/`,
+  #     `CLAUDE.md`, `SECURITY-STAGING.md`, `package.json`, `node_modules/`.
+  #     On a public URL with no password, which this staging site is.
+  #
+  # So the failure mode is "the deploy succeeded and the product is gone",
+  # which is the kind this repository keeps paying for.
+  #
+  # `dist` is Vite's default outDir and vite.config.ts does not override it.
+  # Keep this in the file rather than in the Netlify UI: a value typed in the
+  # UI silently overrides this one and is invisible to review.
+  publish = "dist"
+
 [build.environment]
   # Vite's source-map generation balloons memory for our 8MB bundle —
   # default 2GB heap and our first 4GB bump both OOM during chunk
