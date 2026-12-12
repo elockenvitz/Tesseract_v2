@@ -756,6 +756,98 @@ async function repairSeatNames(organizationId) {
 }
 
 /**
+ * Fill price_history_cache through the function that owns it.
+ *
+ * Staging had ZERO price rows, and that is why the portfolio's Unrealised
+ * P&L column read "+$0 +0.0%" on all 20 positions while every row showed a
+ * cost basis and a price. portfolio_holdings.price holds the COST BASIS, so
+ * the mark has to come from the price authority, and with an empty cache the
+ * authority has nothing to return. The column was not broken; it had no
+ * second number to subtract.
+ *
+ * Written by CALLING yahoo-chart-proxy, not by inserting rows. That function
+ * is the sole writer to price_history_cache, deliberately: the cache used to
+ * be filled by the BROWSER through two upserts in usePositionLifecycle, which
+ * let any logged-in user of any organisation insert any (symbol, date).
+ * Seeding the table directly would reintroduce a second writer and prove
+ * nothing about the path the app actually uses. Going through the proxy also
+ * exercises its authorization gate and its gap-fill, so a fill that would
+ * fail in the app fails here.
+ *
+ * No new cost: the proxy fetches Yahoo's free chart endpoint. 38 calls, one
+ * per symbol in the universe, serialised with a small delay rather than
+ * fired in parallel.
+ */
+async function warmPriceHistory() {
+  const { data: assetRows, error: aErr } = await admin
+    .from('assets')
+    .select('symbol')
+    .order('symbol')
+  if (aErr) {
+    console.log(`  (could not read assets for the price warm-up: ${aErr.message})`)
+    return
+  }
+  const symbols = (assetRows ?? []).map((a) => a.symbol).filter(Boolean)
+  if (symbols.length === 0) {
+    console.log('  (no symbols to warm)')
+    return
+  }
+
+  let ok = 0
+  const failures = []
+  for (const symbol of symbols) {
+    try {
+      const res = await fetch(`${URL_BASE}/functions/v1/yahoo-chart-proxy`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          apikey: SERVICE_KEY,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ symbol, interval: '1d', range: '2y' }),
+      })
+      if (res.ok) ok += 1
+      else failures.push(`${symbol} HTTP ${res.status}`)
+    } catch (err) {
+      failures.push(`${symbol} ${String(err?.message || err)}`)
+    }
+    await new Promise((r) => setTimeout(r, 250))
+  }
+
+  // Read the cache back. The proxy returns 200 whether or not its cache fill
+  // landed -- the fill is deliberately best-effort so a chart still renders
+  // when the write fails. So HTTP 200 is not evidence, and the row count is.
+  const { count: rows } = await admin
+    .from('price_history_cache')
+    .select('*', { count: 'exact', head: true })
+  const { data: distinct } = await admin
+    .from('price_history_cache')
+    .select('symbol')
+    .limit(20000)
+  const covered = new Set((distinct ?? []).map((r) => r.symbol)).size
+
+  console.log(
+    `  price history: ${ok}/${symbols.length} proxy calls ok, ${rows ?? 0} rows,`
+    + ` ${covered}/${symbols.length} symbols covered`,
+  )
+  if (failures.length > 0) {
+    console.log(`  (price warm-up failures: ${failures.slice(0, 8).join(', ')})`)
+  }
+  if (covered === 0) {
+    fail(
+      'price_history_cache is still empty after the warm-up. Unrealised P&L would '
+      + 'read +$0 on every position, and no chart would render.',
+    )
+  }
+  if (covered < symbols.length / 2) {
+    fail(
+      `Only ${covered} of ${symbols.length} symbols have price history. More than half `
+      + 'the book would show no mark.',
+    )
+  }
+}
+
+/**
  * Put the platform admin on the portfolio's team.
  *
  * The three demo seats get portfolio_team rows from the seeder. The founder's
@@ -1118,6 +1210,7 @@ await ensureAssetUniverse()
 await ensureDefaultScenarios()
 await backfillSeatProfiles(body.organization_id)
 await repairSeatNames(body.organization_id)
+await warmPriceHistory()
 await ensureAdminOnPortfolioTeam(body.organization_id, body.portfolio_id)
 await ensureAiEntitlement(body.organization_id)
 await ensureHoldingsBook(body.organization_id, body.portfolio_id)
