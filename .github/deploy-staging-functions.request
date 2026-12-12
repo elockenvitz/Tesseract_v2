@@ -1,4 +1,5 @@
 # Functions to deploy to STAGING (pdajkwtrrjcqnjsyvyqt) only.
 #
-# 2026-12-12 redeploy: trade_labs is purged on teardown.
+# 2026-12-12 redeploy: the committed trade carries its resolved share count,
+# satisfying the F-003b sizing invariant.
 seed-pilot-data
