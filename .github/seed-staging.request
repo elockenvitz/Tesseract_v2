@@ -2,6 +2,6 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 10: teardown column fixed, so the wedged tenant can be
-# cleared and re-seeded in one pass.
+# 2026-12-12 run 11: the global asset universe is populated first, so the
+# seeder can resolve its 38 symbols instead of skipping every one.
 {}
