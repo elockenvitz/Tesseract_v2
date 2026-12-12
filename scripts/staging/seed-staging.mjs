@@ -308,13 +308,98 @@ if (!memberCount) {
 }
 console.log(`membership confirmed: admin is an active member of ${primarySpec.slug}`)
 
-// ── 6. Call the seeder ───────────────────────────────────────────────────
+/*
+ * ── 6. A portfolio in each tenant ───────────────────────────────────────
+ *
+ * Run 5 got past the org and stopped at:
+ *
+ *   seed-pilot-data HTTP 400
+ *     { "error": "organization_id and portfolio_id required" }
+ *
+ * The seeder seeds into an existing portfolio and creates none.
+ *
+ * Written with the service-role client rather than as the user. The app's
+ * own INSERT policy is:
+ *
+ *   organization_id = current_org_id() AND is_active_org_admin_of_current_org()
+ *
+ * and `current_org_id()` is session context that a freshly minted token has
+ * no reason to have settled yet. Seeding through it would be testing the
+ * session machinery, not seeding. The app's creation path is exercised
+ * separately in the UI.
+ *
+ * `organization_id` is set EXPLICITLY on the row, at write time, rather than
+ * being left to resolve from a mutable current-org at read time -- which is
+ * the ownership rule this schema is built on and the thing tenant isolation
+ * depends on.
+ *
+ * One portfolio per tenant, both of them, because the isolation test needs
+ * data on the far side of the boundary to be meaningful.
+ */
+const PORTFOLIOS = [
+  {
+    orgSlug: 'brightwater-capital',
+    name: 'Brightwater Global Equity',
+    benchmark: 'SPY',
+    description: 'Core long/short global equity book.',
+  },
+  {
+    orgSlug: 'kestrel-asset-management',
+    name: 'Kestrel Opportunities',
+    benchmark: 'SPY',
+    description: 'Second tenant. Must never be visible to Brightwater users.',
+  },
+]
+
+const portfolioByOrg = new Map()
+
+for (const spec of PORTFOLIOS) {
+  const org = (orgsAfter ?? []).find((o) => o.slug === spec.orgSlug)
+  if (!org) fail(`No organization for slug "${spec.orgSlug}".`)
+
+  const { data: existing, error: readErr } = await admin
+    .from('portfolios')
+    .select('id, name')
+    .eq('organization_id', org.id)
+    .limit(1)
+  if (readErr) fail(`Could not read portfolios for ${spec.orgSlug}: ${readErr.message}`)
+
+  if (existing?.length) {
+    portfolioByOrg.set(org.id, existing[0].id)
+    console.log(`  ${spec.orgSlug}: portfolio already present (${existing[0].id})`)
+    continue
+  }
+
+  const { data: made, error: insErr } = await admin
+    .from('portfolios')
+    .insert({
+      name: spec.name,
+      description: spec.description,
+      benchmark: spec.benchmark,
+      organization_id: org.id,
+      created_by: adminUserId,
+      status: 'active',
+      is_active: true,
+      inception_date: '2024-01-02',
+    })
+    .select('id')
+    .single()
+  if (insErr) fail(`Could not create the ${spec.orgSlug} portfolio: ${insErr.message}`)
+  portfolioByOrg.set(org.id, made.id)
+  console.log(`  ${spec.orgSlug}: portfolio created (${made.id})`)
+}
+
+// ── 7. Call the seeder ───────────────────────────────────────────────────
 const body = process.env.SEED_BODY ? JSON.parse(process.env.SEED_BODY) : {}
-// The seeder requires a UUID organization_id. Supply the provisioned one
-// unless the request file named a specific org.
+// The seeder requires both ids. Supply the provisioned ones unless the
+// request file named specific values.
 if (!body.organization_id) body.organization_id = primaryOrg.id
+if (!body.portfolio_id) body.portfolio_id = portfolioByOrg.get(body.organization_id)
+if (body.include_research === undefined) body.include_research = true
+if (!body.portfolio_id) fail('No portfolio id resolved for the target organization.')
 console.log(`calling seed-pilot-data for organization ${body.organization_id}`)
-console.log(`body keys: [${Object.keys(body).join(', ')}]`)
+console.log(`  portfolio ${body.portfolio_id}, include_research=${body.include_research}`)
+console.log(`  body keys: [${Object.keys(body).join(', ')}]`)
 
 const res = await fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
   method: 'POST',
