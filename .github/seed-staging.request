@@ -2,6 +2,6 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 8: demo seat profile rows are backfilled around the
-# broken handle_new_user trigger.
+# 2026-12-12 run 9: the seeder writes its own seat profile rows, and a
+# wedged tenant is cleared through the function DELETE route first.
 {}
