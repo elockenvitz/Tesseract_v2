@@ -684,34 +684,74 @@ if (!res.ok && text.includes('Demo users already exist')) {
    * Scoped to the demo seats of this one organization, by the same two
    * claims the seeder requires before adopting an account.
    */
-  const { data: seatPage, error: seatErr } = await admin.auth.admin.listUsers({
-    page: 1,
-    perPage: 200,
+  /*
+   * Clearing only the memberships was not enough. Run 13 got past the 409
+   * and then died on a surviving row from the previous attempt:
+   *
+   *   "Failed to create lab variant: duplicate key value violates unique
+   *    constraint \"idx_lab_variants_unique_asset\""
+   *
+   * So the reset has to clear the seeder's own rows, not just the two
+   * membership tables -- and the function's DELETE route already does
+   * exactly that, in dependency order, in one place. Reimplementing that
+   * list here would be a second copy to get wrong.
+   *
+   * Re-reading run 11's response closely, the route's ROW purges SUCCEEDED
+   * and only the auth deletion failed:
+   *
+   *   {"success": false, "removed": 0,
+   *    "removed_user_ids": [...],
+   *    "auth_failures": ["...: Database error deleting user", x3]}
+   *
+   * No `failures` key -- that is the array the route fills when a row
+   * delete fails, and it aborts before touching auth when it is non-empty.
+   * Its absence is the evidence that every row delete worked.
+   *
+   * So the route does the part that is needed and fails on the part that
+   * is not: deleting the seats, which cannot work against 60+
+   * non-cascading foreign keys, and which we actively do not want, because
+   * the seats keep their ids, their addresses and the configured password.
+   *
+   * This therefore accepts an auth-only failure and refuses a row-level
+   * one -- narrow enough that a genuine purge failure still stops the run.
+   */
+  const del = await fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      apikey: SERVICE_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ organization_id: body.organization_id }),
   })
-  if (seatErr) fail(`Could not list auth users to scope the reset: ${seatErr.message}`)
+  const delText = await del.text()
 
-  const seatIds = (seatPage?.users ?? [])
-    .filter(
-      (u) =>
-        u.app_metadata?.is_demo_user === true &&
-        u.app_metadata?.demo_org_id === body.organization_id,
+  let delParsed = null
+  try {
+    delParsed = JSON.parse(delText)
+  } catch {
+    /* handled below */
+  }
+
+  const rowFailures = delParsed?.failures ?? []
+  const authFailures = delParsed?.auth_failures ?? []
+
+  if (rowFailures.length > 0) {
+    fail(
+      `Cleanup could not delete demo rows, so re-seeding would hit the same ` +
+        `state: ${rowFailures.join('; ')}`,
     )
-    .map((u) => u.id)
-
-  if (seatIds.length === 0) {
-    fail('The seeder reported existing demo users but none carry this org\'s demo claims.')
   }
 
-  for (const table of ['portfolio_team', 'organization_memberships']) {
-    const { error: delErr } = await admin
-      .from(table)
-      .delete()
-      .in('user_id', seatIds)
-      .eq(table === 'organization_memberships' ? 'organization_id' : 'portfolio_id',
-          table === 'organization_memberships' ? body.organization_id : body.portfolio_id)
-    if (delErr) fail(`Could not clear ${table} for the demo seats: ${delErr.message}`)
+  if (!del.ok && authFailures.length === 0) {
+    fail(`Cleanup failed for a reason that is not auth deletion: ${delText.slice(0, 300)}`)
   }
-  console.log(`  cleared membership and team rows for ${seatIds.length} demo seat(s); no user deleted`)
+
+  console.log(
+    `  demo rows cleared (cleanup HTTP ${del.status}). ` +
+      `${authFailures.length} seat(s) deliberately kept: deleting them is blocked by ` +
+      'non-cascading foreign keys, and keeping them preserves their ids and password.',
+  )
 
   // The cleanup deletes the auth users, so the next call creates fresh
   // seats -- which lands back on the missing-profile-row problem above.

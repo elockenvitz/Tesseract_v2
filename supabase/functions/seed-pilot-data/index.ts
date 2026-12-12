@@ -1469,6 +1469,19 @@ async function handleCleanup(
   // row now, so the teardown has to remove it or every reset leaves an
   // orphaned simulation behind.
   await purge('simulations', 'created_by')
+  /*
+   * trade_labs was missing from this list, so a reset left the lab behind
+   * and the next run died on a unique index rather than a foreign key:
+   *
+   *   "Failed to create lab variant: duplicate key value violates unique
+   *    constraint \"idx_lab_variants_unique_asset\""
+   *
+   * MEASURED on staging: lab_variants carries idx_lab_variants_unique_asset
+   * and idx_lab_variants_unique_asset_view, so a surviving variant blocks
+   * re-seeding the same asset. AFTER lab_variants and simulation_trades,
+   * both of which reference trade_labs.
+   */
+  await purge('trade_labs', 'created_by')
   await purge('trade_queue_items', 'created_by')
   await purge('portfolio_team', 'user_id')
   await purge('organization_memberships', 'user_id')
