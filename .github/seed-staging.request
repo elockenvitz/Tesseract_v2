@@ -2,6 +2,5 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 11: the global asset universe is populated first, so the
-# seeder can resolve its 38 symbols instead of skipping every one.
+# 2026-12-12 run 12: reset by membership, not by deleting users.
 {}
