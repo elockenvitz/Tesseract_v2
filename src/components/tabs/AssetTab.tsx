@@ -2546,12 +2546,21 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         return []
       }
 
-      // Also fetch parent workflows to check if they're archived
+      // Also fetch parent workflows to check if they're archived.
+      //
+      // Skipped when there is no parent to look up. See the same fix in
+      // AssetTableView: `.in('id', ['none'])` sends the literal string "none"
+      // where a uuid is expected, so the request 400s and the result is
+      // undefined -- producing the same empty archived set it would have
+      // produced anyway, which is how a failed request per render stayed
+      // invisible.
       const parentIds = [...new Set(allBranches?.map(b => b.parent_workflow_id).filter(Boolean) || [])]
-      const { data: parentWorkflows } = await supabase
-        .from('workflows')
-        .select('id, archived')
-        .in('id', parentIds.length > 0 ? parentIds : ['none'])
+      const { data: parentWorkflows } = parentIds.length > 0
+        ? await supabase
+            .from('workflows')
+            .select('id, archived')
+            .in('id', parentIds)
+        : { data: [] }
 
       const archivedParentIds = new Set(
         parentWorkflows?.filter(p => p.archived).map(p => p.id) || []

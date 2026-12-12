@@ -816,33 +816,73 @@ async function warmPriceHistory() {
 
   // Read the cache back. The proxy returns 200 whether or not its cache fill
   // landed -- the fill is deliberately best-effort so a chart still renders
-  // when the write fails. So HTTP 200 is not evidence, and the row count is.
+  // when the write fails, and its own log says "CACHE FILL DEAD" for that
+  // case. So HTTP 200 is not evidence.
   const { count: rows } = await admin
     .from('price_history_cache')
     .select('*', { count: 'exact', head: true })
-  const { data: distinct } = await admin
-    .from('price_history_cache')
-    .select('symbol')
-    .limit(20000)
-  const covered = new Set((distinct ?? []).map((r) => r.symbol)).size
+
+  /**
+   * Coverage is counted per symbol, with a HEAD request each.
+   *
+   * NOT by selecting the symbol column and counting distinct values in
+   * JavaScript. PostgREST caps a response at its configured maximum rows
+   * (1000 by default) regardless of `.limit(20000)`, so that approach read
+   * one symbol's worth of rows out of 18,537 and reported "2 of 38 symbols
+   * covered" while the cache was in fact almost complete. A truncated read
+   * that looks like a total is worse than no measurement, because it fails
+   * the run for the wrong reason.
+   */
+  const covered = []
+  const uncovered = []
+  for (const symbol of symbols) {
+    const { count } = await admin
+      .from('price_history_cache')
+      .select('*', { count: 'exact', head: true })
+      .eq('symbol', symbol)
+    if ((count ?? 0) > 0) covered.push(symbol)
+    else uncovered.push(symbol)
+  }
 
   console.log(
     `  price history: ${ok}/${symbols.length} proxy calls ok, ${rows ?? 0} rows,`
-    + ` ${covered}/${symbols.length} symbols covered`,
+    + ` ${covered.length}/${symbols.length} symbols covered`,
   )
   if (failures.length > 0) {
     console.log(`  (price warm-up failures: ${failures.slice(0, 8).join(', ')})`)
   }
-  if (covered === 0) {
+  if (uncovered.length > 0) {
+    console.log(`  (no price history: ${uncovered.join(', ')})`)
+  }
+
+  /**
+   * The hard requirement is the BOOK, not the universe.
+   *
+   * A covered name with no holding shows an empty chart, which is a visible
+   * gap but not a wrong number. A HELD position with no mark makes Unrealised
+   * P&L read +$0 for that row and silently understates the portfolio, so that
+   * is what fails the run.
+   *
+   * Known shortfall: Yahoo spells class shares with a hyphen, so BRK.B is
+   * rejected (HTTP 502 from the proxy) and keeps no history here. Production
+   * has BRK.B history, so it arrived there by another path -- the proxy's
+   * handling of a dotted ticker is a real gap, recorded rather than papered
+   * over by rewriting the symbol, which would store it under a ticker no
+   * asset row matches.
+   */
+  const bookSymbols = JSON.parse(
+    await readFile(new URL('./holdings-book.json', import.meta.url), 'utf8'),
+  ).positions.map((p) => p.symbol)
+  const heldWithoutPrice = bookSymbols.filter((s) => !covered.includes(s))
+  if (heldWithoutPrice.length > 0) {
     fail(
-      'price_history_cache is still empty after the warm-up. Unrealised P&L would '
-      + 'read +$0 on every position, and no chart would render.',
+      `${heldWithoutPrice.length} HELD position(s) have no price history: `
+      + `${heldWithoutPrice.join(', ')}. Unrealised P&L would read +$0 on those rows.`,
     )
   }
-  if (covered < symbols.length / 2) {
+  if (covered.length === 0) {
     fail(
-      `Only ${covered} of ${symbols.length} symbols have price history. More than half `
-      + 'the book would show no mark.',
+      'price_history_cache is still empty after the warm-up. No chart would render.',
     )
   }
 }

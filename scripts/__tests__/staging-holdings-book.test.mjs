@@ -215,3 +215,67 @@ describe('the seeding code that writes the book', () => {
     expect(holdings).toMatch(/ILLUSTRATIVE/)
   })
 })
+
+describe('the price-history warm-up', () => {
+  const warmRaw = script.slice(
+    script.indexOf('async function warmPriceHistory'),
+    script.indexOf('async function ensureAdminOnPortfolioTeam'),
+  )
+  /**
+   * Comments stripped before asserting on code.
+   *
+   * These checks name the bad pattern, and the code's own comments explain
+   * the same bad pattern in order to stop someone reintroducing it. Matching
+   * raw text therefore finds the explanation and fails on a correct file --
+   * which is precisely what happened the first time this suite ran.
+   */
+  const warm = warmRaw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^[ \t]*\/\/.*$/gm, '')
+
+  it('found its subject, and stripping comments left the code', () => {
+    expect(warmRaw.length).toBeGreaterThan(500)
+    expect(warm.length).toBeGreaterThan(400)
+    expect(warm).toMatch(/yahoo-chart-proxy/)
+    // Proof the strip removed prose and not the statements.
+    expect(warmRaw).toMatch(/PostgREST caps a response/)
+    expect(warm).not.toMatch(/PostgREST caps a response/)
+  })
+
+  it('fills the cache through the proxy rather than inserting rows', () => {
+    // price_history_cache has exactly one legitimate writer. Inserting here
+    // would reintroduce the second writer that used to let any logged-in
+    // user of any organisation write any (symbol, date).
+    expect(warm).not.toMatch(/from\('price_history_cache'\)\s*\.\s*(insert|upsert)/)
+    expect(warm).toMatch(/functions\/v1\/yahoo-chart-proxy/)
+  })
+
+  it('does not count symbol coverage from a selected column', () => {
+    // The trap this check exists for: PostgREST caps a response at its
+    // configured maximum rows whatever `.limit()` says, so counting distinct
+    // values of a selected `symbol` column read 1000 rows out of 18,537 and
+    // reported "2 of 38 symbols covered" while the cache was nearly
+    // complete. Coverage is counted with a HEAD count per symbol instead.
+    // Scoped to the CACHE read. Selecting `symbol` from `assets` is the
+    // legitimate way to get the symbol list and must stay allowed.
+    expect(warm).not.toMatch(
+      /from\('price_history_cache'\)[\s\S]{0,80}\.select\(\s*'symbol'\s*\)/,
+    )
+    expect(warm).toMatch(/count:\s*'exact',\s*head:\s*true/)
+    expect(warm).toMatch(/\.eq\('symbol',\s*symbol\)/)
+  })
+
+  it('fails on a held position with no mark, not on universe coverage', () => {
+    // A covered name with no holding shows an empty chart. A HELD position
+    // with no mark makes Unrealised P&L read +$0 and understates the book.
+    expect(warm).toMatch(/heldWithoutPrice/)
+    expect(warm).toMatch(/holdings-book\.json/)
+  })
+
+  it('does not rewrite a ticker to make the provider accept it', () => {
+    // Yahoo spells class shares with a hyphen, so BRK.B is rejected. Sending
+    // BRK-B would store history under a ticker no asset row matches, which
+    // looks like a fix and is a silent miss.
+    expect(warm).not.toMatch(/replace\(\s*['"/]\\?\.['"/]/)
+  })
+})

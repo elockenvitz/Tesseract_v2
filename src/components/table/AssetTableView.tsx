@@ -1202,12 +1202,22 @@ export function AssetTableView({
         return []
       }
 
-      // Also fetch parent workflows to check if they're archived
+      // Also fetch parent workflows to check if they're archived.
+      //
+      // Skipped entirely when there is no parent to look up. The previous
+      // `.in('id', ['none'])` sent the literal string "none" where the column
+      // expects a uuid, so PostgREST answered 400 and `parentWorkflows` came
+      // back undefined. The outcome happened to be the same -- an empty
+      // archived set -- which is exactly why it went unnoticed: a failed
+      // request on every render of this view, feeding a filter that silently
+      // did nothing.
       const parentIds = [...new Set(allBranches?.map(b => b.parent_workflow_id).filter(Boolean) || [])]
-      const { data: parentWorkflows } = await supabase
-        .from('org_workflows_v')
-        .select('id, archived')
-        .in('id', parentIds.length > 0 ? parentIds : ['none'])
+      const { data: parentWorkflows } = parentIds.length > 0
+        ? await supabase
+            .from('org_workflows_v')
+            .select('id, archived')
+            .in('id', parentIds)
+        : { data: [] }
 
       const archivedParentIds = new Set(
         parentWorkflows?.filter(p => p.archived).map(p => p.id) || []
