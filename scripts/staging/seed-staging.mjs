@@ -389,7 +389,98 @@ for (const spec of PORTFOLIOS) {
   console.log(`  ${spec.orgSlug}: portfolio created (${made.id})`)
 }
 
-// ── 7. Call the seeder ───────────────────────────────────────────────────
+/*
+ * ── 7. Give every demo seat a profile row ───────────────────────────────
+ *
+ * Run 7 created all three seats and then failed with:
+ *
+ *   seed-pilot-data HTTP 500
+ *     "Failed to add demo seats to the portfolio team: insert or update on
+ *      table \"portfolio_team\" violates foreign key constraint
+ *      \"portfolio_team_user_id_fkey\""
+ *
+ * MEASURED on staging after that run:
+ *
+ *   auth seats                3  (demo-pm / demo-analyst / demo-cio, correct
+ *                                 app_metadata: is_demo_user, demo_org_id)
+ *   public.users seat rows    0
+ *   updated_at > created_at   true, by about 5ms, on all three
+ *
+ * `portfolio_team.user_id` references public.users, so the insert had
+ * nothing to point at.
+ *
+ * The cause is `public.handle_new_user()`, the AFTER INSERT trigger on
+ * auth.users that is supposed to write the profile row. It is SECURITY
+ * DEFINER with NO pinned search_path and it writes to an UNQUALIFIED
+ * `users`:
+ *
+ *   INSERT INTO users (id, email) VALUES (NEW.id, NEW.email)
+ *   ON CONFLICT (id) DO UPDATE SET email = NEW.email, updated_at = now();
+ *
+ * SECURITY DEFINER does not change search_path -- it stays the caller's,
+ * and the caller here is GoTrue. So `users` resolves to AUTH.users, the
+ * statement conflicts on the row that was just inserted, and the ON
+ * CONFLICT branch updates auth.users instead. That is exactly the 5ms
+ * `updated_at` bump, it writes no profile row, and it raises no error, so
+ * the failure surfaces later as someone else's foreign key violation.
+ *
+ * Production's definition is BYTE-IDENTICAL (proconfig null on both), so
+ * this is not restore drift. Fixing it properly is a migration against
+ * production, which is out of scope here -- it is written up as a finding
+ * instead. This backfill is the staging-side workaround and touches
+ * nothing production runs.
+ *
+ * Idempotent, and it runs BEFORE the call as well as after a failure, so a
+ * rebuilt staging heals in one run instead of needing two: the first pass
+ * covers seats that already exist, the retry covers seats this very run
+ * created.
+ */
+async function backfillSeatProfiles(organizationId) {
+  const { data: page, error: listErr } = await admin.auth.admin.listUsers({
+    page: 1,
+    perPage: 200,
+  })
+  if (listErr) {
+    console.log(`  (could not list auth users: ${listErr.message})`)
+    return 0
+  }
+
+  // Only this org's demo seats. The same two claims the seeder itself
+  // requires before it will adopt an existing account, so this cannot
+  // mint a profile row for an unrelated user.
+  const seats = (page?.users ?? []).filter(
+    (u) =>
+      u.app_metadata?.is_demo_user === true &&
+      u.app_metadata?.demo_org_id === organizationId,
+  )
+  if (seats.length === 0) return 0
+
+  const { data: present, error: readErr } = await admin
+    .from('users')
+    .select('id')
+    .in('id', seats.map((u) => u.id))
+  if (readErr) {
+    console.log(`  (could not read profile rows: ${readErr.message})`)
+    return 0
+  }
+
+  const have = new Set((present ?? []).map((r) => r.id))
+  const missing = seats.filter((u) => !have.has(u.id))
+  if (missing.length === 0) return 0
+
+  // Exactly the columns handle_new_user() was meant to write.
+  const { error: insErr } = await admin
+    .from('users')
+    .insert(missing.map((u) => ({ id: u.id, email: u.email })))
+  if (insErr) {
+    console.log(`  (could not backfill profile rows: ${insErr.message})`)
+    return 0
+  }
+  console.log(`  backfilled ${missing.length} demo seat profile row(s)`)
+  return missing.length
+}
+
+// ── 8. Call the seeder ───────────────────────────────────────────────────
 const body = process.env.SEED_BODY ? JSON.parse(process.env.SEED_BODY) : {}
 // The seeder requires both ids. Supply the provisioned ones unless the
 // request file named specific values.
@@ -401,19 +492,46 @@ console.log(`calling seed-pilot-data for organization ${body.organization_id}`)
 console.log(`  portfolio ${body.portfolio_id}, include_research=${body.include_research}`)
 console.log(`  body keys: [${Object.keys(body).join(', ')}]`)
 
-const res = await fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
-  method: 'POST',
-  headers: {
-    Authorization: `Bearer ${accessToken}`,
-    // See the note above: a valid project key, not the source of authority.
-    apikey: SERVICE_KEY,
-    'Content-Type': 'application/json',
-  },
-  body: JSON.stringify(body),
-})
+await backfillSeatProfiles(body.organization_id)
 
-const text = await res.text()
+const callSeeder = () =>
+  fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      // See the note above: a valid project key, not the source of authority.
+      apikey: SERVICE_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  })
+
+let res = await callSeeder()
+let text = await res.text()
 console.log(`seed-pilot-data HTTP ${res.status}`)
+
+/*
+ * One retry, and only for this one cause. The seats are created by the call
+ * itself, so on a fresh staging the FIRST call is the one that creates the
+ * accounts whose profile rows are then missing; backfilling and calling
+ * again completes it. The seeder is idempotent for seats -- it adopts an
+ * existing account when `is_demo_user` and `demo_org_id` both match -- so
+ * the retry resets passwords rather than duplicating anything.
+ *
+ * Narrow on purpose: any other failure is reported, not retried, because a
+ * blind retry turns a real error into a slower real error.
+ */
+if (!res.ok && text.includes('portfolio_team_user_id_fkey')) {
+  console.log('\nSeats exist but had no profile rows. Backfilling and retrying once.')
+  const filled = await backfillSeatProfiles(body.organization_id)
+  if (filled > 0) {
+    res = await callSeeder()
+    text = await res.text()
+    console.log(`seed-pilot-data HTTP ${res.status} (retry)`)
+  } else {
+    console.log('  nothing to backfill, so the retry would fail the same way')
+  }
+}
 
 let parsed = null
 try {
