@@ -155,12 +155,49 @@ detail and the one-column migration it would need:
 scoped to production, so staging's schema, users and data are unknown to me,
 and every staging claim below is a plan rather than a measurement.
 
-Add the staging project to `.mcp.json` as a second, read-only server.
-**Follow the existing `--read-only` pattern; do not paste a token into chat,
-and do not read the file to me.** Then `/mcp` will list it.
+Add a second server to `.mcp.json`, beside the existing `supabase` one. The
+block, with no secret in it:
 
-**Verify:** I can run `select current_setting('transaction_read_only')`
-against staging and get `on`.
+```json
+"supabase-staging": {
+  "command": "npx",
+  "args": [
+    "-y", "@supabase/mcp-server-supabase@latest",
+    "--read-only",
+    "--project-ref=pdajkwtrrjcqnjsyvyqt"
+  ],
+  "env": { "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}" }
+}
+```
+
+**Copy the `command`, `args` shape and `env` from the existing `supabase`
+entry if they differ from the above.** Do not read the file to me and do not
+paste a token into chat. `${SUPABASE_ACCESS_TOKEN}` is the supported
+placeholder form, so the file stays safe to read and diff.
+
+**`--read-only` IS NOT OPTIONAL, and leaving it out breaks your pushes.**
+I checked this rather than assuming: `guard-mcp-readonly.mjs` fails on **any**
+Supabase MCP server missing that flag, regardless of which project it points
+at. The pre-push hook runs that guard, so a writable staging entry would
+stop every `git push` until you fixed it.
+
+That blanket rule is correct and I did not weaken it. The guard exists
+because a `CREATE TABLE` probe ran against production on 2026-11-15 and
+returned `[]` with no prompt and no error; a guard that chose what to check
+by reading a label would be trusting the thing that was wrong.
+
+**I did register the staging ref so the report names it** rather than saying
+"not in this guard's known list". That is labelling only, and the comment in
+the file says so explicitly, because the obvious next edit is to make the
+label control the check.
+
+**Read-only is enough for what I need to do.** Assessing the schema (5c) is
+reads. Seeding (5e) goes through the `seed-pilot-data` Edge Function, which
+is platform-admin gated and deploys through a reviewed workflow. That is the
+designed write path, not MCP SQL.
+
+**Verify:** `/mcp` lists `supabase-staging`, and I can run
+`select current_setting('transaction_read_only')` against it and get `on`.
 
 ### 5b. Password-protect the staging site · YOU · 2 minutes
 

@@ -111,8 +111,40 @@ import { readFileSync, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
-/** Project refs known to be live. A ref not listed here is still reported. */
-const PRODUCTION_REFS = { wfcebeagznzgeuyysbnt: 'production' }
+/**
+ * Project refs this guard can name. A ref not listed here is still reported,
+ * with a note asking which environment it is.
+ *
+ * ── These labels do NOT change what passes ────────────────────────────────
+ *
+ * `--read-only` is required on EVERY Supabase MCP server, whatever its ref
+ * and whether or not it is named here. The label is only the text in the
+ * report. Read the `if (!readOnly)` branch before assuming otherwise: it
+ * does not consult this map.
+ *
+ * That is deliberate and should stay that way. The reason is the specific
+ * mistake this guard was written for: on 2026-11-15 a `CREATE TABLE` probe
+ * ran against production and returned `[]`, with no prompt and no error. A
+ * guard that decided which connections to check by reading a label would be
+ * trusting exactly the thing that was wrong. A mislabelled or newly added
+ * project would simply not be checked.
+ *
+ * ── So staging is read-only here too, and that is not an oversight ────────
+ *
+ * Seeding staging needs writes, and the write path for that is the
+ * `seed-pilot-data` Edge Function, which is platform-admin gated and
+ * deploys through a reviewed workflow. It is not MCP SQL.
+ *
+ * Adding a staging server WITHOUT `--read-only` fails this guard, and the
+ * pre-push hook runs it, so every `git push` would stop. If that happens,
+ * the fix is to add `--read-only`, not to exempt the ref.
+ */
+const PRODUCTION_REFS = {
+  wfcebeagznzgeuyysbnt: 'production',
+  // The staging project. Named so the report stops calling it unknown;
+  // the read-only requirement applies to it identically.
+  pdajkwtrrjcqnjsyvyqt: 'staging',
+}
 
 const EXIT_OK = 0
 const EXIT_UNSAFE = 1
