@@ -727,6 +727,7 @@ where n.nspname='public' and c.relkind='r'
     $schemaRaw  = Join-Path $WorkDir 'prod-public-schema.raw.sql'
     $schemaUse  = Join-Path $WorkDir 'prod-public-schema.sql'
     $role       = Join-Path $WorkDir 'prod-role.sql'
+    $roleFin    = Join-Path $WorkDir 'prod-role-finalize.sql'
     $authTrig   = Join-Path $WorkDir 'prod-auth-triggers.sql'
     $stBuckets  = Join-Path $WorkDir 'prod-storage-buckets.sql'
     $stPolicies = Join-Path $WorkDir 'prod-storage-policies.sql'
@@ -745,6 +746,41 @@ where n.nspname='public' and c.relkind='r'
     # owns it. Step 5 keeps the schema (to preserve its default privileges), so
     # those statements would fail under ON_ERROR_STOP. Stripped visibly rather
     # than hoped away.
+    <#
+      Which `ALTER DEFAULT PRIVILEGES FOR ROLE <r>` statements can be executed
+      is not a property of the name `postgres`; it is whether the role doing the
+      restore can SET ROLE to <r>. Hardcoding `postgres` was right for this pair
+      of projects and wrong in general, so the question is asked of staging.
+
+      On the live projects this strips the twelve `FOR ROLE supabase_admin`
+      statements (postgres is not a member) and keeps the ten `FOR ROLE
+      postgres` ones.
+    #>
+    $forRoles = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($line in [System.IO.File]::ReadLines($schemaRaw)) {
+      if ($line -match '^\s*ALTER DEFAULT PRIVILEGES\s+FOR ROLE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?') {
+        $null = $forRoles.Add($Matches[1])
+      }
+    }
+    $canActAs = @{}
+    if ($forRoles.Count -gt 0) {
+      $stagingProbe = Get-Target 'staging'
+      $inList = ($forRoles | ForEach-Object { "'" + $_ + "'" }) -join ', '
+      $answer = Get-Scalar -Target $stagingProbe -Sql @"
+select coalesce(string_agg(r.rolname || '=' || pg_has_role(current_user, r.rolname, 'MEMBER')::text, '|'), '')
+from pg_roles r where r.rolname in ($inList)
+"@
+      foreach ($pair in ($answer -split '\|')) {
+        $kv = $pair -split '=', 2
+        if ($kv.Count -eq 2) { $canActAs[$kv[0]] = ($kv[1] -eq 'true') }
+      }
+      Write-Note "default-privilege grantors in the dump: $(($forRoles | Sort-Object) -join ', ')"
+      foreach ($r in ($forRoles | Sort-Object)) {
+        $ok = if ($canActAs.ContainsKey($r)) { $canActAs[$r] } else { $false }
+        Write-Note ("  {0,-22} staging can act as it: {1}" -f $r, $ok)
+      }
+    }
+
     $stripped = 0
     $strippedAcl = 0
     $filtered = New-Object System.Collections.Generic.List[string]
@@ -763,9 +799,10 @@ where n.nspname='public' and c.relkind='r'
       # They are also unnecessary: staging's platform defaults are already in
       # place and step 5a preserves them (3 entries before, 3 after). Only sets
       # granted BY `postgres` are replayable, and those are kept.
-      elseif ($line -match '^\s*ALTER DEFAULT PRIVILEGES\s+FOR ROLE\s+(\S+)' -and $Matches[1] -notmatch '^"?postgres"?$') {
+      elseif ($line -match '^\s*ALTER DEFAULT PRIVILEGES\s+FOR ROLE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?' -and
+              -not ($canActAs.ContainsKey($Matches[1]) -and $canActAs[$Matches[1]])) {
         $strippedAcl++
-        $filtered.Add("-- stripped: postgres is not a member of $($Matches[1]), so this cannot be executed: $line")
+        $filtered.Add("-- stripped: the restoring role on staging cannot act as $($Matches[1]), so this cannot be executed: $line")
       }
       else { $filtered.Add($line) }
     }
@@ -776,7 +813,7 @@ where n.nspname='public' and c.relkind='r'
     [System.IO.File]::WriteAllLines($schemaUse, $filtered, (New-Object System.Text.UTF8Encoding $false))
     if ($stripped -gt 0) { Write-Ok "stripped $stripped schema-level statement(s); the public schema on staging is kept, not recreated" }
     else { Write-Ok 'no CREATE/ALTER SCHEMA public statement in the dump' }
-    if ($strippedAcl -gt 0) { Write-Ok "stripped $strippedAcl ALTER DEFAULT PRIVILEGES statement(s) for a role postgres cannot act as; staging's own are preserved by 5a" }
+    if ($strippedAcl -gt 0) { Write-Ok "stripped $strippedAcl ALTER DEFAULT PRIVILEGES statement(s) whose grantor the restoring role cannot act as; staging's own are preserved by 5a" }
     else { Write-Note 'no ALTER DEFAULT PRIVILEGES FOR ROLE <other> in the dump' }
 
     <#
@@ -806,6 +843,29 @@ where n.nspname='public' and c.relkind='r'
       Fail 'the role sidecar contains a trigger. It runs before the schema, so a trigger there cannot work. Regenerate from export-role.sql.'
     }
     Write-Ok 'role sidecar: creates the role, and nothing that depends on public'
+    if (Select-String -Path $role -Pattern 'grant create on schema public' -Quiet) {
+      Write-Note 'it includes a TEMPORARY grant of create on schema public to the role:'
+      Write-Note 'ALTER ... OWNER TO requires the new owner to hold CREATE on the schema,'
+      Write-Note 'and production does not grant it (a superuser assigned the ownership'
+      Write-Note 'there). Step 5d revokes it and PROVES it is gone.'
+    }
+
+    Write-Note 'generating the role finalize file (reverts the temporary grant)...'
+    Invoke-Pg -Target $prod -Tool psql `
+      -Arguments @('-X', '-A', '-t', '-q', '-v', 'ON_ERROR_STOP=1', '-o', $roleFin,
+                   '-f', (Join-Path $SqlDir 'export-role-finalize.sql'))
+    # The pairing is enforced, not hoped for. If the role sidecar grants CREATE
+    # the finalize file MUST revoke it. Both are generated from the same
+    # production predicate, so a mismatch means one of them was edited.
+    $tmpGrant = [bool](Select-String -Path $role    -Pattern 'grant create on schema public' -Quiet)
+    $tmpRevk  = [bool](Select-String -Path $roleFin -Pattern 'revoke create on schema public' -Quiet)
+    if ($tmpGrant -ne $tmpRevk) {
+      Fail "the role sidecar grants create on schema public ($tmpGrant) but the finalize file revokes it ($tmpRevk). They must agree, or the restore leaves the role holding a privilege production does not give it."
+    }
+    if (-not (Select-String -Path $roleFin -Pattern 'does not own' -Quiet)) {
+      Fail 'the finalize file has no ownership assertion. Without it, step 5d could report success while the two SECURITY DEFINER functions are owned by postgres.'
+    }
+    Write-Ok "role finalize: revoke emitted=$tmpRevk, with ownership, privilege and attribute assertions"
 
     Write-Note 'generating the auth.users trigger sidecar (applied AFTER the schema)...'
     Invoke-Pg -Target $prod -Tool psql `
@@ -837,7 +897,7 @@ where n.nspname='public' and c.relkind='r'
     $spCount = (Select-String -Path $stPolicies -Pattern 'create policy' -AllMatches -ErrorAction SilentlyContinue | Measure-Object).Count
     Write-Ok "storage policies: $spCount generated"
     Write-Note 'CREATE POLICY needs ownership of storage.objects, which postgres does not'
-    Write-Note 'have. Step 5f applies these non-fatally and reports the refusal.'
+    Write-Note 'have. Step 5g applies these non-fatally and reports the refusal.'
 
     # Version strings only. Needed so that, after step 7, the Supabase CLI does
     # not try to replay 830 migrations against staging.
@@ -851,13 +911,14 @@ where n.nspname='public' and c.relkind='r'
 
     Write-Head 'the two assertions that make this "schema only" a fact'
     Assert-NoData $schemaUse
-    foreach ($f in @($schemaUse, $role, $authTrig, $stBuckets, $stPolicies, $ledger)) { Assert-NoSecrets $f }
+    foreach ($f in @($schemaUse, $role, $roleFin, $authTrig, $stBuckets, $stPolicies, $ledger)) { Assert-NoSecrets $f }
 
     @(
       "exported   : $(Get-Date -Format o)"
       "source     : $PROD_REF (read-only)"
       "schema     : $schemaUse  sha256=$((Get-FileHash -Algorithm SHA256 $schemaUse).Hash)"
       "role       : $role  (apply BEFORE the schema)"
+      "role final : $roleFin  (apply AFTER it; reverts the temporary grant)"
       "auth trig  : $authTrig  ($trigEmitted trigger(s), apply AFTER the schema)"
       "buckets    : $stBuckets  ($bucketCount)"
       "policies   : $stPolicies  ($spCount, expected to be refused)"
@@ -878,7 +939,11 @@ where n.nspname='public' and c.relkind='r'
     $staging = Get-Target 'staging'
 
     $schemaUse = Join-Path $WorkDir 'prod-public-schema.sql'
-    $storage   = Join-Path $WorkDir 'prod-storage.sql'
+    $role      = Join-Path $WorkDir 'prod-role.sql'
+    $storage   = Join-Path $WorkDir 'prod-storage-buckets.sql'
+    foreach ($f in @($schemaUse, $role, $storage)) {
+      if (-not (Test-Path $f)) { Fail "$f is missing. Re-run -Step 3; it is read-only on production and keeps the existing backup." }
+    }
 
     Write-Head 'what the export will create on staging'
     foreach ($pair in @(
@@ -929,9 +994,71 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
     Write-Note 'touches, so staging keeps its current count of 0.'
 
     Write-Head 'storage objects to be created'
-    $storage = Join-Path $WorkDir 'prod-storage-buckets.sql'
     Get-Content -Path $storage | Where-Object { $_ -match '^insert into storage\.buckets' } |
       ForEach-Object { Write-Note (($_ -replace '^insert into storage\.buckets.*?values \(', '') -replace '\).*$', '') }
+
+    <#
+      ── The OWNER TO preflight ────────────────────────────────────────────
+
+      Step 5c died on 2026-12-12 at
+
+        prod-public-schema.sql:18211: ERROR: permission denied for schema public
+
+      which is `ALTER FUNCTION ... OWNER TO tesseract_audience_writer`.
+      PostgreSQL requires the NEW OWNER of an object to hold CREATE on its
+      schema. That is not special to one role: EVERY distinct `OWNER TO` target
+      in the export has to satisfy it.
+
+      So rather than fix the one role that happened to fail, every owner named
+      in the export is enumerated here and checked against staging before
+      anything destructive runs. A role that lacks CREATE and is not covered by
+      the role sidecar's temporary grant stops step 4, with the statement count
+      that would have failed.
+    #>
+    Write-Head 'every OWNER TO target in the export, and whether it can own there'
+    $ownerCounts = @{}
+    foreach ($line in [System.IO.File]::ReadLines($schemaUse)) {
+      if ($line -match 'OWNER TO\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*;') {
+        $o = $Matches[1]
+        if ($ownerCounts.ContainsKey($o)) { $ownerCounts[$o]++ } else { $ownerCounts[$o] = 1 }
+      }
+    }
+    if ($ownerCounts.Count -eq 0) { Fail 'the export names no owner at all. That cannot be right for a dump taken with privileges; check step 3.' }
+    $tempGrantRoles = @()
+    foreach ($line in [System.IO.File]::ReadLines($role)) {
+      if ($line -match "grant create on schema public to ([A-Za-z_][A-Za-z0-9_]*)") { $tempGrantRoles += $Matches[1] }
+    }
+    $ownerProblems = @()
+    foreach ($o in ($ownerCounts.Keys | Sort-Object)) {
+      $exists = (Get-Scalar -Target $staging -Sql "select count(*) from pg_roles where rolname = '$o'") -eq '1'
+      $canCreate = if ($exists) { (Get-Scalar -Target $staging -Sql "select has_schema_privilege('$o','public','CREATE')::text") } else { 'n/a' }
+      $covered = $tempGrantRoles -contains $o
+      $n = $ownerCounts[$o]
+      if (-not $exists) {
+        Write-Host ('  FAIL {0,-28} {1,5} statement(s) -- the role does NOT exist on staging' -f $o, $n) -ForegroundColor Red
+        $ownerProblems += "$o (absent)"
+      } elseif ($canCreate -eq 'true') {
+        Write-Host ('  ok   {0,-28} {1,5} statement(s), has CREATE on public' -f $o, $n) -ForegroundColor Green
+      } elseif ($covered) {
+        Write-Host ('  --   {0,-28} {1,5} statement(s), no CREATE -- covered by the role sidecar''s temporary grant, reverted in 5d' -f $o, $n) -ForegroundColor Yellow
+      } else {
+        Write-Host ('  FAIL {0,-28} {1,5} statement(s), no CREATE on public and no temporary grant' -f $o, $n) -ForegroundColor Red
+        $ownerProblems += "$o (no CREATE, not covered)"
+      }
+    }
+    if ($ownerProblems.Count -gt 0) {
+      Write-Host ''
+      Write-Host "  $($ownerProblems.Count) owner(s) cannot receive ownership on staging: $($ownerProblems -join ', ')" -ForegroundColor Red
+      Write-Note 'PostgreSQL requires the new owner of an object to hold CREATE on its'
+      Write-Note 'schema. Step 5c would abort on the first such statement. Do NOT strip'
+      Write-Note 'the OWNER TO lines: two of the functions are SECURITY DEFINER, so their'
+      Write-Note 'owner is their privilege boundary, and leaving them owned by postgres is'
+      Write-Note 'a privilege escalation. Add the role and its production grants to'
+      Write-Note 'scripts/staging/export-role.sql instead, with a matching revoke in'
+      Write-Note 'export-role-finalize.sql, then re-run -Step 3.'
+      Fail 'the export names an owner staging cannot assign to.'
+    }
+    Write-Ok "all $($ownerCounts.Count) owner(s) named in the export can receive ownership on staging"
 
     Write-Head 'parity now, before the restore'
     $vp = Join-Path $SqlDir 'verify-parity.sql'
@@ -983,10 +1110,11 @@ select (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespa
 
     $schemaUse  = Join-Path $WorkDir 'prod-public-schema.sql'
     $role       = Join-Path $WorkDir 'prod-role.sql'
+    $roleFin    = Join-Path $WorkDir 'prod-role-finalize.sql'
     $authTrig   = Join-Path $WorkDir 'prod-auth-triggers.sql'
     $stBuckets  = Join-Path $WorkDir 'prod-storage-buckets.sql'
     $stPolicies = Join-Path $WorkDir 'prod-storage-policies.sql'
-    foreach ($f in @($schemaUse, $role, $authTrig, $stBuckets, $stPolicies)) {
+    foreach ($f in @($schemaUse, $role, $roleFin, $authTrig, $stBuckets, $stPolicies)) {
       if (-not (Test-Path $f)) {
         Fail "$f is missing. Re-run -Step 3 to regenerate the sidecars; it is read-only on production and keeps the existing backup."
       }
@@ -1053,7 +1181,30 @@ select concat_ws(' ',
       -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '-f', $schemaUse)
     Write-Ok 'schema restored'
 
-    Write-Head '5d. the auth.users triggers (AFTER the schema, because they need it)'
+    Write-Head '5d. revert the role''s temporary grant, and PROVE production parity'
+    # export-role.sql granted `tesseract_audience_writer` CREATE on schema
+    # public, because PostgreSQL requires the new owner of an object to hold
+    # CREATE on its schema and 5c transfers two functions to it. Production does
+    # NOT grant that: there a superuser assigned the ownership and bypassed the
+    # check.
+    #
+    # This revokes it and asserts the end state against values read from
+    # production at generation time -- CREATE false, USAGE true, the role owning
+    # exactly the routines production gives it, attributes unchanged. Those two
+    # functions are SECURITY DEFINER, so if the ownership did not take they run
+    # with postgres authority instead of the confined role's. That is why it is
+    # asserted by name and not counted.
+    Invoke-Pg -Target $staging -Tool psql `
+      -Arguments @('-X', '-q', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', $roleFin)
+    $roleCreate = Get-Scalar -Target $staging -Sql "select has_schema_privilege('tesseract_audience_writer','public','CREATE')::text"
+    $roleUsage  = Get-Scalar -Target $staging -Sql "select has_schema_privilege('tesseract_audience_writer','public','USAGE')::text"
+    $roleOwns   = [int](Get-Scalar -Target $staging -Sql "select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proowner='tesseract_audience_writer'::regrole")
+    if ($roleCreate -ne 'false') {
+      Fail 'tesseract_audience_writer still holds CREATE on schema public. Production does not grant it. The temporary grant was not reverted.'
+    }
+    Write-Ok "role left as production has it: create=$roleCreate usage=$roleUsage, owning $roleOwns routine(s)"
+
+    Write-Head '5e. the auth.users triggers (AFTER the schema, because they need it)'
     # These execute public.handle_new_user() and public.deactivate_user_coverage().
     # 5a dropped those functions and CASCADE took the triggers with them --
     # confirmed on staging: 2 custom triggers before, 0 after. The file itself
@@ -1077,7 +1228,7 @@ where not t.tgisinternal and n.nspname = 'auth' and c.relname = 'users'
     }
     Write-Ok "auth.users carries $trigNow custom trigger(s), matching production"
 
-    Write-Head '5e. storage buckets (own transaction)'
+    Write-Head '5f. storage buckets (own transaction)'
     # storage.buckets carries Supabase control triggers, and a refusal there
     # must not roll back a correct schema restore. postgres HAS insert on it.
     Invoke-Pg -Target $staging -Tool psql -AllowFailure `
@@ -1095,7 +1246,7 @@ where not t.tgisinternal and n.nspname = 'auth' and c.relname = 'users'
       Fail "$publicNow PUBLIC bucket(s) on staging. The site is publicly reachable; a public bucket there is a public bucket."
     }
 
-    Write-Head '5f. storage.objects policies (expected to be refused, non-fatal)'
+    Write-Head '5g. storage.objects policies (expected to be refused, non-fatal)'
     # CREATE POLICY requires OWNERSHIP of the table. storage.objects is owned
     # by supabase_storage_admin and postgres is not a member of it -- verified
     # pg_has_role('postgres','supabase_storage_admin','MEMBER') = false. So
@@ -1117,6 +1268,7 @@ where not t.tgisinternal and n.nspname = 'auth' and c.relname = 'users'
     @(
       "restored   : $(Get-Date -Format o)"
       "target     : $STAGING_REF"
+      "role       : create=$roleCreate usage=$roleUsage owns=$roleOwns"
       "auth trig  : $trigNow on auth.users"
       "buckets    : exit $bucketExit, $bucketNow present, $publicNow public"
       "policies   : exit $polExit, $polNow present (refusal here is expected)"

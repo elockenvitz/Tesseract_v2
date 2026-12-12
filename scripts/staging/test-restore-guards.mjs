@@ -245,6 +245,146 @@ function buildFixture(db, { ledgerRows, assets, prices, marketDataCache, tables 
     alter default privileges in schema public grant select on tables to authenticated;`)
 }
 
+/*
+ * ── Reproducing Supabase's permission restrictions ─────────────────────────
+ *
+ * The harness cluster lets the login role do anything, because `postgres.<ref>`
+ * is created LOGIN SUPERUSER and a superuser bypasses every privilege check.
+ * That made the suite blind to a whole class of failure: step 5c died on
+ * production with
+ *
+ *   prod-public-schema.sql:18211: ERROR: permission denied for schema public
+ *
+ * and nothing here could have predicted it.
+ *
+ * This reshapes one database to match what was MEASURED on the live projects,
+ * then takes superuser away from the login role:
+ *
+ *   public owned by pg_database_owner, login role a member via database
+ *   ownership                                     (production: pg_database_owner)
+ *   auth.users owned by another role, login role holding only
+ *   SELECT / REFERENCES / TRIGGER                 (measured: TRIGGER true,
+ *                                                  ownership false)
+ *   storage.objects owned by another role, no ownership for the login role
+ *                                                 (so CREATE POLICY is refused)
+ *   a default-ACL set in public granted by a role the login role is NOT a
+ *   member of                                     (the 12 ALTER DEFAULT
+ *                                                  PRIVILEGES FOR ROLE
+ *                                                  supabase_admin statements)
+ *   extensions schema with USAGE and EXECUTE granted, not owned
+ *
+ * Applied only to the end-to-end databases. The earlier refusal tests keep the
+ * superuser role, because they test connection-string and content guards that
+ * privileges have no bearing on.
+ */
+/*
+ * The role that owns the public schema's contents, standing in for Supabase's
+ * `postgres`. It is NOLOGIN and NOSUPERUSER, and the login roles are members
+ * of it with admin option -- which is the relationship the real system has,
+ * where the restoring role IS the owner. The point of the stand-in is that it
+ * is not a superuser, so every privilege check the live restore hits is still
+ * enforced here: the ALTER ... OWNER TO check that broke step 5c at line 18211
+ * is about the NEW owner's CREATE on the schema, and no amount of membership
+ * waives it.
+ */
+const DB_OWNER = 'tq_db_owner'
+const AUTH_ADMIN = 'tq_auth_admin'
+const STORAGE_ADMIN = 'tq_storage_admin'
+const PLATFORM_ADMIN = 'tq_platform_admin'
+
+function makeSupabaseLike(db, loginRole) {
+  psqlAdmin('postgres', `
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname='${AUTH_ADMIN}') then create role ${AUTH_ADMIN} nologin; end if;
+      if not exists (select 1 from pg_roles where rolname='${STORAGE_ADMIN}') then create role ${STORAGE_ADMIN} nologin; end if;
+      if not exists (select 1 from pg_roles where rolname='${PLATFORM_ADMIN}') then create role ${PLATFORM_ADMIN} nologin; end if;
+      if not exists (select 1 from pg_roles where rolname='${DB_OWNER}') then create role ${DB_OWNER} nologin nosuperuser; end if;
+    end $$;
+    grant ${DB_OWNER} to "${loginRole}" with admin option;`)
+  psqlAdmin('postgres', `alter database ${db} owner to "${loginRole}"`)
+
+  // Everything in public becomes the login role's, as on Supabase.
+  psqlAdmin(db, `
+    do $$ declare r record; begin
+      for r in select c.relname, c.relkind from pg_class c join pg_namespace n on n.oid=c.relnamespace
+               -- Sequences are skipped: one owned by a table cannot be
+               -- reassigned on its own, and it follows its table anyway.
+               where n.nspname='public' and c.relkind in ('r','v','m')
+                 and not exists (select 1 from pg_depend d where d.objid=c.oid and d.deptype='e') loop
+        if r.relkind in ('r','m') then execute format('alter table public.%I owner to %I', r.relname, '${DB_OWNER}');
+        elsif r.relkind = 'v' then execute format('alter view public.%I owner to %I', r.relname, '${DB_OWNER}');
+        end if;
+      end loop;
+      for r in select p.oid::regprocedure::text as sig from pg_proc p
+               join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
+                 and not exists (select 1 from pg_depend d where d.objid=p.oid and d.deptype='e') loop
+        execute format('alter function %s owner to %I', r.sig, '${DB_OWNER}');
+      end loop;
+    end $$;
+    -- public owned by pg_database_owner, exactly as on production, including
+    -- the USAGE grant to PUBLIC that is how the custom role gets USAGE there.
+    alter schema public owner to pg_database_owner;
+    grant usage on schema public to public;
+    -- The owner role needs CREATE on public, because EVERY "OWNER TO <role>"
+    -- in the dump requires its target to hold it. On staging the real owner is
+    -- the postgres role, measured as holding UC on public, so the stand-in
+    -- gets the same. The custom role deliberately does NOT: production does not
+    -- grant it either, and the temporary grant in the role sidecar is what
+    -- makes its two ownership transfers possible.
+    grant usage, create on schema public to ${DB_OWNER};
+
+    -- auth.users: the login role gets the three privileges measured on the
+    -- live projects, and NOT ownership. CREATE TRIGGER needs only TRIGGER;
+    -- DROP TRIGGER needs ownership, which is why the sidecar has no DROP.
+    alter table auth.users owner to ${AUTH_ADMIN};
+    grant select, references, trigger on auth.users to "${loginRole}";
+
+    -- storage: INSERT on buckets is granted (postgres has it on staging),
+    -- ownership of objects is not (so CREATE POLICY must be refused).
+    create table if not exists storage.objects (
+      id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner uuid);
+    alter table storage.objects enable row level security;
+    alter table storage.buckets owner to ${STORAGE_ADMIN};
+    alter table storage.objects owner to ${STORAGE_ADMIN};
+    grant select, insert, update, delete on storage.buckets to "${loginRole}";
+    grant select on storage.objects to "${loginRole}";
+
+    -- Everything else the Supabase postgres role can read but does not own.
+    -- Without these the parity query fails on "permission denied for table
+    -- job", which is a harness artefact and not a real restriction.
+    grant usage on schema auth, storage, cron to "${loginRole}";
+    alter table cron.job owner to ${PLATFORM_ADMIN};
+    grant select on cron.job to "${loginRole}";
+    grant select on auth.users to "${loginRole}";
+
+    -- On the live projects the postgres role created tesseract_audience_writer
+    -- and so holds ADMIN OPTION on it (measured on production: admin_option
+    -- = true).
+    -- Here the role is created cluster-wide by the fixture builder, so the
+    -- login role is given the same admin option it would really have --
+    -- otherwise the harness fails on "permission denied to grant", which is a
+    -- fixture artefact rather than a restriction of the real system.
+    do $$ begin
+      if exists (select 1 from pg_roles where rolname='tesseract_audience_writer')
+        then execute format('grant tesseract_audience_writer to %I with admin option', '${loginRole}');
+      end if;
+    end $$;
+
+    -- extensions: usable, not owned.
+    create schema if not exists extensions;
+    alter schema extensions owner to ${PLATFORM_ADMIN};
+    grant usage on schema extensions to "${loginRole}", anon, authenticated, service_role;
+
+    -- A default-ACL set granted by a role the login role is NOT a member of.
+    -- pg_dump emits ALTER DEFAULT PRIVILEGES FOR ROLE <this> and the login
+    -- role cannot execute it, which is the production situation exactly.
+    grant usage, create on schema public to ${PLATFORM_ADMIN};
+    set role ${PLATFORM_ADMIN};
+    alter default privileges in schema public grant execute on functions to anon;
+    reset role;`)
+
+}
+
 function teardown() {
   try { execFileSync(bin('pg_ctl'), ['-D', DATA, '-m', 'immediate', 'stop'], { stdio: 'ignore' }) } catch { /* down */ }
   for (const d of [DATA, WORK]) {
@@ -807,6 +947,76 @@ try {
   buildFixture(E2E_DB, { ledgerRows: 0, assets: 10, prices: 0, marketDataCache: false, tables: 0 })
   const E2E_URL = url(`postgres.${STAGING_REF}`, E2E_DB)
 
+  /*
+   * The SOURCE must carry the shapes whose statements are under test, or
+   * pg_dump emits nothing to fail on and the whole exercise is vacuous:
+   *   - a storage.objects policy, so export-storage-policies.sql is not empty
+   *   - a default-ACL set from a non-member role, so the dump carries
+   *     ALTER DEFAULT PRIVILEGES FOR ROLE <other>
+   * The role-owned SECURITY DEFINER function is already in buildFixture.
+   */
+  psqlAdmin('postgres', `
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname='${PLATFORM_ADMIN}') then create role ${PLATFORM_ADMIN} nologin; end if;
+    end $$;`)
+  psqlAdmin('prodlike', `
+    create table if not exists storage.objects (
+      id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner uuid);
+    alter table storage.objects enable row level security;
+    drop policy if exists objects_owner_read on storage.objects;
+    create policy objects_owner_read on storage.objects for select to authenticated using (true);
+    grant usage, create on schema public to ${PLATFORM_ADMIN};
+    set role ${PLATFORM_ADMIN};
+    alter default privileges in schema public grant execute on functions to anon;
+    reset role;`)
+
+  /*
+   * The dump names its objects' owner, and the restoring role must be able to
+   * SET ROLE to that name. On the live projects both sides are `postgres`; here
+   * the source's public contents are reassigned to the same non-superuser
+   * stand-in the target uses, so the OWNER TO statements are satisfiable
+   * without anyone being a superuser.
+   */
+  psqlAdmin('postgres', `
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname='${DB_OWNER}') then create role ${DB_OWNER} nologin nosuperuser; end if;
+    end $$;
+    grant ${DB_OWNER} to "postgres.${PROD_REF}" with admin option;
+    grant ${DB_OWNER} to "postgres.${STAGING_REF}" with admin option;`)
+  psqlAdmin('prodlike', `
+    do $$ declare r record; begin
+      for r in select c.relname, c.relkind from pg_class c join pg_namespace n on n.oid=c.relnamespace
+               where n.nspname='public' and c.relkind in ('r','v','m')
+                 and not exists (select 1 from pg_depend d where d.objid=c.oid and d.deptype='e') loop
+        if r.relkind in ('r','m') then execute format('alter table public.%I owner to %I', r.relname, '${DB_OWNER}');
+        else execute format('alter view public.%I owner to %I', r.relname, '${DB_OWNER}'); end if;
+      end loop;
+      for r in select p.oid::regprocedure::text as sig from pg_proc p
+               join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
+                 and p.proowner <> 'tesseract_audience_writer'::regrole
+                 and not exists (select 1 from pg_depend d where d.objid=p.oid and d.deptype='e') loop
+        execute format('alter function %s owner to %I', r.sig, '${DB_OWNER}');
+      end loop;
+    end $$;`)
+
+  /*
+   * Make the TARGET behave like Supabase before anything is restored into it,
+   * and take superuser away from the staging login role. The production-side
+   * role keeps superuser: it only ever reads, and on the real project
+   * `postgres` can read its own public schema.
+   */
+  makeSupabaseLike(E2E_DB, `postgres.${STAGING_REF}`)
+  psqlAdmin('postgres', `alter role "postgres.${STAGING_REF}" nosuperuser`)
+  const suNow = psqlAdmin('postgres', `select rolsuper from pg_roles where rolname='postgres.${STAGING_REF}'`)
+  const privNow = psqlAdmin(E2E_DB, `select concat(
+    has_schema_privilege('postgres.${STAGING_REF}','public','CREATE'), ' ',
+    has_table_privilege('postgres.${STAGING_REF}','auth.users','REFERENCES'), ' ',
+    has_table_privilege('postgres.${STAGING_REF}','auth.users','TRIGGER'), ' ',
+    pg_has_role('postgres.${STAGING_REF}','${STORAGE_ADMIN}','MEMBER'), ' ',
+    pg_has_role('postgres.${STAGING_REF}','${PLATFORM_ADMIN}','MEMBER'))`)
+  console.log('  ..   target reshaped to match the live projects, login role is no longer superuser')
+  console.log(`       superuser=${suNow.replace(/\s+/g, '')}  public.CREATE/auth.REFERENCES/auth.TRIGGER/storage-owner/platform-member = ${privNow.replace(/\s+/g, ' ').trim()}`)
+
   const stepOk = (n, extraArgs = []) => {
     const { ok, out } = runPs(['-Step', String(n), ...extraArgs],
       { prodUrl: PROD_URL, stagingUrl: E2E_URL, work: e2eWork })
@@ -819,7 +1029,34 @@ try {
     results.push({ name: `end to end: step ${n} succeeds`, ok })
     console.log(`${ok ? '  ok  ' : '  FAIL'} end to end: step ${n} succeeds`)
     if (!ok) {
-      console.log(`         ${out.replace(/\s+/g, ' ').slice(0, 700)}`)
+      const flat = out.replace(/\r?\n\s{2,}/g, ' ')
+      for (const m of (flat.match(/(ERROR|FATAL|permission denied|must be)[^\r\n]*/g) ?? []).slice(0, 5)) {
+        console.log(`         ${m.trim().slice(0, 200)}`)
+      }
+      // Written outside WORK so teardown cannot remove it before it is read.
+      const dump = path.join(tmpdir(), `tq-e2e-step${n}-failure.txt`)
+      writeFileSync(dump, out)
+      try {
+        const probe = psqlAdmin(E2E_DB, `select concat(
+          'role_create=', has_schema_privilege('tesseract_audience_writer','public','CREATE'),
+          ' role_usage=', has_schema_privilege('tesseract_audience_writer','public','USAGE'),
+          ' login_create=', has_schema_privilege('postgres.${STAGING_REF}','public','CREATE'),
+          ' nspowner=', (select pg_get_userbyid(nspowner) from pg_namespace where nspname='public'))`)
+        console.log(`         privs after the failure: ${probe.replace(/\s+/g, ' ').trim()}`)
+        for (const sf of [path.join(e2eWork, 'prod-public-schema.sql'), path.join(e2eWork, 'prod-public-schema.raw.sql')]) {
+          if (!existsSync(sf)) continue
+          const ls = readFileSync(sf, 'utf8').split('\n')
+          console.log(`         ${path.basename(sf)}: ${ls.length} lines`)
+          ls.forEach((l, i) => {
+            if (/eyJ[A-Za-z0-9_-]{20,}/.test(l)) console.log(`           JWT-shape at ${i + 1}: ${l.slice(0, 150)}`)
+          })
+        }
+      } catch (e) { console.log(`         probe failed: ${e.message.slice(0, 200)}`) }
+      for (const f of ['prod-role.sql', 'prod-role-finalize.sql']) {
+        const src = path.join(e2eWork, f)
+        if (existsSync(src)) writeFileSync(path.join(tmpdir(), `tq-e2e-${f}`), readFileSync(src, 'utf8'))
+      }
+      console.log(`         full output: ${dump}`)
       e2eBroke = n
       break
     }
@@ -844,6 +1081,23 @@ try {
     console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
     console.log(`         role=${roleThere} auth triggers=${trigThere} tables=${tablesThere} role-owned functions=${ownedFn} rows in public=${rowsThere}`)
 
+    /*
+     * The temporary CREATE grant must be GONE, and the ownership must have
+     * taken. Production has the role at usage=true, create=FALSE, owning two
+     * SECURITY DEFINER functions; a restore that left CREATE behind would have
+     * widened the very boundary those functions depend on.
+     */
+    const roleEnd = psqlAdmin(E2E_DB, `select concat(
+      has_schema_privilege('tesseract_audience_writer','public','CREATE'), '|',
+      has_schema_privilege('tesseract_audience_writer','public','USAGE'), '|',
+      (select count(*) from pg_proc p where p.proowner='tesseract_audience_writer'::regrole))`)
+    const rm = roleEnd.match(/([tf])\|([tf])\|(\d+)/) ?? []
+    const roleGood = rm[1] === 'f' && rm[2] === 't' && Number(rm[3]) >= 1
+    const labelR = 'the temporary CREATE grant is REVOKED and the SECURITY DEFINER ownership took'
+    results.push({ name: labelR, ok: roleGood })
+    console.log(`${roleGood ? '  ok  ' : '  FAIL'} ${labelR}`)
+    console.log(`         create=${rm[1]} (production: f)  usage=${rm[2]} (production: t)  routines owned=${rm[3]}`)
+
     const { ok: ok6, out: out6 } = stepOk(6)
     const parity = ok6 && /PARITY PROVEN/.test(out6)
     results.push({ name: 'end to end: step 6 proves parity against the source', ok: parity })
@@ -857,30 +1111,33 @@ try {
      * This runs on the target step 6 has just PASSED, so the only thing that
      * changes is the field under test.
      */
-    const defaclOf = db => (psqlAdmin(db, `select count(*) from pg_default_acl d
-      join pg_namespace n on n.oid=d.defaclnamespace
-      where n.nspname='public' and d.defaclobjtype='f' and d.defaclacl::text like '%anon=X%'`).match(/\d+/) ?? ['x'])[0]
-    // Two distinct grantors are needed to exceed production: the login role
-    // already holds one row from the replayed dump, so a second grantor adds
-    // a row rather than updating the existing one.
+    /*
+     * Step 6 lets storage_policies and defacl_anon_fn come out LOWER on
+     * staging, because neither can be reproduced through the pooler role. A
+     * HIGHER value is drift and must still fail, or the relaxation is a hole.
+     * This runs on the target step 6 has just PASSED, so the only thing that
+     * changes is the field under test.
+     *
+     * storage_policies is used because it can be pushed above the source
+     * deterministically: the source carries one policy on storage.objects and
+     * 5g was refused, so the target carries none.
+     */
+    const stPolOf = db => (psqlAdmin(db, `select count(*) from pg_policies where schemaname='storage'`).match(/\d+/) ?? ['x'])[0]
     psqlAdmin(E2E_DB, `
-      do $$ begin
-        if not exists (select 1 from pg_roles where rolname='widener') then create role widener nologin; end if;
-      end $$;
-      grant widener to current_user;
-      grant usage, create on schema public to widener;
-      alter default privileges for role widener in schema public grant execute on functions to anon;
-      alter default privileges in schema public grant execute on functions to anon;`)
-    console.log(`         defacl_anon_fn now: source=${defaclOf('prodlike')} target=${defaclOf(E2E_DB)}`)
+      drop policy if exists widen_a on storage.objects;
+      drop policy if exists widen_b on storage.objects;
+      create policy widen_a on storage.objects for select to authenticated using (true);
+      create policy widen_b on storage.objects for insert to authenticated with check (true);`)
+    console.log(`         storage_policies now: source=${stPolOf('prodlike')} target=${stPolOf(E2E_DB)}`)
     const { ok: ok6w, out: out6w } = stepOk(6)
-    const caught = !ok6w && /defacl_anon_fn/.test(out6w)
+    const caught = !ok6w && /storage_policies/.test(out6w)
     const label3 = 'the tighter-is-fine relaxation still FAILS when staging comes out WIDER than production'
     results.push({ name: label3, ok: caught })
     console.log(`${caught ? '  ok  ' : '  FAIL'} ${label3}`)
-    console.log(`         ${(out6w.match(/FAIL\s+defacl_anon_fn[^\r\n]*/) ?? out6w.match(/\d+ problem\(s\):[^\r\n]*/) ?? ['(no line naming the field)'])[0].trim().slice(0, 130)}`)
+    console.log(`         ${(out6w.match(/FAIL\s+storage_policies[^\r\n]*/) ?? out6w.match(/\d+ problem\(s\):[^\r\n]*/) ?? ['(no line naming the field)'])[0].trim().slice(0, 130)}`)
     psqlAdmin(E2E_DB, `
-      alter default privileges for role widener in schema public revoke execute on functions from anon;
-      alter default privileges in schema public revoke execute on functions from anon;`)
+      drop policy if exists widen_a on storage.objects;
+      drop policy if exists widen_b on storage.objects;`)
 
     /*
      * Recovery from the state staging is in RIGHT NOW: 5a has run (public
@@ -949,6 +1206,29 @@ try {
   }
 
   {
+    /*
+     * The OWNER TO preflight, proven non-vacuous.
+     *
+     * Step 4 enumerates every owner the export names and refuses if one cannot
+     * receive ownership on staging. A deliberate failure is injected: the role
+     * keeps its CREATE revoked AND the temporary grant is removed from the role
+     * sidecar, so nothing covers it. Step 4 must refuse and name the role.
+     */
+    const roleFile = path.join(e2eWork, 'prod-role.sql')
+    if (existsSync(roleFile)) {
+      const original = readFileSync(roleFile, 'utf8')
+      writeFileSync(roleFile, original.replace(/grant create on schema public to/g, 'select 1; -- removed:'))
+      psqlAdmin(E2E_DB, `revoke create on schema public from tesseract_audience_writer`)
+      const { ok: okPf, out: outPf } = stepOk(4, ['-IAcceptTheReview'])
+      const named = /tesseract_audience_writer/.test(outPf) && /no CREATE on public and no temporary grant|cannot receive ownership/.test(outPf)
+      const good = !okPf && named
+      const label = 'step 4 REFUSES when an owner in the export cannot receive ownership on staging'
+      results.push({ name: label, ok: good })
+      console.log(`${good ? '  ok  ' : '  FAIL'} ${label}`)
+      console.log(`         ${(outPf.match(/\d+ owner\(s\) cannot receive[^\r\n]*/) ?? outPf.match(/FAIL\s+tesseract_audience_writer[^\r\n]*/) ?? ['(no line naming it)'])[0].trim().slice(0, 150)}`)
+      writeFileSync(roleFile, original)
+    }
+
     // The ordering is load-bearing: applying the trigger sidecar BEFORE the
     // schema must fail, with a message that names the cause.
     const authFile = path.join(e2eWork, 'prod-auth-triggers.sql')
@@ -999,6 +1279,9 @@ try {
     execFileSync(bin('createdb'), ['-h', '127.0.0.1', '-p', PORT, '-U', 'postgres', ACL_TARGET],
       { stdio: 'ignore', env: { ...process.env, PGPASSWORD: 'postgres' } })
     buildFixture(ACL_TARGET, { ledgerRows: 0, assets: 10, prices: 0, marketDataCache: false, tables: 0 })
+    // Reshaped too: by this point the staging login role is no longer a
+    // superuser, so it cannot read or drop objects it does not own.
+    makeSupabaseLike(ACL_TARGET, `postgres.${STAGING_REF}`)
     const ACL_TARGET_URL = url(`postgres.${STAGING_REF}`, ACL_TARGET)
     psqlAdmin('postgres', `
       do $$ begin

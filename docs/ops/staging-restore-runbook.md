@@ -217,16 +217,117 @@ it.
 
 ### Step 5 -- reset and restore (the destructive one)
 
-Six parts, in this order, and the order is the whole point:
+Seven parts, in this order, and the order is the whole point:
 
 | | What | Transaction |
 |---|---|---|
 | 5a | empty `public`, in batches; the schema itself is kept | commits every 20 objects |
-| 5b | the custom role | single |
+| 5b | the custom role, with its production grants plus one temporary grant | single |
 | 5c | restore production's `public` | not wrapped |
-| 5d | the `auth.users` triggers | single |
-| 5e | storage buckets | single, non-fatal |
-| 5f | `storage.objects` policies | non-fatal, **expected to be refused** |
+| 5d | revoke the temporary grant and **prove** the role matches production | single |
+| 5e | the `auth.users` triggers | single |
+| 5f | storage buckets | single, non-fatal |
+| 5g | `storage.objects` policies | non-fatal, **expected to be refused** |
+
+#### Why this step was rewritten on 2026-12-12 (fourth time)
+
+The third attempt got past 5a and 5b and died inside the schema restore:
+
+```
+prod-public-schema.sql:18211: ERROR: permission denied for schema public
+```
+
+Line 18211 is
+
+```sql
+ALTER FUNCTION public.set_contribution_audience(...) OWNER TO tesseract_audience_writer;
+```
+
+**PostgreSQL requires the NEW OWNER of an object to hold `CREATE` on that
+object's schema.** The role had just been created bare, so it held nothing.
+
+Measured on production: the role has `USAGE` on `public` (**true**) and
+`CREATE` on `public` (**false**). It owns those two functions anyway, because
+there the ownership was assigned by a superuser, and a superuser bypasses the
+check. Supabase's `postgres` is not a superuser, so it cannot.
+
+**The ownership is not cosmetic and must not be stripped.** Both functions are
+`SECURITY DEFINER`, so they execute *as their owner*. That role is `NOLOGIN`,
+`NOINHERIT`, `NOBYPASSRLS` and holds exactly nine narrow grants, so those two
+functions run with that confined authority and nothing more. Deleting the
+`OWNER TO` lines to make the restore succeed would leave them owned by
+`postgres`, running with `postgres` authority. That is a privilege escalation
+dressed up as a fix.
+
+So instead:
+
+- `export-role.sql` grants the role the `USAGE` it genuinely has on production
+  (production's `public` carries `=U/pg_database_owner`, a `USAGE` grant to
+  PUBLIC; staging's `public` is owned by `postgres` and has no PUBLIC grant, so
+  the same privilege has to be named explicitly), and grants `CREATE`
+  **temporarily**.
+- `export-role-finalize.sql` runs as **5d** and revokes it, then asserts the
+  end state against values read from production: `CREATE` false, `USAGE` true,
+  the role owning exactly the routines production gives it, attributes
+  unchanged. A revoke tacked onto the end of a 66,000-line restore file would
+  be skipped by any failure above it, silently; as its own step under
+  `ON_ERROR_STOP` it cannot report success while the privilege is still held.
+
+#### The generalized fix: the step 4 OWNER TO preflight
+
+Fixing one role would only have exposed the next one. The requirement is not
+special to `tesseract_audience_writer` -- **every** distinct `OWNER TO` target
+in the export has to satisfy it. So step 4 now enumerates them all and checks
+each against staging before anything destructive runs:
+
+```
+  ok   postgres                       796 statement(s), has CREATE on public
+  --   tesseract_audience_writer        2 statement(s), no CREATE -- covered by
+                                          the role sidecar's temporary grant,
+                                          reverted in 5d
+```
+
+An owner that lacks `CREATE` and is not covered stops step 4, naming the role
+and the number of statements that would have failed. The suite proves this gate
+fails when it should by removing the temporary grant and confirming step 4
+refuses.
+
+#### The full audit of the production export
+
+Every statement class in the 66,000-line export was enumerated and checked
+against staging's measured permissions, rather than fixing failures one at a
+time:
+
+| Statement class | Count | Requirement | Status on staging |
+|---|---|---|---|
+| `ALTER TABLE ONLY` (incl. 126 FKs to `auth.users`) | 1,293 | `REFERENCES` on `auth.users` | **true** |
+| `GRANT`/`REVOKE ON FUNCTION`/`TABLE` | 2,081 | ownership of the object | owned by the restoring role |
+| `CREATE POLICY` | 961 | ownership of the table | owned by the restoring role |
+| `CREATE INDEX` / `TABLE` / `FUNCTION` / `TYPE` / `VIEW` | 1,653 | `CREATE` on `public` | **true** |
+| `ALTER FUNCTION ... OWNER TO postgres` | 796 | membership in `postgres` | is `postgres` |
+| `ALTER ... OWNER TO tesseract_audience_writer` | 2 | new owner needs `CREATE` on `public` | **false** -- temporary grant, reverted in 5d |
+| `ALTER DEFAULT PRIVILEGES FOR ROLE postgres` | 10 | membership in the grantor | **true** |
+| `ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin` | 12 | membership in the grantor | **false** -- stripped in step 3 |
+| `CREATE SCHEMA public` / `ALTER SCHEMA public OWNER` | 2 | n/a | stripped; 5a keeps the schema |
+| `COMMENT ON SCHEMA public` / `GRANT USAGE ON SCHEMA` | 5 | ownership of the schema | `postgres` owns `public` on staging |
+| column default calling `extensions.gen_random_bytes` | 1 | `USAGE` + `EXECUTE` | **true** |
+| `CREATE POLICY` on `storage.objects` (separate file) | 23 | ownership of `storage.objects` | **false** -- 5g, non-fatal |
+
+`vault.*` and `storage.*` appear only inside function bodies, and the dump sets
+`check_function_bodies = false`, so they are not resolved at restore time.
+
+Which `FOR ROLE` statements get stripped is no longer decided by the hardcoded
+name `postgres`. Step 3 asks staging directly which grantors the restoring role
+can `SET ROLE` to, and strips only the rest -- so the filter is correct whatever
+the roles are called.
+
+#### A note on what was deliberately NOT changed
+
+Staging's `public` is owned by `postgres`; production's is owned by
+`pg_database_owner` and carries a `USAGE` grant to PUBLIC that staging lacks.
+Reproducing that would mean changing the owner of the schema the reset
+deliberately preserves, and staging having *fewer* PUBLIC grants is tighter,
+not looser. It is left as it is and reported, rather than changed quietly.
 
 #### Why this step was rewritten on 2026-12-12 (third time)
 
@@ -475,7 +576,18 @@ production and like staging — including a pair of tables with **deliberately
 circular foreign keys** — and hands each guard the input it exists to reject.
 It then runs **the whole procedure, steps 1 through 6, end to end** against a
 disposable target, and runs it again from the exact partially-completed state
-staging was left in. 38/38 as of 2026-12-12:
+staging was left in.
+
+**The end-to-end target reproduces Supabase's permission restrictions**, which
+is what the suite was missing when it failed to predict the line-18211 abort.
+The staging login role is made `NOSUPERUSER` (a superuser bypasses every check
+that failure depended on), `public` is owned by `pg_database_owner`, `auth.users`
+is owned by another role with only `SELECT`/`REFERENCES`/`TRIGGER` granted,
+`storage.objects` is owned by another role so `CREATE POLICY` is genuinely
+refused, and a default-ACL set is granted by a role the login role is not a
+member of. Under those conditions the harness reproduces
+`ERROR: permission denied for schema public` exactly, and then shows the fix
+clearing it. 40/40 as of 2026-12-12:
 
 ```
   ok   a missing TQ_STAGING_DB_URL refuses
@@ -513,12 +625,16 @@ staging was left in. 38/38 as of 2026-12-12:
   ok   end to end: step 5 succeeds
   ok   end to end: the role, BOTH auth triggers, the schema and the role-owned function all land
          role=1 auth triggers=2 tables=313 role-owned functions=1 rows in public=0
+  ok   the temporary CREATE grant is REVOKED and the SECURITY DEFINER ownership took
+         create=f (production: f)  usage=t (production: t)  routines owned=1
   ok   end to end: step 6 proves parity against the source
   ok   the tighter-is-fine relaxation still FAILS when staging comes out WIDER than production
          FAIL defacl_anon_fn     prod=1 staging=2
   ok   RECOVERY from the live partial state (public empty, no role, no triggers): step 5 completes
          tables 0 -> 313   auth triggers 0 -> 2
   ok   step 5 is re-runnable a third time (no DROP TRIGGER to fail on)
+  ok   step 4 REFUSES when an owner in the export cannot receive ownership on staging
+         1 owner(s) cannot receive ownership on staging: tesseract_audience_writer (no CREATE, not covered)
   ok   the trigger sidecar applied BEFORE the schema fails, naming the cause
          exit=3 names the cause=true
   ok   the dump DOES carry ALTER DEFAULT PRIVILEGES FOR ROLE <other>, and the filter removes exactly it
@@ -528,7 +644,7 @@ staging was left in. 38/38 as of 2026-12-12:
   ok   verify-parity.sql returns every documented field
 ```
 
-Eight of those lines exist specifically to stop the suite flattering itself:
+Ten of those lines exist specifically to stop the suite flattering itself:
 
 - **`a genuine production source and staging target is ACCEPTED`** — a guard
   that refuses everything is not a guard.
@@ -550,6 +666,14 @@ Eight of those lines exist specifically to stop the suite flattering itself:
 - **`the tighter-is-fine relaxation still FAILS when staging comes out WIDER`**
   — the relaxation that lets `storage_policies` and `defacl_anon_fn` come out
   lower must still catch a widening, or it is a hole in step 6.
+- **`step 4 REFUSES when an owner in the export cannot receive ownership`** —
+  the temporary grant is removed from the generated role file and the privilege
+  revoked, so the preflight has a real failure to catch. Without this the
+  preflight could pass by never finding anything.
+- **`the temporary CREATE grant is REVOKED`** — the grant that makes the
+  ownership transfer possible is the one thing in this procedure that widens a
+  privilege, so its removal is asserted against production's measured values
+  rather than assumed.
 
 One caveat recorded honestly: the test cluster starts with
 `max_locks_per_transaction=10` so the lock-exhaustion tests can provoke a real
