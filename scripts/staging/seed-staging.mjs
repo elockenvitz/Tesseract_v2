@@ -1309,6 +1309,163 @@ async function ensureHoldingsBook(organizationId, portfolioId) {
   }
 }
 
+/**
+ * The investment case, and making the existing research visible.
+ *
+ * ── What the ACT AI validation found ─────────────────────────────────────
+ *
+ * Asked to summarise the research on MSFT, ACT AI answered -- correctly and
+ * honestly -- that the asset "contains no research notes". Two measured
+ * reasons, neither of them a product defect:
+ *
+ *   1. `asset_contributions` was EMPTY. 0 rows. That table is where the
+ *      thesis, where-different and risks sections live, and it is what
+ *      `buildContextDocuments` reads for `includeThesis`. There was no
+ *      investment case anywhere in the demo -- not for ACT AI, and not on
+ *      the Research surface either.
+ *   2. All 30 `asset_notes` were `is_shared = false`. ai-chat loads a note
+ *      only when `created_by = me OR is_shared`, which is the correct
+ *      privacy rule. But the notes were authored by the analyst seat, so
+ *      the PM and CIO seats -- and any question either of them asks -- saw
+ *      nothing. The fix is to share demo content, never to widen the rule.
+ *
+ * ── Why the narrative is aligned to the book's P&L ───────────────────────
+ *
+ * A thesis that reads as working while the position sits 32% underwater
+ * makes the product look broken on camera, and it makes ACT AI's answers
+ * incoherent. Each case in research-book.json is written to match the sign
+ * and rough size of that position's real unrealised P&L on the 2026-12-11
+ * marks -- NFLX is written as a broken thesis under review because it is the
+ * worst position in the book, and NVDA as genuinely challenged.
+ *
+ * ── Provenance ───────────────────────────────────────────────────────────
+ *
+ * Every row's `supporting_detail` begins "ILLUSTRATIVE DEMO CONTENT." so the
+ * synthetic origin travels on the row rather than living only in a seeding
+ * log. The prose is in `content` so the case reads naturally on screen.
+ *
+ * `visibility: 'firm'` deliberately: the default is 'team', which is what
+ * would leave the case invisible to the very seats the demo shows reading
+ * it. Authored as the ANALYST seat, because that is who writes a case in
+ * this product's workflow.
+ *
+ * Idempotent through `unique_user_asset_section_org`
+ * (created_by, asset_id, section, organization_id) -- a real unique index,
+ * so the conflict target names something PostgREST can use. A target naming
+ * an expression fails with 42P10 instead of being idempotent, which has
+ * happened three times in this codebase.
+ */
+async function ensureResearchCorpus(organizationId, portfolioId) {
+  const raw = JSON.parse(
+    await readFile(new URL('./research-book.json', import.meta.url), 'utf8'),
+  )
+
+  // The analyst seat authors the case. Resolved, never hardcoded.
+  const { data: team, error: tErr } = await admin
+    .from('portfolio_team')
+    .select('user_id, role')
+    .eq('portfolio_id', portfolioId)
+  if (tErr) fail(`Could not read portfolio_team for the research corpus: ${tErr.message}`)
+
+  const { data: memberRows } = await admin
+    .from('organization_memberships')
+    .select('user_id, is_org_admin, status')
+    .eq('organization_id', organizationId)
+
+  const analyst = (team ?? []).find((t) => {
+    if ((t.role || '').toLowerCase() !== 'analyst') return false
+    const m = memberRows?.find((x) => x.user_id === t.user_id)
+    return m && m.is_org_admin === false && m.status === 'active'
+  })
+  if (!analyst) fail('No ordinary analyst seat on the portfolio team to author the research.')
+
+  const symbols = raw.assets.map((a) => a.symbol)
+  const { data: assetRows, error: aErr } = await admin
+    .from('assets')
+    .select('id, symbol')
+    .in('symbol', symbols)
+  if (aErr) fail(`Could not read assets for the research corpus: ${aErr.message}`)
+
+  const bySymbol = new Map((assetRows ?? []).map((a) => [a.symbol, a.id]))
+  const unresolved = symbols.filter((s) => !bySymbol.has(s))
+  if (unresolved.length > 0) {
+    fail(
+      `${unresolved.length} research symbol(s) have no asset row: ${unresolved.join(', ')}. `
+      + 'A missing asset would silently drop that name\'s investment case.',
+    )
+  }
+
+  const rows = []
+  for (const a of raw.assets) {
+    for (const section of raw.sections) {
+      const content = a[section]
+      if (!content || !content.trim()) {
+        fail(`${a.symbol} has no ${section} content in research-book.json.`)
+      }
+      rows.push({
+        asset_id: bySymbol.get(a.symbol),
+        organization_id: organizationId,
+        created_by: analyst.user_id,
+        section,
+        content,
+        supporting_detail:
+          'ILLUSTRATIVE DEMO CONTENT. Synthetic investment case written for a '
+          + 'demonstration environment. Not investment advice and not a real view. '
+          + `Aligned to this position's actual unrealised P&L (${a.pnl_direction}) `
+          + 'on the 2026-12-11 closes.',
+        visibility: 'firm',
+        is_archived: false,
+      })
+    }
+  }
+
+  const { error: upErr } = await admin
+    .from('asset_contributions')
+    .upsert(rows, { onConflict: 'created_by,asset_id,section,organization_id' })
+  if (upErr) fail(`Could not write the research corpus: ${upErr.message}`)
+
+  /*
+   * Share the seeded notes.
+   *
+   * Scoped to this organization and to notes that are not already shared, so
+   * it cannot reach anything a real user wrote in another tenant. The
+   * privacy RULE is untouched -- these are demo notes authored by demo seats
+   * for a demo team to read.
+   */
+  const { error: shareErr } = await admin
+    .from('asset_notes')
+    .update({ is_shared: true })
+    .eq('organization_id', organizationId)
+    .eq('is_shared', false)
+  if (shareErr) console.log(`  (could not share seeded notes: ${shareErr.message})`)
+
+  // Read back. The write reporting success is not the same as the corpus
+  // being there, and an empty corpus is what started this.
+  const [{ count: contribCount }, { count: sharedNotes }, { count: privateNotes }] =
+    await Promise.all([
+      admin.from('asset_contributions').select('*', { count: 'exact', head: true })
+        .eq('organization_id', organizationId).eq('is_archived', false),
+      admin.from('asset_notes').select('*', { count: 'exact', head: true })
+        .eq('organization_id', organizationId).eq('is_shared', true),
+      admin.from('asset_notes').select('*', { count: 'exact', head: true })
+        .eq('organization_id', organizationId).eq('is_shared', false),
+    ])
+
+  console.log(
+    `  research corpus: ${contribCount ?? 0} contributions across ${raw.assets.length} names,`
+    + ` ${sharedNotes ?? 0} shared notes, ${privateNotes ?? 0} still private`,
+  )
+  if ((contribCount ?? 0) < rows.length) {
+    fail(`Expected at least ${rows.length} contributions, found ${contribCount}.`)
+  }
+  if ((privateNotes ?? 0) > 0) {
+    fail(
+      `${privateNotes} seeded note(s) are still private, so ACT AI and the other `
+      + 'seats cannot read them. That is the defect this step exists to fix.',
+    )
+  }
+}
+
 // ── 8. Call the seeder ───────────────────────────────────────────────────
 const body = process.env.SEED_BODY ? JSON.parse(process.env.SEED_BODY) : {}
 // The seeder requires both ids. Supply the provisioned ones unless the
@@ -1329,6 +1486,7 @@ await warmPriceHistory()
 await ensureAdminOnPortfolioTeam(body.organization_id, body.portfolio_id)
 await ensureAiEntitlement(body.organization_id)
 await ensureHoldingsBook(body.organization_id, body.portfolio_id)
+await ensureResearchCorpus(body.organization_id, body.portfolio_id)
 
 const callSeeder = () =>
   fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {

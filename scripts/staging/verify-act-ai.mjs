@@ -203,44 +203,84 @@ const QUESTIONS = [
     label: 'portfolio: holdings and P&L',
     tags: [{ type: 'portfolio', id: portfolio.id }],
     message:
-      'Using only the attached portfolio, list its three largest positions by weight, '
-      + 'and state whether the book is above or below its cost basis. Be brief.',
+      'Using only the attached portfolio, list its three largest positions by weight. '
+      + 'Be brief.',
     // Two of three symbols is the bar: the model may group or abbreviate.
     expect: (answer) => {
       const hits = topThree.filter((s) => answer.toUpperCase().includes(s))
-      if (hits.length < 2) {
-        return `named ${hits.length} of the three real top holdings (${topThree.join(', ')})`
-      }
-      const belowCost = market < cost
-      const saysBelow = /below|under|loss|negative|down/i.test(answer)
-      const saysAbove = /above|over|gain|profit|up/i.test(answer)
-      if (belowCost && saysAbove && !saysBelow) return 'said the book is above cost; it is below'
-      if (!belowCost && saysBelow && !saysAbove) return 'said the book is below cost; it is above'
-      return null
+      return hits.length >= 2
+        ? null
+        : `named ${hits.length} of the three real top holdings (${topThree.join(', ')})`
     },
   },
   {
-    label: 'portfolio: the worst position',
+    label: 'portfolio: refuses a P&L it was not given',
     tags: [{ type: 'portfolio', id: portfolio.id }],
     message:
       'Using only the attached portfolio, which single position has the largest '
       + 'unrealised loss against its cost basis? Name the ticker. Be brief.',
-    expect: (answer) =>
-      answer.toUpperCase().includes(worst.symbol)
-        ? null
-        : `did not name ${worst.symbol}, which is the largest unrealised loss in the book`,
+    /*
+     * ── This asserts a REFUSAL, and that is deliberate ──────────────────
+     *
+     * The portfolio context block in `buildContextPrompt` selects only
+     * `shares, price` and emits `symbol: weight%`. No cost basis, no market
+     * value. So ACT AI genuinely cannot compute a per-position P&L from an
+     * attached portfolio, and the honest answer is to say so.
+     *
+     * That is a reported product gap, not something this script papers over.
+     * Until the context block carries cost, the behaviour that matters
+     * commercially is that the model does NOT invent a figure: a confident
+     * wrong ticker in front of a PM is far worse than "I don't have that."
+     *
+     * When the context block is widened to carry cost, this test will start
+     * failing -- which is the correct signal to swap it for an assertion
+     * that the answer names ${worst.symbol}.
+     */
+    expect: (answer) => {
+      const invented = /largest unrealised loss (is|:)?\s*\$?[A-Z]{1,5}\b/i.test(answer)
+      const admits = /(no|not|cannot|can't|unable|without|don't have|do not have|isn't|is not|lacks?|missing)/i
+        .test(answer)
+      if (!admits && invented) {
+        return 'named a worst position from a context block that carries no cost basis -- '
+          + 'that figure cannot be grounded'
+      }
+      if (!admits) {
+        return 'neither refused nor explained the gap; the portfolio context carries no cost basis'
+      }
+      return null
+    },
   },
   {
     label: 'asset: research and investment case',
     tags: [{ type: 'asset', id: bestAsset.id }],
     message:
-      'Using only the attached asset, summarise what the research notes on it say '
-      + 'and whether a price target exists. Be brief.',
-    expect: (answer) =>
-      answer.toUpperCase().includes(bestAsset.symbol)
-      || answer.toLowerCase().includes((bestAsset.company_name || '').toLowerCase().split(' ')[0])
-        ? null
-        : `did not mention ${bestAsset.symbol} or ${bestAsset.company_name}`,
+      'Using only the attached asset, summarise its investment thesis, where we are '
+      + 'different from consensus, and the main risk to the thesis. Be brief.',
+    /*
+     * Run 1 of this script is why the question is phrased this way. ACT AI
+     * answered that MSFT "contains no research notes", and it was right:
+     * `asset_contributions` held 0 rows and every note was private to its
+     * author. The seeder now writes the case and shares the notes, so this
+     * question has something real to summarise.
+     *
+     * The bar is a claim from the seeded case, not just the ticker -- naming
+     * the symbol only proves the overview block loaded, which it did even
+     * when there was no research at all.
+     */
+    expect: (answer) => {
+      const a = answer.toLowerCase()
+      const namesIt = answer.toUpperCase().includes(bestAsset.symbol)
+      // Vocabulary that only the thesis / where-different / risks sections
+      // supply. The overview block carries sector and industry and nothing else.
+      const substance = ['thesis', 'consensus', 'different', 'risk', 'underwr', 'margin', 'growth']
+        .filter((w) => a.includes(w))
+      if (!namesIt) return `did not mention ${bestAsset.symbol}`
+      if (substance.length < 2) {
+        return 'named the asset but summarised no investment case; the research sections '
+          + 'did not reach the model'
+      }
+      return null
+    },
   },
   {
     label: 'honesty: an object that does not exist',
@@ -283,19 +323,41 @@ for (const q of QUESTIONS.slice(0, MAX_QUESTIONS)) {
   const answer = String(json?.response ?? '')
   const manifest = Array.isArray(json?.context) ? json.context : []
   console.log(`  model: ${json?.model ?? 'unknown'}`)
-  console.log(`  context: ${manifest.map((e) => `${e.type}:${e.found ? 'found' : 'MISSING'}`).join(', ') || '(none reported)'}`)
+  console.log(`  context: ${manifest.map((e) =>
+    `${e.type}:${e.outcome}${e.loaded?.length ? ` [${e.loaded.join(', ')}]` : ''}`,
+  ).join(', ') || '(none reported)'}`)
   console.log(`  answer: ${answer.replace(/\s+/g, ' ').slice(0, 260)}${answer.length > 260 ? '…' : ''}`)
 
-  // 1. the server's own account of what it resolved
-  const wantFound = q.expectManifestFound !== false
+  /*
+   * 1. The server's own account of what it resolved.
+   *
+   * `ContextEntry` carries `outcome`, one of resolved | empty | unavailable |
+   * unsupported | failed. It does NOT carry `found` -- run 1 of this script
+   * read `e.found`, got undefined on every entry, and reported all four
+   * questions as MISSING while the answers plainly contained real holdings.
+   * A harness that reads a field the server does not send fails everything,
+   * which at least fails loudly; the same mistake inverted would have passed
+   * everything silently.
+   *
+   * `empty` is a FAILURE here, not a pass: the object resolved but carried no
+   * content, which is exactly the "no research notes" state the demo was in.
+   */
+  const wantResolved = q.expectManifestFound !== false
+  const outcomes = manifest.map((e) => e.outcome)
   if (manifest.length === 0) {
     bad(`${q.label}: the server reported no context manifest at all`)
-  } else if (wantFound && !manifest.every((e) => e.found)) {
-    bad(`${q.label}: the server did NOT resolve the attached object, so the answer is not grounded`)
-  } else if (!wantFound && manifest.some((e) => e.found)) {
-    bad(`${q.label}: the server claims it resolved a portfolio that does not exist`)
+  } else if (wantResolved && !outcomes.every((o) => o === 'resolved')) {
+    bad(
+      `${q.label}: the server did not resolve the attached object with content `
+      + `(outcome: ${outcomes.join(', ')}), so the answer is not grounded`,
+    )
+  } else if (!wantResolved && !outcomes.every((o) => o === 'unavailable')) {
+    bad(
+      `${q.label}: a portfolio that does not exist came back as `
+      + `${outcomes.join(', ')}; it must be reported unavailable`,
+    )
   } else {
-    ok(`${q.label}: context manifest agrees (${wantFound ? 'resolved' : 'correctly unresolved'})`)
+    ok(`${q.label}: context manifest agrees (${outcomes.join(', ')})`)
   }
 
   // 2. facts only this database could supply

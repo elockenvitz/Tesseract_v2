@@ -136,6 +136,15 @@ const EXPECT = [
   ['asset_notes', 20, (q) => q.eq('organization_id', home.id)],
   ['analyst_price_targets', 10, (q) => q],
   ['decision_reviews', 4, (q) => q],
+  /*
+   * The investment case. ACT AI, asked to summarise the research on MSFT,
+   * answered that the asset "contains no research notes" -- correctly, because
+   * `asset_contributions` held 0 rows and every `asset_notes` row was
+   * `is_shared = false`. The thesis, where-different and risks sections live
+   * here, and this is what `buildContextDocuments` reads for `includeThesis`.
+   * 8 names x 3 sections = 24.
+   */
+  ['asset_contributions', 24, (q) => q.eq('organization_id', home.id).eq('is_archived', false)],
 ]
 for (const [table, min, apply] of EXPECT) {
   const n = await countOf(table, apply)
@@ -143,6 +152,28 @@ for (const [table, min, apply] of EXPECT) {
   if (n < min) bad(`${table}: ${n} row(s), expected at least ${min} for a populated demo`)
   else ok(`${table}: ${n}`)
 }
+
+/*
+ * A count is not visibility.
+ *
+ * 30 notes existed and the inventory above was perfectly happy, yet ACT AI
+ * and two of the three seats could read none of them: ai-chat loads a note
+ * only on `created_by = me OR is_shared`, which is the correct privacy rule,
+ * and every seeded note was private to the analyst who wrote it. So the row
+ * count passed while the feature it was standing in for was dead.
+ *
+ * This asserts the thing the count was a proxy for.
+ */
+const privateNotes = await countOf('asset_notes', (q) =>
+  q.eq('organization_id', home.id).eq('is_shared', false))
+if (privateNotes === null) {
+  bad('could not read asset_notes visibility')
+} else if (privateNotes > 0) {
+  bad(
+    `${privateNotes} research note(s) are private to their author, so ACT AI and the `
+    + 'other seats cannot read them. A note loads only on created_by = me OR is_shared.',
+  )
+} else ok('every research note is readable by the whole demo team')
 
 // ── Prices: the thing that silently looked right before ──────────────────
 
