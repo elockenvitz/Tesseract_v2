@@ -27,3 +27,11 @@
 # 2026-12-13 run 1 (fd54b0f9): first run. Staging reported CAMERA-READY at
 # seed run 21, so this run also establishes that a full destructive pass
 # leaves it that way.
+#
+# 2026-12-13 run 2 (a28e0c2e): run 1 found clean isolation (21/21 foreign
+# probes empty) and no self-elevation, but two of its own probes were
+# vacuous -- select('*') on assets, and an invalid user_type value that
+# tripped a CHECK and read as a denial. Both corrected, plus a new probe
+# asking whether a Compliance user_type buys any server-side authority.
+# The real finding from run 1 stands and is expected to repeat: the analyst
+# and CIO seats can both commit a trade to accepted_trades through the API.
