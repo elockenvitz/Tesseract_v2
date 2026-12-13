@@ -43,6 +43,29 @@ demo seat for recording, not your own account.
 
 ---
 
+## The organization
+
+```
+Brightwater Capital                     division
+├── Investment Management               department
+│   ├── Global Equity                   team   ← runs the book
+│   │   └── Brightwater Global Equity   portfolio
+│   └── Research                        team   ← all 38 coverage assignments
+└── Operations & Compliance             department
+```
+
+Margaret Chen sits on Investment Management, Global Equity and Research (and
+is coverage admin on Research). Emily Thompson is Portfolio Manager on Global
+Equity and on the portfolio node. David Mitchell is Research Analyst on Global
+Equity, the portfolio node and Research. The org-admin account sits on the root
+and on Operations.
+
+Role labels matter: the product matches `Portfolio Manager` and `pm` to decide
+PM authority, so the labels are spelled out rather than coded.
+
+All three seats see the whole hierarchy under their own permissions — verified
+per seat, not just as row counts.
+
 ## Before you record
 
 Run the readiness gate. It is read-only and takes about a minute.
@@ -59,6 +82,9 @@ That gate checks, among other things:
 - the book is not accidentally flat (market $240.0m against cost $246.4m)
 - the AI entitlement is exactly $2 / 40 requests, and no other org is entitled
 - every research note is readable by the whole team, not private to its author
+- the hierarchy is present and complete: one root, all four node types, every
+  organization member placed somewhere in it, every coverage assignment
+  attached to a team, the portfolio attached to a team, every member named
 - no leftover test writes from an acceptance run
 
 If it says NOT READY, it names what is wrong. Fix that before recording; a
@@ -100,6 +126,10 @@ re-seed usually does it.
 - **Executing a trade as the analyst or the CIO seat.** The screen hides the
   button, but the API permits it. Showing the PM executing is fine and is the
   intended flow.
+- **Creating a new organization on camera.** Until the governance health fix
+  ships, a brand-new org with no structure reports **100% health**, which is
+  the opposite of true. Brightwater itself is fine — it has a real hierarchy
+  now and scores on its actual structure.
 
 ---
 
