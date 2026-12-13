@@ -35,3 +35,9 @@
 # asking whether a Compliance user_type buys any server-side authority.
 # The real finding from run 1 stands and is expected to repeat: the analyst
 # and CIO seats can both commit a trade to accepted_trades through the API.
+
+# 2026-12-13 run 3: proving the two NEW readiness assertions are not
+# vacuous. The database is still in the pre-fix state -- 0
+# asset_contributions and 30 private notes -- so the readiness step of
+# this run MUST FAIL on both. This red is the injection, not a defect.
+
