@@ -164,6 +164,101 @@ for (const [table, min, apply] of EXPECT) {
  *
  * This asserts the thing the count was a proxy for.
  */
+/*
+ * ── The organization hierarchy ───────────────────────────────────────────
+ *
+ * Found by the founder reviewing staging personally, not by this gate: the
+ * organization root listed four members above a governance summary reading
+ * zero nodes, zero teams, zero members and zero portfolios. The flat layer
+ * had been seeded (memberships, portfolio_team, 38 coverage rows) and the
+ * structural layer never had.
+ *
+ * Row counts alone would not have caught it -- organization_memberships was
+ * a healthy 4 the whole time. These assert the structure itself, and the
+ * wiring between the structure and the flat records, because that wiring is
+ * what the Organization, Coverage and Governance surfaces read.
+ */
+console.log('\norganization structure')
+const structure = [
+  ['org_chart_nodes', 6, (q) => q.eq('organization_id', home.id).eq('is_active', true)],
+  ['teams', 2, (q) => q.eq('organization_id', home.id)],
+  ['portfolio_team_links', 1, (q) => q.eq('portfolio_id', portfolio.id)],
+]
+for (const [table, min, apply] of structure) {
+  const n = await countOf(table, apply)
+  if (n === null) continue
+  if (n < min) {
+    bad(`${table}: ${n} row(s), expected at least ${min} — the hierarchy is incomplete`)
+  } else ok(`${table}: ${n}`)
+}
+
+const { data: homeNodes } = await admin
+  .from('org_chart_nodes').select('id, name, node_type, parent_id')
+  .eq('organization_id', home.id).eq('is_active', true)
+const nodeIds = (homeNodes ?? []).map((n) => n.id)
+
+if (nodeIds.length === 0) {
+  bad('the organization has no hierarchy at all, so Governance renders empty')
+} else {
+  const roots = (homeNodes ?? []).filter((n) => !n.parent_id)
+  if (roots.length !== 1) {
+    bad(`${roots.length} root node(s); the demo should present exactly one firm`)
+  } else ok(`one root: "${roots[0].name}"`)
+
+  for (const want of ['division', 'department', 'team', 'portfolio']) {
+    const n = (homeNodes ?? []).filter((x) => x.node_type === want).length
+    if (n === 0) bad(`no ${want} node, so the hierarchy has no ${want} level`)
+    else ok(`${want}: ${n}`)
+  }
+
+  const nodeMembers = await countOf('org_chart_node_members', (q) => q.in('node_id', nodeIds))
+  if ((nodeMembers ?? 0) < 10) {
+    bad(`${nodeMembers} node member(s); the personas are not placed in the structure`)
+  } else ok(`node members: ${nodeMembers}`)
+
+  /*
+   * Every person on the organization must appear somewhere in the structure.
+   * This is the exact symptom: three personas visible in Direct Messages and
+   * absent from the org chart.
+   */
+  const { data: orgMembers } = await admin
+    .from('organization_memberships').select('user_id')
+    .eq('organization_id', home.id).eq('status', 'active')
+  const { data: placed } = await admin
+    .from('org_chart_node_members').select('user_id').in('node_id', nodeIds)
+  const placedIds = new Set((placed ?? []).map((p) => p.user_id))
+  const unplaced = (orgMembers ?? []).filter((m) => !placedIds.has(m.user_id))
+  if (unplaced.length > 0) {
+    bad(
+      `${unplaced.length} organization member(s) appear nowhere in the hierarchy, so they `
+      + 'show in Members and Direct Messages but not in the org chart',
+    )
+  } else ok(`all ${(orgMembers ?? []).length} members are placed in the structure`)
+}
+
+const coverageUnattached = await countOf('coverage', (q) =>
+  q.eq('organization_id', home.id).is('team_id', null))
+if (coverageUnattached === null) {
+  bad('could not read coverage team attachment')
+} else if (coverageUnattached > 0) {
+  bad(`${coverageUnattached} coverage assignment(s) belong to no team`)
+} else ok('every coverage assignment is attached to a team')
+
+const { data: pf } = await admin
+  .from('portfolios').select('team_id').eq('id', portfolio.id).maybeSingle()
+if (!pf?.team_id) {
+  bad('the portfolio is not attached to a team, so legacy surfaces show it unowned')
+} else ok('the portfolio is attached to a team')
+
+const { count: unnamed } = await admin
+  .from('users').select('*', { count: 'exact', head: true })
+  .in('id', ((await admin.from('organization_memberships').select('user_id')
+    .eq('organization_id', home.id)).data ?? []).map((m) => m.user_id))
+  .or('first_name.is.null,last_name.is.null')
+if ((unnamed ?? 0) > 0) {
+  bad(`${unnamed} organization member(s) render without a name`)
+} else ok('every member has a display name')
+
 const privateNotes = await countOf('asset_notes', (q) =>
   q.eq('organization_id', home.id).eq('is_shared', false))
 if (privateNotes === null) {
