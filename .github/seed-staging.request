@@ -30,3 +30,8 @@
 
 # 2026-12-13 run 24: corpus step moved after seed-pilot-data.
 
+
+# 2026-12-13 run 25: populates the organization hierarchy (6 nodes, 10
+# node members, 2 legacy team rows, portfolio link, 38 coverage rows
+# attached) and repairs the member with no display name.
+
