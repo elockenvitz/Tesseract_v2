@@ -113,7 +113,7 @@ describe('OrganizationGovernanceHeader', () => {
   it('highlights active risk filter badge', () => {
     const graph = makeOrgGraph()
     const counts: RiskCounts = { high: 2, medium: 1, low: 0, total: 3 }
-    const { container } = render(
+    render(
       <OrganizationGovernanceHeader
         orgGraph={graph}
         riskCounts={counts}
