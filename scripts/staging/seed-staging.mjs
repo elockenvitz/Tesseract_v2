@@ -1790,50 +1790,129 @@ async function ensureOrgStructure(organizationId, portfolioId) {
 /**
  * Presentable identities.
  *
- * One of the four members rendered with no name at all, because
- * `users.first_name` and `last_name` were null on the org-admin row. On the
- * members list that reads as a broken record rather than a person.
+ * ── A seeder must never rename a real person ─────────────────────────────
  *
- * This fills in a display name ONLY where one is missing, and never touches
- * email, password, or any auth field -- authentication is untouched and no
- * credential is read or written.
+ * The first version of this step did. It saw a null `first_name` on the
+ * org-admin row, concluded "the firm's principal needs a name", and wrote
+ * "Jonathan Brightwater" over the founder's own account. That is not a
+ * cosmetic bug: a demo seeder reached into a real human's profile and
+ * replaced their identity with a fictional persona.
+ *
+ * The rule now is structural rather than careful:
+ *
+ *   A generated name is only ever written to a DEMO SEAT.
+ *
+ * A demo seat is identified by its address being under DEMO_EMAIL_DOMAIN --
+ * these accounts are created by `seed-pilot-data` and exist only for the
+ * demonstration. Every other account is a real person's, and this step will
+ * not invent a name for one under any circumstance, whatever its fields look
+ * like.
+ *
+ * A real account can still be given a display name, but only from
+ * REAL_ACCOUNT_NAMES: an explicit map, keyed by user id, holding a name its
+ * own owner supplied. Nothing is derived, guessed, or titled from a role.
+ * If a real account is missing a name and is not in that map, this step says
+ * so and leaves it alone -- an empty name is a smaller problem than a wrong
+ * one.
+ *
+ * No email, password or auth field is read or written here.
  */
+const DEMO_EMAIL_DOMAIN = '@demo.tesseract.app'
+
+/*
+ * Real accounts, named by their owner.
+ *
+ * Keyed by user id so it cannot accidentally match anyone else, and holding
+ * only a display name -- no address, no credential. The founder asked for
+ * this correction on 2026-12-13 after the seeder overwrote his profile.
+ */
+const REAL_ACCOUNT_NAMES = Object.freeze({
+  '9dfa436a-7032-42ee-b2cb-0645bf3362d1': { first_name: 'Eric', last_name: 'Lockenvitz' },
+})
+
 async function ensurePresentableIdentities(organizationId) {
   const { data: members, error } = await admin
     .from('organization_memberships')
-    .select('user_id, is_org_admin').eq('organization_id', organizationId)
+    .select('user_id').eq('organization_id', organizationId)
   if (error) fail(`Could not read memberships for identity repair: ${error.message}`)
 
   const ids = (members ?? []).map((m) => m.user_id)
   const { data: rows, error: uErr } = await admin
-    .from('users').select('id, first_name, last_name').in('id', ids)
+    .from('users').select('id, email, first_name, last_name').in('id', ids)
   if (uErr) fail(`Could not read users for identity repair: ${uErr.message}`)
 
-  let repaired = 0
+  let seatsNamed = 0
+  let realRestored = 0
+  const leftAlone = []
+
   for (const u of rows ?? []) {
+    const isDemoSeat = (u.email ?? '').toLowerCase().endsWith(DEMO_EMAIL_DOMAIN)
+    const owner = REAL_ACCOUNT_NAMES[u.id]
+
+    if (!isDemoSeat) {
+      /*
+       * A real person's account. The ONLY write permitted here is the
+       * owner-supplied name, and it is applied even when the row already
+       * holds something -- because what it may hold is the fictional
+       * persona this step wrongly wrote, and leaving that in place would
+       * make the mistake permanent.
+       */
+      if (!owner) {
+        const named = (u.first_name ?? '').trim() && (u.last_name ?? '').trim()
+        if (!named) leftAlone.push(u.id)
+        continue
+      }
+      const wrong = u.first_name !== owner.first_name || u.last_name !== owner.last_name
+      if (!wrong) continue
+      const { error: wErr } = await admin.from('users').update(owner).eq('id', u.id)
+      if (wErr) fail(`Could not restore the owner-supplied name: ${wErr.message}`)
+      realRestored += 1
+      continue
+    }
+
+    // A demo seat. Generated names are fine here, and only where missing.
     const hasFirst = (u.first_name ?? '').trim().length > 0
     const hasLast = (u.last_name ?? '').trim().length > 0
     if (hasFirst && hasLast) continue
-
-    const admin_ = (members ?? []).find((m) => m.user_id === u.id)?.is_org_admin === true
-    // The org admin is the firm's principal in this demo. Anyone else
-    // missing a name is a seat, and the seat repair step names those.
-    const patch = {
-      first_name: hasFirst ? u.first_name : (admin_ ? 'Jonathan' : 'Alex'),
-      last_name: hasLast ? u.last_name : (admin_ ? 'Brightwater' : 'Reed'),
-    }
-    const { error: wErr } = await admin.from('users').update(patch).eq('id', u.id)
-    if (wErr) fail(`Could not set a display name: ${wErr.message}`)
-    repaired += 1
+    const { error: wErr } = await admin.from('users').update({
+      first_name: hasFirst ? u.first_name : 'Alex',
+      last_name: hasLast ? u.last_name : 'Reed',
+    }).eq('id', u.id)
+    if (wErr) fail(`Could not name a demo seat: ${wErr.message}`)
+    seatsNamed += 1
   }
 
-  const { count: unnamed } = await admin
-    .from('users').select('*', { count: 'exact', head: true })
-    .in('id', ids).or('first_name.is.null,last_name.is.null')
+  console.log(
+    `  identities: ${realRestored} real account(s) restored to the owner-supplied name,`
+    + ` ${seatsNamed} demo seat(s) named`
+    + (leftAlone.length ? `, ${leftAlone.length} real account(s) left alone without a name` : ''),
+  )
 
-  console.log(`  identities: ${repaired} repaired, ${unnamed ?? 0} still without a name`)
-  if ((unnamed ?? 0) > 0) {
-    fail(`${unnamed} organization member(s) still render without a name.`)
+  /*
+   * Only demo seats are required to have a name. A real account without one
+   * is reported, never invented -- so this cannot fail the seeder into
+   * renaming somebody.
+   */
+  const demoIds = (rows ?? [])
+    .filter((u) => (u.email ?? '').toLowerCase().endsWith(DEMO_EMAIL_DOMAIN))
+    .map((u) => u.id)
+  if (demoIds.length > 0) {
+    const { count: unnamed } = await admin
+      .from('users').select('*', { count: 'exact', head: true })
+      .in('id', demoIds).or('first_name.is.null,last_name.is.null')
+    if ((unnamed ?? 0) > 0) fail(`${unnamed} demo seat(s) still render without a name.`)
+  }
+
+  for (const [id, want] of Object.entries(REAL_ACCOUNT_NAMES)) {
+    if (!ids.includes(id)) continue
+    const { data: check } = await admin
+      .from('users').select('first_name, last_name').eq('id', id).maybeSingle()
+    if (check?.first_name !== want.first_name || check?.last_name !== want.last_name) {
+      fail(
+        `A real account is not showing its owner-supplied name `
+        + `(found "${check?.first_name} ${check?.last_name}").`,
+      )
+    }
   }
 }
 

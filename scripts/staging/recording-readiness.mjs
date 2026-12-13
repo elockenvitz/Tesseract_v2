@@ -250,14 +250,38 @@ if (!pf?.team_id) {
   bad('the portfolio is not attached to a team, so legacy surfaces show it unowned')
 } else ok('the portfolio is attached to a team')
 
-const { count: unnamed } = await admin
-  .from('users').select('*', { count: 'exact', head: true })
-  .in('id', ((await admin.from('organization_memberships').select('user_id')
-    .eq('organization_id', home.id)).data ?? []).map((m) => m.user_id))
-  .or('first_name.is.null,last_name.is.null')
-if ((unnamed ?? 0) > 0) {
-  bad(`${unnamed} organization member(s) render without a name`)
-} else ok('every member has a display name')
+/*
+ * Names, scoped to the accounts a seeder is allowed to name.
+ *
+ * This deliberately does NOT demand a name from every member. The seeder
+ * once satisfied exactly that demand by writing a fictional persona over
+ * the founder's real profile, so a gate insisting "everyone must have a
+ * name" is pressure in precisely the wrong direction. Demo seats must be
+ * named, because the seeder owns them. A real account without a name is
+ * reported as information, and that is all.
+ */
+const { data: memberIds } = await admin
+  .from('organization_memberships').select('user_id').eq('organization_id', home.id)
+const { data: memberUsers } = await admin
+  .from('users').select('id, email, first_name, last_name')
+  .in('id', (memberIds ?? []).map((m) => m.user_id))
+
+const unnamedSeats = (memberUsers ?? []).filter((u) =>
+  (u.email ?? '').toLowerCase().endsWith('@demo.tesseract.app')
+  && (!(u.first_name ?? '').trim() || !(u.last_name ?? '').trim()))
+if (unnamedSeats.length > 0) {
+  bad(`${unnamedSeats.length} demo seat(s) render without a name`)
+} else ok('every demo seat has a display name')
+
+const unnamedReal = (memberUsers ?? []).filter((u) =>
+  !(u.email ?? '').toLowerCase().endsWith('@demo.tesseract.app')
+  && (!(u.first_name ?? '').trim() || !(u.last_name ?? '').trim()))
+if (unnamedReal.length > 0) {
+  console.log(
+    `  note       ${unnamedReal.length} real account(s) have no display name. `
+    + 'Not a blocker, and NOT for a seeder to fill in.',
+  )
+}
 
 const privateNotes = await countOf('asset_notes', (q) =>
   q.eq('organization_id', home.id).eq('is_shared', false))
