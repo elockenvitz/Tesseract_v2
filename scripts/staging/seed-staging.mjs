@@ -1419,10 +1419,62 @@ async function ensureResearchCorpus(organizationId, portfolioId) {
     }
   }
 
-  const { error: upErr } = await admin
+  /*
+   * ── Why this writes as the analyst, not as the service role ───────────
+   *
+   * `asset_contributions_set_organization_id` is a BEFORE INSERT trigger
+   * that OVERWRITES organization_id with `current_org_id()` and raises
+   * "caller has no active organization" when that is null. The service role
+   * bypasses RLS but not a trigger, and it carries no JWT, so a service-role
+   * insert here cannot succeed at all -- it failed exactly that way on seed
+   * run 22.
+   *
+   * That trigger is the server-derived-ownership pattern this codebase wants:
+   * ownership is set at write time from the session, never taken from the
+   * request body. So the fix is not to work around it. The research is
+   * written through a real analyst session, which means the rows are owned,
+   * authored and authorized the same way a real analyst's would be -- and
+   * the insert doubles as a check that an ordinary analyst is actually
+   * permitted to write a contribution.
+   */
+  const { data: seatUser } = await admin.auth.admin.getUserById(analyst.user_id)
+  const analystEmail = seatUser?.user?.email
+  if (!analystEmail) fail('The analyst seat has no email address, so no session can be minted.')
+
+  const { data: link, error: linkErr } = await admin.auth.admin.generateLink({
+    type: 'magiclink', email: analystEmail,
+  })
+  if (linkErr) fail(`Could not mint an analyst session: ${linkErr.message}`)
+
+  // verifyOtp stores the session on whichever client performs it, so it runs
+  // on a throwaway rather than on `admin`.
+  const otpClient = createClient(URL_BASE, SERVICE_KEY, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  })
+  const { data: sess, error: otpErr } = await otpClient.auth.verifyOtp({
+    token_hash: link.properties.hashed_token, type: 'email',
+  })
+  if (otpErr) fail(`Could not verify the analyst session: ${otpErr.message}`)
+  const seatToken = sess?.session?.access_token
+  if (!seatToken) fail('No access token for the analyst seat.')
+
+  // apikey admits to the project; Authorization decides authority.
+  const asAnalyst = createClient(URL_BASE, SERVICE_KEY, {
+    global: { headers: { Authorization: `Bearer ${seatToken}` } },
+    auth: { autoRefreshToken: false, persistSession: false },
+  })
+
+  /*
+   * organization_id is deliberately NOT sent: the trigger sets it from the
+   * session and would overwrite anything passed here. Sending it would make
+   * the row look client-owned in a diff while the server ignored the value.
+   */
+  const seatRows = rows.map(({ organization_id: _ignored, ...rest }) => rest)
+
+  const { error: upErr } = await asAnalyst
     .from('asset_contributions')
-    .upsert(rows, { onConflict: 'created_by,asset_id,section,organization_id' })
-  if (upErr) fail(`Could not write the research corpus: ${upErr.message}`)
+    .upsert(seatRows, { onConflict: 'created_by,asset_id,section,organization_id' })
+  if (upErr) fail(`Could not write the research corpus as the analyst: ${upErr.message}`)
 
   /*
    * Share the seeded notes.
