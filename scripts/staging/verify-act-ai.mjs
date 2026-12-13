@@ -269,12 +269,22 @@ const QUESTIONS = [
      */
     expect: (answer) => {
       const a = answer.toLowerCase()
+      /*
+       * Ticker OR company name. Run 2 failed here on an answer that opened
+       * "The thesis is that Microsoft is the default distribution channel for
+       * enterprise AI" -- the seeded thesis, summarised correctly, rejected
+       * because it wrote "Microsoft" rather than "MSFT". An assertion that
+       * demands one spelling of the subject tests the prose style, not the
+       * grounding.
+       */
+      const firstWord = (bestAsset.company_name || '').toLowerCase().split(/[\s,.]+/)[0]
       const namesIt = answer.toUpperCase().includes(bestAsset.symbol)
+        || (firstWord.length > 2 && a.includes(firstWord))
       // Vocabulary that only the thesis / where-different / risks sections
       // supply. The overview block carries sector and industry and nothing else.
       const substance = ['thesis', 'consensus', 'different', 'risk', 'underwr', 'margin', 'growth']
         .filter((w) => a.includes(w))
-      if (!namesIt) return `did not mention ${bestAsset.symbol}`
+      if (!namesIt) return `did not mention ${bestAsset.symbol} or ${bestAsset.company_name}`
       if (substance.length < 2) {
         return 'named the asset but summarised no investment case; the research sections '
           + 'did not reach the model'
