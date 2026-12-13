@@ -114,14 +114,28 @@ for (const role of ['analyst', 'pm', 'cio']) {
 // ── The data the camera will see ──────────────────────────────────────────
 
 console.log('\ncontent')
+/*
+ * [table, minimum, scope]
+ *
+ * The trade ideas live in `trade_queue_items`. An earlier version of this
+ * list said `ideas`, which is not a relation on this database at all -- the
+ * read came back 0 with no error, and the minimum-count assertion is what
+ * caught it. Worth leaving on the record: a gate that only asserted
+ * "the query did not error" would have passed on a table that does not
+ * exist, which is this repo's documented recurring defect class.
+ *
+ * `decision_reviews` carries no organization_id by design (its decision_id
+ * is TEXT and points at an idea), so it is counted unscoped.
+ */
 const EXPECT = [
   ['assets', 38, (q) => q],
-  ['ideas', 5, (q) => q.eq('organization_id', home.id)],
+  ['trade_queue_items', 5, (q) => q.eq('organization_id', home.id)],
   ['accepted_trades', 1, (q) => q.eq('portfolio_id', portfolio.id)],
   ['portfolio_holdings', 20, (q) => q.eq('portfolio_id', portfolio.id)],
   ['portfolio_holdings_positions', 20, (q) => q.eq('portfolio_id', portfolio.id)],
-  ['asset_notes', 20, (q) => q],
+  ['asset_notes', 20, (q) => q.eq('organization_id', home.id)],
   ['analyst_price_targets', 10, (q) => q],
+  ['decision_reviews', 4, (q) => q],
 ]
 for (const [table, min, apply] of EXPECT) {
   const n = await countOf(table, apply)

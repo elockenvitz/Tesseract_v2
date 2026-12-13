@@ -87,7 +87,9 @@ jobs:
           set -euo pipefail
           # Reads back rather than trusting the seeder's exit code. Counts
           # only -- no row contents, so nothing personal reaches the log.
-          for t in organizations users portfolios assets ideas; do
+          # `trade_queue_items`, not `ideas`: there is no `ideas` relation on
+          # this database, and this loop printed nothing for it for weeks.
+          for t in organizations users portfolios assets trade_queue_items accepted_trades; do
             n=$(curl -s --max-time 30 \
               -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
               -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \

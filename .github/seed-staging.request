@@ -11,4 +11,11 @@
 #      than 37/38. The proxy was deployed first (run 49118410247).
 # The run now ends with recording-readiness.mjs, which asserts what the
 # camera will see rather than what the seeder wrote.
+#
+# 2026-12-13 run 21 (190daf2f): run 20 did everything right and then failed
+# its own readiness gate on `ideas: 0 rows`. There is no `ideas` relation on
+# this database -- the trade ideas are `trade_queue_items`. The read came
+# back 0 with no error, so only the minimum-count assertion caught it. Run
+# 20's substance stands: BRK.B is covered (38/38 symbols) and ACT AI is
+# entitled at $2 / 40. This run re-checks readiness with the right names.
 {}
