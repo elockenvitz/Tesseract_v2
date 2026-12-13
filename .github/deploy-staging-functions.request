@@ -1,8 +1,13 @@
 # Functions to deploy to STAGING (pdajkwtrrjcqnjsyvyqt) only.
 #
-# 2026-12-12 redeploy (98dbe5c9): ensureSeat now writes first_name and
-# last_name to the public.users profile row, split from the fullName the
-# seeder already passes. Without it every surface that renders an author
-# falls back to the email local part, so seeded research and trade ideas
-# were attributed to "demo-pm-456942a9" rather than "Emily Thompson".
-seed-pilot-data
+# 2026-12-13 redeploy (7ea5b4ec): yahoo-chart-proxy now translates a US
+# share-class symbol to Yahoo's spelling when it builds the upstream URL,
+# and only there. BRK.B was the one 502 in the 38-symbol warm-up, because
+# Yahoo writes it BRK-B. Rows are still stored under the canonical symbol,
+# so price_history_cache stays joinable to assets.symbol -- storing under
+# BRK-B would have fetched the price and then never found it.
+#
+# This must be live BEFORE the next seed run: the seeder's price warm-up
+# calls this function, so the mapping has to be deployed for BRK.B to be
+# covered.
+yahoo-chart-proxy
