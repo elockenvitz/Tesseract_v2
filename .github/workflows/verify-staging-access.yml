@@ -67,6 +67,21 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: node scripts/staging/verify-seat-access.mjs
 
+      # The readiness gate grew its hierarchy assertions only after the
+      # founder found the structure empty himself -- before that it read
+      # CAMERA-READY over 0 org_chart_nodes. A gate written in response to a
+      # defect it did not catch has to prove it would catch it now, so this
+      # removes one node member for real, requires the gate to fail AND to
+      # name the right cause, then restores and requires it to pass again.
+      #
+      # It runs before the post-run gate below, so if it somehow leaves the
+      # structure broken, that gate reports NOT READY rather than leaving a
+      # silently degraded demo.
+      - name: Prove the hierarchy assertions are not vacuous
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/readiness-selftest.mjs
+
       # The separation the founder asked for, enforced rather than assumed:
       # after a destructive acceptance run, the recording dataset must be
       # indistinguishable from before it. `if: always()` because a run that

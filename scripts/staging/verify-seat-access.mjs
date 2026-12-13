@@ -314,6 +314,69 @@ for (const seat of seats) {
   else ok(`${seat.role}: reads ${holdings} holdings rows`)
 }
 
+/*
+ * ── 1b. Each seat can SEE the organization hierarchy ────────────────────
+ *
+ * Row counts proved nothing here. The hierarchy was empty for the whole
+ * engagement while `organization_memberships` read a healthy 4, so the
+ * founder opened staging and found the root listing four members above a
+ * governance summary of zeros.
+ *
+ * Seeding it is not sufficient either: rows that exist but are invisible to
+ * the seat under RLS render exactly the same empty page. These are the reads
+ * the Organization, Governance and Coverage surfaces actually make, run
+ * under each seat's own session, so a policy that hides the structure from
+ * an ordinary member fails here rather than on camera.
+ */
+console.log('\n1b. organization hierarchy, as each seat sees it')
+for (const seat of seats) {
+  const { data: nodes, error: nErr } = await seat.client
+    .from('org_chart_nodes')
+    .select('id, name, node_type, parent_id')
+    .eq('is_active', true)
+  if (nErr) {
+    bad(`${seat.role}: cannot read the org hierarchy (${nErr.code} ${nErr.message})`)
+    continue
+  }
+  if (!nodes?.length) {
+    bad(`${seat.role}: sees 0 hierarchy nodes, so Organization and Governance render empty`)
+    continue
+  }
+
+  const roots = nodes.filter((n) => !n.parent_id)
+  const types = new Set(nodes.map((n) => n.node_type))
+  const missing = ['division', 'department', 'team', 'portfolio'].filter((t) => !types.has(t))
+  if (roots.length !== 1) {
+    bad(`${seat.role}: sees ${roots.length} root node(s), expected exactly one firm`)
+  } else if (missing.length) {
+    bad(`${seat.role}: sees no ${missing.join('/')} node, so the hierarchy is partial to this seat`)
+  } else {
+    ok(`${seat.role}: sees ${nodes.length} nodes under "${roots[0].name}"`)
+  }
+
+  // The seat must find ITSELF in the structure. A hierarchy the member
+  // cannot locate themselves in is the symptom the founder described:
+  // present in Direct Messages, absent from the org chart.
+  const { data: mine, error: mErr } = await seat.client
+    .from('org_chart_node_members')
+    .select('node_id, role')
+    .eq('user_id', seat.userId)
+  if (mErr) bad(`${seat.role}: cannot read node memberships (${mErr.message})`)
+  else if (!mine?.length) bad(`${seat.role}: does not appear anywhere in the hierarchy`)
+  else ok(`${seat.role}: placed on ${mine.length} node(s) as ${[...new Set(mine.map((m) => m.role))].join(', ')}`)
+
+  // Coverage must resolve to a team, which is what the Coverage surface
+  // groups by. 38 rows carried no team_id before this work.
+  const { count: unattached, error: cErr } = await seat.client
+    .from('coverage')
+    .select('*', { count: 'exact', head: true })
+    .is('team_id', null)
+  if (cErr) bad(`${seat.role}: cannot read coverage (${cErr.message})`)
+  else if ((unattached ?? 0) > 0) {
+    bad(`${seat.role}: sees ${unattached} coverage assignment(s) belonging to no team`)
+  } else ok(`${seat.role}: every visible coverage assignment has a team`)
+}
+
 // ── 2. No seat can reach the other tenant ────────────────────────────────
 
 console.log('\n2. cross-tenant isolation')
