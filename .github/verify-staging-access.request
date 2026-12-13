@@ -46,3 +46,8 @@
 # session, plus the gate self-test that proves the new hierarchy
 # assertions catch a real break and name the right cause.
 
+
+# 2026-12-13 run 5: the self-test step was SKIPPED on run 4 because the
+# acceptance step exits 1 on its genuine findings and the step carried
+# no 'if: always()'. A grey skip looks like a pass. Fixed.
+

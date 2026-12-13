@@ -77,7 +77,14 @@ jobs:
       # It runs before the post-run gate below, so if it somehow leaves the
       # structure broken, that gate reports NOT READY rather than leaving a
       # silently degraded demo.
+      #
+      # `if: always()` is load-bearing. The acceptance step above exits 1
+      # whenever it has findings, and it has real ones today, so a step
+      # without this never runs -- it reads as a grey SKIPPED that looks
+      # like a pass at a glance. That is how this self-test was silently
+      # not running on its first attempt.
       - name: Prove the hierarchy assertions are not vacuous
+        if: always()
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: node scripts/staging/readiness-selftest.mjs
