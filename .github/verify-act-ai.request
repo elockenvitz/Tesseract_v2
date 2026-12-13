@@ -1,0 +1,21 @@
+# Touch this file to run scripts/staging/verify-act-ai.mjs against STAGING.
+#
+# THIS SPENDS MONEY. Four billed Anthropic calls per run, inside the
+# founder-approved $2 / 40-request monthly cap for the demo org. The cap is
+# enforced in the database; the script adds a per-run ceiling of 4 questions
+# and refuses to start with fewer than 10 requests left in the period.
+#
+# What it asserts, per question:
+#   1. the SERVER's context manifest says the attached object was found and
+#      loaded -- the server's account of what it resolved, not the client's
+#      account of what it asked for;
+#   2. the answer contains facts only this database could supply, read from
+#      the book immediately before the question rather than hardcoded;
+#   3. the organization's budget counter moved, so the call was metered by
+#      reserve_platform_ai_budget rather than slipping past it.
+#
+# The fourth question attaches a portfolio id that does not exist. A model
+# handed no portfolio must SAY so. If it invents three holdings, every other
+# answer in the run is unreliable however right it looked.
+#
+# 2026-12-13 run 1 (b2248464): first billed ACT AI validation.

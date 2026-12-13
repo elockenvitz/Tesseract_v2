@@ -1,0 +1,77 @@
+name: Verify ACT AI against real context
+
+# THIS WORKFLOW SPENDS MONEY. Every question is a billed Anthropic call.
+#
+# The founder approved $2 and 40 requests per month for the demo org on
+# 2026-12-13. The cap is enforced in the DATABASE -- a single statement in
+# reserve_platform_ai_budget that tests the ceiling and takes the row lock in
+# the same UPDATE -- so this workflow cannot exceed it even if it is run in a
+# loop. The script adds politeness on top: at most 4 questions per run, and it
+# refuses to start unless at least 10 requests remain in the period.
+#
+# It fires only when .github/verify-act-ai.request changes, so an ordinary
+# push to staging spends nothing.
+#
+# Staging only, structurally: the ref is a literal here and asserted against
+# the production ref, the script checks the service-role key's own `ref` and
+# `role` claims, and it refuses if the org's cap is wider than the approved
+# figure -- so it will not spend against a budget nobody approved.
+
+on:
+  push:
+    branches:
+      - staging
+    paths:
+      - .github/verify-act-ai.request
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    environment: staging
+    runs-on: ubuntu-latest
+    env:
+      STAGING_REF: pdajkwtrrjcqnjsyvyqt
+      PROD_REF: wfcebeagznzgeuyysbnt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse unless this is the staging branch and the staging ref
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/staging" ]; then
+            echo "::error::This workflow only runs on refs/heads/staging (got $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$STAGING_REF" = "$PROD_REF" ]; then
+            echo "::error::STAGING_REF equals the production ref. Refusing."
+            exit 1
+          fi
+          echo "Target project ref: $STAGING_REF (staging)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm install --legacy-peer-deps --no-audit --no-fund --no-progress
+
+      - name: Ask ACT AI about the real book
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/verify-act-ai.mjs
+
+      - name: Report the period's spend
+        if: always()
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          # Independent of the script's exit code: if it died mid-question,
+          # this is what says how much was spent.
+          curl -s --max-time 30 \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            "https://$STAGING_REF.supabase.co/rest/v1/organization_ai_budget_counters?select=period_month,reserved_usd,actual_usd,request_count,unsettled_count"
+          echo
