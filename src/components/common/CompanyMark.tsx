@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { clsx } from 'clsx'
-import { MARK_PALETTE, markPaletteIndex, monogramFor } from './company-mark-identity'
+import { MARK_PALETTE, markPaletteIndex, markTextClass, monogramFor } from './company-mark-identity'
 
 /**
  * One company's visual mark, used everywhere a security is named.
@@ -45,13 +45,18 @@ interface Props {
   className?: string
 }
 
+/*
+ * Size no longer carries the type size: `markTextClass` does, because the
+ * mark now draws the whole ticker and a four-character symbol has to shrink
+ * into the same square a one-character symbol sits in.
+ */
 const SIZE = {
-  sm: 'h-6 w-6 text-[10px] rounded',
+  sm: 'h-6 w-6 rounded',
   // 36px, which is exactly the icon box every other global-search row
   // draws. A security row and a portfolio row must occupy the same height
   // or the list jolts as the result mix changes between keystrokes.
-  md: 'h-9 w-9 text-xs rounded-lg',
-  lg: 'h-10 w-10 text-sm rounded-md',
+  md: 'h-9 w-9 rounded-lg',
+  lg: 'h-10 w-10 rounded-md',
 } as const
 
 export function CompanyMark({ symbol, name, src, size = 'md', className }: Props) {
@@ -82,14 +87,16 @@ export function CompanyMark({ symbol, name, src, size = 'md', className }: Props
     )
   }
 
+  const mark = monogramFor(symbol, name)
+
   return (
     <span
-      className={clsx(box, MARK_PALETTE[markPaletteIndex(seed)])}
+      className={clsx(box, markTextClass(mark.length, size), MARK_PALETTE[markPaletteIndex(seed)])}
       role="img"
       aria-label={label}
       data-testid="company-mark"
     >
-      {monogramFor(symbol, name)}
+      {mark}
     </span>
   )
 }

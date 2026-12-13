@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { CompanyMark } from '../CompanyMark'
-import { monogramFor, markPaletteIndex, MARK_PALETTE } from '../company-mark-identity'
+import { markTextClass, monogramFor, markPaletteIndex, MARK_PALETTE } from '../company-mark-identity'
 
 /**
  * The shared company mark.
@@ -15,15 +15,38 @@ import { monogramFor, markPaletteIndex, MARK_PALETTE } from '../company-mark-ide
  */
 
 describe('the monogram survives real ticker shapes', () => {
-  it('takes two letters from a plain ticker', () => {
-    expect(monogramFor('AAPL', 'Apple Inc.')).toBe('AA')
+  /*
+   * ── These three tests specified the defect ───────────────────────────
+   *
+   * They asserted 'AA' for AAPL, 'BR' for BRK.B and 'NV' for NVDA, and they
+   * passed, so a mark that told the reader almost nothing looked like the
+   * contract. On a buy-side screen `AA` is worse than uninformative: it is
+   * Alcoa's real ticker.
+   *
+   * The ticker is the mark in this product. Corrected rather than deleted,
+   * so the change of intent stays visible in the diff.
+   */
+  it('draws the whole ticker, not a two-letter slice of it', () => {
+    expect(monogramFor('AAPL', 'Apple Inc.')).toBe('AAPL')
+    expect(monogramFor('NVDA')).toBe('NVDA')
+    expect(monogramFor('CAT')).toBe('CAT')
+    expect(monogramFor('V')).toBe('V')
+    // The specific regression.
+    expect(monogramFor('AAPL')).not.toBe('AA')
   })
 
-  it('reads a class share off its first segment', () => {
-    // BRK.B, RDS-A, 0700.HK — the separator must not land in the monogram.
-    expect(monogramFor('BRK.B')).toBe('BR')
-    expect(monogramFor('RDS-A')).toBe('RD')
-    expect(monogramFor('0700.HK')).toBe('07')
+  it('trims an exchange or share-class suffix off the symbol', () => {
+    // The segment after the separator qualifies the listing; it is not what
+    // identifies the company at a glance. The full symbol stays in the
+    // accessible label.
+    expect(monogramFor('BRK.B')).toBe('BRK')
+    expect(monogramFor('RDS-A')).toBe('RDS')
+    expect(monogramFor('0700.HK')).toBe('0700')
+  })
+
+  it('never draws more than four characters', () => {
+    expect(monogramFor('GOOGL')).toHaveLength(4)
+    expect(monogramFor('ABCDEFGH')).toHaveLength(4)
   })
 
   it('handles a single-letter ticker without padding it', () => {
@@ -73,7 +96,7 @@ describe('the component renders without reaching the network', () => {
   it('draws a monogram, not an image, when no src is given', () => {
     render(<CompanyMark symbol="AAPL" name="Apple Inc." />)
     const mark = screen.getByTestId('company-mark')
-    expect(mark.textContent).toBe('AA')
+    expect(mark.textContent).toBe('AAPL')
     expect(mark.tagName).toBe('SPAN')
   })
 
@@ -115,5 +138,43 @@ describe('the component renders without reaching the network', () => {
       expect(cls(a.firstElementChild), dim).toContain(dim)
       expect(cls(b.firstElementChild), dim).toContain(dim)
     }
+  })
+})
+
+/*
+ * The box is fixed so a results list cannot reflow as marks render, which
+ * means a four-character ticker has to shrink to fit the square a
+ * one-character ticker sits in. These assert the type actually steps down —
+ * without that, AAPL draws at NVDA's size and overflows the box.
+ */
+describe('markTextClass', () => {
+  it('steps the type down as the ticker gets longer', () => {
+    const one = markTextClass(1, 'md')
+    const four = markTextClass(4, 'md')
+    expect(one).not.toBe(four)
+  })
+
+  it('keeps short tickers at the base size for each box', () => {
+    expect(markTextClass(1, 'md')).toBe('text-xs')
+    expect(markTextClass(2, 'md')).toBe('text-xs')
+    expect(markTextClass(1, 'lg')).toBe('text-sm')
+    expect(markTextClass(1, 'sm')).toBe('text-[10px]')
+  })
+
+  it('returns a class for every length, including out-of-range', () => {
+    for (const size of ['sm', 'md', 'lg'] as const) {
+      for (const n of [0, 1, 2, 3, 4, 9]) {
+        expect(markTextClass(n, size)).toMatch(/^text-/)
+      }
+    }
+  })
+
+  it('scales a real four-letter ticker in the rendered mark', () => {
+    render(<CompanyMark symbol="AAPL" name="Apple Inc." size="md" />)
+    const mark = screen.getByTestId('company-mark')
+    expect(mark.textContent).toBe('AAPL')
+    // Four characters must not render at the two-character size.
+    expect(mark.className).toContain(markTextClass(4, 'md'))
+    expect(mark.className).not.toContain('text-xs ')
   })
 })
