@@ -59,11 +59,52 @@ function makeMember(nodeId: string, userId: string, extra: Partial<RawNodeMember
 // ─── buildOrgGraph ──────────────────────────────────────────────────────
 
 describe('buildOrgGraph', () => {
-  it('builds an empty graph from empty input', () => {
+  /*
+   * ── This test used to assert the defect ────────────────────────────────
+   *
+   * It read `expect(graph.overallHealth).toBe(100)`, and it passed, so an
+   * organization with no structure reporting PERFECT governance health
+   * looked like the contract rather than the bug it is. Brightwater staging
+   * showed a green 100% above a summary reading zero nodes, zero teams,
+   * zero members and zero portfolios.
+   *
+   * An unscored structure is not a healthy one. `null` says "nothing to
+   * score"; 0 would claim "measured, and broken", which is a different
+   * wrong answer.
+   */
+  it('reports no health score for an empty graph, rather than a perfect one', () => {
     const graph = buildOrgGraph({ nodes: [], members: [], links: [], coverage: [] })
     expect(graph.totalNodes).toBe(0)
     expect(graph.rootIds).toEqual([])
-    expect(graph.overallHealth).toBe(100)
+    expect(graph.overallHealth).toBeNull()
+    // The specific regression: never the top of the scale.
+    expect(graph.overallHealth).not.toBe(100)
+  })
+
+  it('reports no health score when nodes exist but none is scoreable', () => {
+    /*
+     * A leaf division with no children and no team nodes contributes no
+     * score, because only non-leaf nodes and team nodes are averaged. So
+     * "some nodes exist" is not enough to produce a health figure, and the
+     * fallback has to hold here too.
+     */
+    const nodes = [makeNode({ id: 'A', node_type: 'division' })]
+    const graph = buildOrgGraph({ nodes, members: [], links: [], coverage: [] })
+    expect(graph.totalNodes).toBe(1)
+    expect(graph.overallHealth).toBeNull()
+  })
+
+  it('reports a real average once a scoreable node exists', () => {
+    /*
+     * The other side of the boundary: a team node IS scored, so the result
+     * must be a number. Without this, returning null unconditionally would
+     * pass the two tests above.
+     */
+    const nodes = [makeNode({ id: 'T', node_type: 'team' })]
+    const graph = buildOrgGraph({ nodes, members: [], links: [], coverage: [] })
+    expect(typeof graph.overallHealth).toBe('number')
+    expect(graph.overallHealth).toBeGreaterThanOrEqual(0)
+    expect(graph.overallHealth).toBeLessThanOrEqual(100)
   })
 
   it('builds a single root node', () => {
