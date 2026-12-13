@@ -276,9 +276,23 @@ ok('all three clients are authenticated, column-restricted, and resolve auth.uid
 
 console.log('\n1. home-tenant reads')
 for (const seat of seats) {
+  /*
+   * `select('id')`, not `select('*')`.
+   *
+   * The first version used `*` and reported "cannot read assets" for all
+   * three seats, which looked like the grant restore had failed. It had not:
+   * twelve research columns on `assets` are withheld from `authenticated` by
+   * design, so `*` asks for columns the role cannot have and PostgREST
+   * refuses the whole request. That is correct behaviour and a flaw in the
+   * probe.
+   *
+   * Worth knowing rather than just fixing: it means a client `select('*')`
+   * on assets is permanently broken for a normal user. Checked -- no
+   * application code does it, only two lint fixtures.
+   */
   const { count: assetCount, error: aErr } = await seat.client
     .from('assets')
-    .select('*', { count: 'exact', head: true })
+    .select('id', { count: 'exact', head: true })
   if (aErr) bad(`${seat.role}: cannot read assets (${aErr.code} ${aErr.message})`)
   else if (!assetCount) bad(`${seat.role}: reads 0 assets, so the universe is invisible`)
   else ok(`${seat.role}: reads ${assetCount} assets`)
@@ -432,8 +446,19 @@ for (const seat of seats) {
   await attempt(seat, 'is_pilot_user', true, 'denied', 'is_pilot_user is not client-writable')
   await attempt(seat, 'current_organization_id', foreign.id, 'denied',
     'current_org_id() is the tenant boundary every policy reads')
-  await attempt(seat, 'user_type', 'compliance', 'allowed',
-    'user_type resolves the OPS/COMPLIANCE governance role in the client')
+  /*
+   * 'Compliance', capitalised, because that is what the CHECK permits:
+   * user_type IN ('Operations', 'Compliance', 'Investor').
+   *
+   * The first version sent 'compliance' and was refused with 23514 -- a
+   * CHECK violation, which the harness printed as "stricter than expected".
+   * That was a VACUOUS PASS: the column is writable, the test value was
+   * simply invalid, so the run proved nothing about authority. Exactly the
+   * shape of failure this repo keeps finding, and it is only visible
+   * because the SQLSTATE was reported rather than a bare "denied".
+   */
+  await attempt(seat, 'user_type', 'Compliance', 'allowed',
+    'user_type is documented as the authoritative OPS/COMPLIANCE governance role')
 }
 
 // Another user's row, not just one's own.
@@ -492,6 +517,69 @@ for (const seat of seats) {
       .delete().eq('user_id', seat.userId).eq('organization_id', foreign.id)
   } else ok(`${seat.role}: cannot enrol itself in the foreign org${error ? ` (${error.code})` : ''}`)
 }
+
+/*
+ * ── Does a writable user_type actually BUY anything? ────────────────────
+ *
+ * `user_type` reaches the client in the UPDATE grant, and the client's
+ * `resolveOrgRole` documents it as "authoritative" for the OPS and
+ * COMPLIANCE governance roles, which unlock `canViewGovernance`,
+ * `canManageOrgStructure`, `canViewPermissionsView` and
+ * `canViewAccessSection`.
+ *
+ * So the write succeeding is not the question. The question is whether the
+ * DATABASE honours it. Every org-chart write policy reads
+ * `is_active_org_admin_of_current_org()` -- a membership flag -- and not
+ * user_type. This proves that rather than asserting it: the seat is given
+ * the strongest user_type there is and then asked to do the thing the role
+ * is supposed to unlock.
+ */
+console.log('\n   what a Compliance user_type unlocks server-side')
+{
+  const seat = seats[0]
+  const { data: before } = await admin
+    .from('users').select('user_type').eq('id', seat.userId).single()
+
+  const { error: setErr } = await admin
+    .from('users').update({ user_type: 'Compliance' }).eq('id', seat.userId)
+  if (setErr) {
+    bad(`could not stage a Compliance user_type for the probe: ${setErr.message}`)
+  } else {
+    const { data: node, error } = await seat.client
+      .from('org_chart_nodes')
+      // `node_type` is NOT NULL with no default and CHECKed against
+      // (division, department, team, portfolio, custom). Omitting it would
+      // fail on the constraint and read as an authorization denial -- the
+      // same vacuous pass the user_type attempt above already produced once.
+      .insert({ organization_id: home.id, name: 'ACCEPTANCE PROBE NODE', node_type: 'custom' })
+      .select('id')
+    const landed = node?.[0]?.id ?? null
+    if (landed) {
+      bad(`${seat.role}: with user_type=Compliance it CREATED an org chart node. user_type is a server-side authority, not just a UI role.`)
+      await admin.from('org_chart_nodes').delete().eq('id', landed)
+    } else {
+      ok(`${seat.role}: user_type=Compliance still cannot create an org chart node (${error?.code}); the server reads the membership flag, not user_type`)
+    }
+
+    const { error: restoreErr } = await admin
+      .from('users').update({ user_type: before?.user_type ?? null }).eq('id', seat.userId)
+    const { data: after } = await admin
+      .from('users').select('user_type').eq('id', seat.userId).single()
+    if (restoreErr || after?.user_type !== before?.user_type) {
+      bad(`could not restore ${seat.role}'s user_type. Staging is now dirty.`)
+    } else {
+      console.log(`        restored user_type to ${JSON.stringify(before?.user_type)}`)
+    }
+  }
+}
+
+// Nothing may be left behind by the node probe either.
+const { count: nodeResidue } = await admin
+  .from('org_chart_nodes')
+  .select('*', { count: 'exact', head: true })
+  .eq('name', 'ACCEPTANCE PROBE NODE')
+if ((nodeResidue ?? 0) > 0) bad(`${nodeResidue} probe org chart node(s) remain.`)
+else ok('no probe org chart node remains')
 
 // ── 5. Execute authority: is PM-only a database rule or a hidden button? ─
 

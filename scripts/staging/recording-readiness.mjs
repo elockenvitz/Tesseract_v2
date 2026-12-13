@@ -279,6 +279,7 @@ const residue = [
   ['test thesis writes', 'assets', (q) => q.like('thesis', 'ILLUSTRATIVE TEST WRITE%')],
   ['coverage admins', 'users', (q) => q.eq('coverage_admin', true)],
   ['inactive users', 'users', (q) => q.eq('is_active', false)],
+  ['probe org chart nodes', 'org_chart_nodes', (q) => q.eq('name', 'ACCEPTANCE PROBE NODE')],
 ]
 for (const [label, table, apply] of residue) {
   const n = await countOf(table, apply)
@@ -290,7 +291,17 @@ for (const [label, table, apply] of residue) {
 const { data: seatProfiles } = await admin
   .from('users').select('id, user_type')
   .in('id', (team ?? []).map((t) => t.user_id))
-const typed = (seatProfiles ?? []).filter((p) => p.user_type === 'compliance' || p.user_type === 'ops')
+/*
+ * Capitalised, because that is what the database holds: the CHECK permits
+ * only ('Operations', 'Compliance', 'Investor'). Comparing against the
+ * lowercase spellings would never match and this check would be decoration
+ * -- which is exactly the bug it is looking for, since the client's
+ * `resolveOrgRole` compares `user_type === 'ops'` / `'compliance'` and so
+ * can never match either.
+ */
+const typed = (seatProfiles ?? []).filter(
+  (p) => p.user_type === 'Compliance' || p.user_type === 'Operations',
+)
 if (typed.length > 0) {
   bad(`${typed.length} seat(s) carry an ops/compliance user_type, which changes the governance UI they see`)
 } else ok('no seat carries an ops/compliance user_type')
