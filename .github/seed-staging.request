@@ -19,3 +19,8 @@
 # 20's substance stands: BRK.B is covered (38/38 symbols) and ACT AI is
 # entitled at $2 / 40. This run re-checks readiness with the right names.
 {}
+
+# 2026-12-13 run 22: writes the investment case (8 names x 3 sections)
+# and shares the seeded research notes. The readiness gate just proved
+# both assertions fail without this step.
+
