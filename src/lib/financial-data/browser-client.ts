@@ -275,31 +275,82 @@ export class BrowserFinancialService {
     if (latestIndex < 0) latestIndex = prices.length - 1
 
     /**
-     * `chartPreviousClose` FIRST, because that is what a daily range sends.
+     * The previous close is the close of the settled session BEFORE the one
+     * `currentPrice` belongs to, read from the bar series — never from
+     * `meta.chartPreviousClose`.
      *
-     * ── The bug this fixes, observed on every row ─────────────────────────
+     * ── The bug this fixes, measured ──────────────────────────────────────
      *
-     * This read `meta.previousClose || currentPrice`. The request one method
-     * below asks for `range=5d&interval=1d`, and on a DAILY interval Yahoo's
-     * chart meta carries `chartPreviousClose`, not `previousClose`. So the
-     * field was permanently undefined, the fallback made the previous close
-     * equal to the current price, and the derived change was exactly 0 — on a
-     * successful parse, with a real price and an honest timestamp.
+     * This read `meta.chartPreviousClose`. On a daily range that field is
+     * real and populated, which is why it survived review. But it is the
+     * close before the START OF THE CHART WINDOW, and the request one method
+     * below asks for `range=5d`. So every "TODAY" figure in the product — the
+     * day column, the day P&L, the dashboard movers — was a SIX-TRADING-DAY
+     * move wearing a daily label.
      *
-     * That is why the whole product showed `+0.00%`. It was never the
-     * provider-failure path — `getQuote` has returned null correctly since
-     * `createPlaceholderQuote` was deleted (see its note below). It was this
-     * line, reading a field name that payload never contains.
+     * Measured against production's own price history on 2026-12-13, with
+     * quotes taken after the 2026-12-11 close:
      *
-     * The repo already knew the right name in another lane:
-     * `usePriceHistory.ts:210` parses the SAME payload and reads
-     * `meta.chartPreviousClose`, and `providers/yahoo-finance.ts` types it.
+     *   symbol   shown    1-day actual   5-day actual
+     *   AAPL     -2.1%    -0.81%         -2.09%
+     *   CAT      -9.6%    -0.04%         -9.62%
+     *   NVDA     -8.1%    +1.56%         -8.13%
      *
-     * `??` not `||`, both here and in `deriveChange`: a previous close of 0 is
-     * a bad observation that must be refused, not silently replaced by a
-     * number that makes the change look measured.
+     * The shown figure matches the five-day column to two decimals on every
+     * symbol, and matches the one-day column on none. It was not a stale
+     * cache and not a provider gap: the basis was a week wide.
+     *
+     * It also made the providers disagree. `fetchFromFinnhub` derives from
+     * `quoteData.pc`, a true prior-session close, so Finnhub was right and
+     * both Yahoo paths were a week out — for the same symbol, in the same
+     * render, depending only on which egress answered. `deriveChange`
+     * unified the ARITHMETIC across providers; it cannot unify the BASIS,
+     * because each call site chooses that itself. This is the call site.
+     *
+     * ── Why the series, and not another meta field ─────────────────────────
+     *
+     * A daily chart payload carries no true prior-session close:
+     * `regularMarketPreviousClose` belongs to Yahoo's QUOTE endpoint, which
+     * this deployment does not call. The bar array does carry it, and which
+     * bar it is depends on the session:
+     *
+     *   market open     Yahoo pads the in-progress day with a null close, so
+     *                   the last FINITE bar already IS the prior session.
+     *   market settled  the last finite bar is the session `currentPrice`
+     *                   closed in, so the prior session is the bar before it.
+     *
+     * So the discriminator is whether the last finite bar falls on the same
+     * EXCHANGE day as `regularMarketTime`. `meta.gmtoffset` makes that
+     * comparison right on any exchange rather than only in New York, and it
+     * is correct in all four states — open, settled, pre-market (no bar for
+     * today yet, and `regularMarketPrice` still the prior close), and a
+     * mid-session bar that already carries a finite running close.
+     *
+     * A series that cannot answer yields nulls, not a number. Absent stays
+     * absent, exactly as `deriveChange` and the padded-tail guard above
+     * already require.
      */
-    const rawPrev = meta.chartPreviousClose ?? meta.previousClose
+    const barTimes: unknown[] = Array.isArray(chart.timestamp) ? chart.timestamp : []
+    const gmtOffset = Number(meta.gmtoffset)
+    const exchangeDay = (epochSeconds: unknown): number | null => {
+      const t = Number(epochSeconds)
+      if (!Number.isFinite(t)) return null
+      return Math.floor((t + (Number.isFinite(gmtOffset) ? gmtOffset : 0)) / 86400)
+    }
+
+    const latestBarDay = exchangeDay(barTimes[latestIndex])
+    const quoteDay = exchangeDay(meta.regularMarketTime)
+
+    // Both days must be known, or we cannot tell which bar is the prior
+    // session and must not guess.
+    const prevCloseIndex =
+      latestBarDay === null || quoteDay === null
+        ? -1
+        : latestBarDay === quoteDay
+          ? latestIndex - 1 // settled: step back off the current session
+          : latestIndex //      in progress: the last finite bar IS prior
+
+    const rawPrev = prevCloseIndex < 0 ? null : prices[prevCloseIndex]
     const derived = deriveChange(currentPrice, rawPrev)
 
     return {

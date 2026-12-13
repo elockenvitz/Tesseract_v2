@@ -11,17 +11,27 @@ import { deriveChange, financialDataService, type Quote } from '../browser-clien
  * deleted, and `quote-unavailable.test.ts` proves it. The zeros came from a
  * SUCCESSFUL parse: `quoteFromChart` read `meta.previousClose`, but the
  * request it parses asks for `range=5d&interval=1d`, and on a daily interval
- * Yahoo's chart meta carries `chartPreviousClose`. The field was permanently
- * undefined, `|| currentPrice` made the previous close equal the price, and
- * the derived change was exactly 0 — with a real price and an honest
- * timestamp, so no freshness or null guard downstream could catch it.
+ * Yahoo's chart meta does not send that field. It was permanently undefined,
+ * `|| currentPrice` made the previous close equal the price, and the derived
+ * change was exactly 0 — with a real price and an honest timestamp, so no
+ * freshness or null guard downstream could catch it.
  *
- * The repo already knew the right field name in another lane:
- * `usePriceHistory.ts` parses the same payload and reads `chartPreviousClose`.
+ * ── The SECOND wrong answer, corrected 2026-12-13 ─────────────────────────
+ *
+ * The first fix swapped that read for `meta.chartPreviousClose`, which a
+ * daily range does send. The zeros went away, so it looked right. It was
+ * not: `chartPreviousClose` is the close before the START of the window, and
+ * the window is five days wide, so every "TODAY" figure in the product
+ * became a six-trading-day move. CAT showed -9.6% on a day it moved -0.04%.
+ *
+ * The previous close now comes from the bar series — specifically the session
+ * before the one the quoted price belongs to. See
+ * `quote-previous-close-basis.test.ts` for that arithmetic in all four
+ * session states.
  *
  * ── What these tests pin ──────────────────────────────────────────────────
  *
- * 1. the daily field is read, so a real change comes out;
+ * 1. the prior SESSION's bar is the basis, so the change is a day wide;
  * 2. no previous close yields NULL, never 0;
  * 3. a genuine flat day still yields 0, because that is a measurement;
  * 4. a zero or negative previous close is refused rather than divided by.
@@ -91,27 +101,103 @@ describe('deriveChange is the one rule all three providers use', () => {
   })
 })
 
-describe('the Yahoo daily payload is parsed with the field it actually sends', () => {
-  /** THE regression. This fails against the old `meta.previousClose` read. */
-  it('reads chartPreviousClose and produces a real change', () => {
-    const q = parse(daily({ chartPreviousClose: 256.26 }))
+describe('the Yahoo daily payload is parsed from the bar series', () => {
+  /*
+   * ── CORRECTED 2026-12-13 ────────────────────────────────────────────────
+   *
+   * Three tests in this block asserted that the parser reads
+   * `meta.chartPreviousClose`, and they passed. They were wrong, and because
+   * they passed they made the parser's defect look like its contract.
+   *
+   * `chartPreviousClose` is the close before the START of the chart window,
+   * and the request asks for `range=5d`. So the "change" they were pinning
+   * was a six-trading-day move presented as a day. Measured against
+   * production's own price history on 2026-12-13: CAT showed -9.6% where its
+   * one-day move was -0.04% and its five-day move -9.62%.
+   *
+   * They are corrected, not deleted, because what they were written to
+   * prevent is still real and still worth a gate: a SUCCESSFUL parse must
+   * never yield a fabricated 0. That is now pinned on the correct basis —
+   * the prior session's bar. The session arithmetic across open, settled,
+   * pre-market and foreign-exchange days lives in
+   * `quote-previous-close-basis.test.ts`.
+   */
+
+  /** A payload with bar timestamps, which is what every real one carries. */
+  const dailySeries = (o: {
+    close: (number | null)[]
+    /** December 2026 day-of-month per bar; stamped at the 09:30 ET open. */
+    days: number[]
+    regularMarketPrice?: number
+    /** Stamped at the 16:00 ET close of the last listed day by default. */
+    regularMarketTime?: number
+    meta?: Record<string, unknown>
+  }) => ({
+    chart: {
+      result: [{
+        meta: {
+          symbol: 'AMZN',
+          regularMarketPrice: o.regularMarketPrice ?? 266.43,
+          regularMarketTime:
+            o.regularMarketTime
+            ?? Date.UTC(2026, 11, o.days[o.days.length - 1], 21, 0) / 1000,
+          gmtoffset: -18000,
+          ...(o.meta ?? {}),
+        },
+        timestamp: o.days.map((d) => Date.UTC(2026, 11, d, 14, 30) / 1000),
+        indicators: {
+          quote: [{
+            close: o.close, open: o.close, high: o.close, low: o.close,
+          }],
+        },
+      }],
+    },
+  })
+
+  /** THE regression, on the basis that is actually a day wide. */
+  it('derives the change from the prior session bar', () => {
+    // Settled Friday: the live price is Friday's close, so the previous close
+    // is Thursday's bar.
+    const q = parse(dailySeries({
+      close: [262, 256.26, 266.43],
+      days: [9, 10, 11],
+      regularMarketPrice: 266.43,
+    }))
     expect(q).not.toBeNull()
     expect(q!.previousClose).toBe(256.26)
     expect(q!.change).toBeCloseTo(266.43 - 256.26, 6)
     expect(q!.changePercent).toBeGreaterThan(3)
   })
 
-  it('still honours previousClose when a payload carries that instead', () => {
-    // Intraday ranges do send `previousClose`. Supporting both is why the
-    // read is `??` over two fields rather than a swap of one for the other.
-    const q = parse(daily({ previousClose: 250 }))
-    expect(q!.previousClose).toBe(250)
-    expect(q!.changePercent).toBeGreaterThan(6)
+  /**
+   * Non-vacuity for the correction itself: `chartPreviousClose` is PRESENT
+   * and points somewhere else, so a revert to reading it fails here.
+   */
+  it('ignores chartPreviousClose even when the payload carries it', () => {
+    const q = parse(dailySeries({
+      close: [262, 256.26, 266.43],
+      days: [9, 10, 11],
+      regularMarketPrice: 266.43,
+      meta: { chartPreviousClose: 200, previousClose: 250 },
+    }))
+    expect(q!.previousClose).toBe(256.26)
+    expect(q!.previousClose).not.toBe(200)
+    expect(q!.previousClose).not.toBe(250)
   })
 
-  it('prefers chartPreviousClose when a payload carries both', () => {
-    const q = parse(daily({ chartPreviousClose: 256.26, previousClose: 250 }))
-    expect(q!.previousClose).toBe(256.26)
+  /**
+   * The width of the error, stated as a test. A five-day basis and a one-day
+   * basis are different numbers, and the parser must produce the narrow one.
+   */
+  it('produces a one-session move, not the width of the window', () => {
+    const q = parse(dailySeries({
+      close: [586.44, 563.69, 563.4, 574.87, 530.2, 530],
+      days: [4, 7, 8, 9, 10, 11],
+      regularMarketPrice: 530,
+      meta: { chartPreviousClose: 586.44 },
+    }))
+    expect(q!.changePercent).toBeCloseTo(-0.04, 2)
+    expect(q!.changePercent).not.toBeCloseTo(-9.62, 2)
   })
 
   it('yields a quote with a price and a NULL change when neither is present', () => {
