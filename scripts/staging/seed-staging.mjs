@@ -1518,6 +1518,325 @@ async function ensureResearchCorpus(organizationId, portfolioId) {
   }
 }
 
+/**
+ * The organization hierarchy.
+ *
+ * ── What was wrong ───────────────────────────────────────────────────────
+ *
+ * The flat layer was seeded and the structural layer was not. Measured on
+ * 2026-12-13: 4 organization_memberships, 4 portfolio_team rows, 4
+ * portfolio_memberships and 38 coverage rows, against
+ *
+ *   org_chart_nodes          0
+ *   org_chart_node_members   0
+ *   teams                    0
+ *   portfolio_team_links     0
+ *   team_memberships         0
+ *   portfolios.team_id       0 of 2 set
+ *   coverage.team_id         0 of 38 set
+ *
+ * So the organization root listed four members above an entirely empty
+ * governance summary, and the three personas appeared in Direct Messages
+ * while being absent from the structure. Nothing was broken; a whole layer
+ * was simply never written.
+ *
+ * ── The canonical model ──────────────────────────────────────────────────
+ *
+ * `org_chart_nodes` is canonical, established by the foreign keys rather
+ * than by preference: coverage.team_id, asset_contributions.team_id,
+ * asset_page_templates.team_id, contribution_visibility_targets.node_id,
+ * projects.org_group_id, quick_thoughts.visibility_org_node_id and
+ * portfolio_team_links.team_node_id all reference it.
+ *
+ * `teams` is the legacy table and carries teams.org_chart_node_id pointing
+ * BACK at a node. Older surfaces still reach it through portfolios.team_id
+ * and the *_collaborations tables, so each team node gets a shadow `teams`
+ * row -- second, derived from the node, never a competing source of truth.
+ * That is the opposite of creating a parallel model: it is filling in the
+ * legacy pointer so both generations of surface agree.
+ *
+ * ── Idempotency ──────────────────────────────────────────────────────────
+ *
+ * `org_chart_nodes` has no unique constraint beyond its primary key, so
+ * nodes are matched by (organization_id, parent_id, name) read-then-insert
+ * rather than upserted against a key that does not exist. The other three
+ * tables do have usable keys: teams (organization_id, slug),
+ * org_chart_node_links (node_id, linked_node_id) and portfolio_team_links
+ * (portfolio_id, team_node_id).
+ *
+ * org_chart_node_members is UNIQUE (node_id, user_id, role, focus) with a
+ * nullable `focus`, and Postgres treats NULLs as distinct in a default
+ * unique index -- so an upsert there would insert a duplicate on every run.
+ * Members are read first and only the missing ones inserted.
+ */
+async function ensureOrgStructure(organizationId, portfolioId) {
+  const spec = JSON.parse(
+    await readFile(new URL('./org-structure.json', import.meta.url), 'utf8'),
+  )
+
+  // ── Resolve the personas. Never hardcoded to an id or an address. ──────
+  const { data: team, error: tErr } = await admin
+    .from('portfolio_team').select('user_id, role').eq('portfolio_id', portfolioId)
+  if (tErr) fail(`Could not read portfolio_team for the org structure: ${tErr.message}`)
+
+  const { data: memberRows, error: mErr } = await admin
+    .from('organization_memberships')
+    .select('user_id, is_org_admin, status').eq('organization_id', organizationId)
+  if (mErr) fail(`Could not read organization_memberships: ${mErr.message}`)
+
+  const ordinary = (role) => (team ?? []).find((t) => {
+    if ((t.role || '').trim().toLowerCase() !== role) return false
+    const m = memberRows?.find((x) => x.user_id === t.user_id)
+    return m && m.is_org_admin === false && m.status === 'active'
+  })
+
+  const seats = {
+    analyst: ordinary('analyst')?.user_id,
+    pm: ordinary('pm')?.user_id,
+    cio: ordinary('cio')?.user_id,
+    founder: (memberRows ?? []).find((m) => m.is_org_admin === true && m.status === 'active')?.user_id,
+  }
+  for (const [name, id] of Object.entries(seats)) {
+    if (!id) fail(`Could not resolve the ${name} seat for the org structure.`)
+  }
+
+  // ── Nodes, parents first ──────────────────────────────────────────────
+  const { data: existingNodes, error: nErr } = await admin
+    .from('org_chart_nodes').select('id, name, parent_id, node_type')
+    .eq('organization_id', organizationId)
+  if (nErr) fail(`Could not read org_chart_nodes: ${nErr.message}`)
+
+  const nodeId = new Map()        // fixture key -> uuid
+  const existing = existingNodes ?? []
+
+  for (const n of spec.nodes) {
+    const parentId = n.parent === null ? null : nodeId.get(n.parent)
+    if (n.parent !== null && !parentId) {
+      fail(`Fixture node "${n.key}" names parent "${n.parent}", which is not defined before it.`)
+    }
+
+    const match = existing.find(
+      (e) => e.name === n.name && (e.parent_id ?? null) === (parentId ?? null),
+    )
+    if (match) {
+      nodeId.set(n.key, match.id)
+      // Keep the presentation fields in step with the fixture without
+      // touching identity: name and parent are what matched.
+      const { error } = await admin.from('org_chart_nodes').update({
+        node_type: n.node_type,
+        description: n.description ?? null,
+        icon: n.icon ?? 'folder',
+        color: n.color ?? '#6366f1',
+        sort_order: n.sort_order ?? 0,
+        is_non_investment: n.is_non_investment === true,
+        is_active: true,
+      }).eq('id', match.id)
+      if (error) fail(`Could not refresh node "${n.name}": ${error.message}`)
+      continue
+    }
+
+    const { data: inserted, error } = await admin.from('org_chart_nodes').insert({
+      organization_id: organizationId,
+      parent_id: parentId,
+      node_type: n.node_type,
+      name: n.name,
+      description: n.description ?? null,
+      icon: n.icon ?? 'folder',
+      color: n.color ?? '#6366f1',
+      sort_order: n.sort_order ?? 0,
+      is_non_investment: n.is_non_investment === true,
+      created_by: seats.founder,
+    }).select('id').single()
+    if (error) fail(`Could not create node "${n.name}": ${error.message}`)
+    nodeId.set(n.key, inserted.id)
+    existing.push({ id: inserted.id, name: n.name, parent_id: parentId, node_type: n.node_type })
+  }
+
+  // ── Members ───────────────────────────────────────────────────────────
+  const { data: existingMembers, error: emErr } = await admin
+    .from('org_chart_node_members')
+    .select('node_id, user_id, role, is_coverage_admin')
+    .in('node_id', [...nodeId.values()])
+  if (emErr) fail(`Could not read org_chart_node_members: ${emErr.message}`)
+
+  let membersAdded = 0
+  for (const m of spec.members) {
+    const nid = nodeId.get(m.node)
+    if (!nid) fail(`Fixture member names unknown node "${m.node}".`)
+    const uid = seats[m.seat]
+    if (!uid) fail(`Fixture member names unknown seat "${m.seat}".`)
+
+    const already = (existingMembers ?? []).find(
+      (e) => e.node_id === nid && e.user_id === uid && e.role === m.role,
+    )
+    if (already) {
+      if (already.is_coverage_admin !== (m.is_coverage_admin === true)) {
+        const { error } = await admin.from('org_chart_node_members')
+          .update({ is_coverage_admin: m.is_coverage_admin === true })
+          .eq('node_id', nid).eq('user_id', uid).eq('role', m.role)
+        if (error) fail(`Could not set coverage admin on "${m.node}": ${error.message}`)
+      }
+      continue
+    }
+
+    const { error } = await admin.from('org_chart_node_members').insert({
+      node_id: nid,
+      user_id: uid,
+      role: m.role,
+      is_coverage_admin: m.is_coverage_admin === true,
+      created_by: seats.founder,
+    })
+    if (error) fail(`Could not add ${m.seat} to "${m.node}": ${error.message}`)
+    membersAdded += 1
+  }
+
+  // ── Links (portfolio <-> supporting team) ─────────────────────────────
+  for (const l of spec.links ?? []) {
+    const a = nodeId.get(l.node)
+    const b = nodeId.get(l.linked_node)
+    if (!a || !b) fail(`Fixture link names an unknown node: ${l.node} -> ${l.linked_node}`)
+    const { error } = await admin.from('org_chart_node_links')
+      .upsert({ node_id: a, linked_node_id: b }, { onConflict: 'node_id,linked_node_id' })
+    if (error) fail(`Could not link ${l.node} to ${l.linked_node}: ${error.message}`)
+  }
+
+  // ── Legacy `teams` shadow, derived from the node ──────────────────────
+  const teamsByKey = new Map()
+  for (const t of spec.teams_shadow ?? []) {
+    const nid = nodeId.get(t.node)
+    if (!nid) fail(`Fixture teams_shadow names unknown node "${t.node}".`)
+    const node = spec.nodes.find((n) => n.key === t.node)
+    const { data: row, error } = await admin.from('teams').upsert({
+      organization_id: organizationId,
+      slug: t.slug,
+      name: node.name,
+      description: node.description ?? null,
+      org_chart_node_id: nid,
+      is_active: true,
+      created_by: seats.founder,
+    }, { onConflict: 'organization_id,slug' }).select('id').single()
+    if (error) fail(`Could not create the legacy teams row for "${t.slug}": ${error.message}`)
+    teamsByKey.set(t.node, row.id)
+  }
+
+  // ── Wire the flat records to the structure ────────────────────────────
+  const portfolioNodeKey = spec.portfolio_team_node
+  const portfolioTeamNodeId = nodeId.get(portfolioNodeKey)
+  if (!portfolioTeamNodeId) fail(`Unknown portfolio_team_node "${portfolioNodeKey}".`)
+
+  const { error: ptlErr } = await admin.from('portfolio_team_links').upsert({
+    organization_id: organizationId,
+    portfolio_id: portfolioId,
+    team_node_id: portfolioTeamNodeId,
+    is_lead: true,
+  }, { onConflict: 'portfolio_id,team_node_id' })
+  if (ptlErr) fail(`Could not link the portfolio to its team node: ${ptlErr.message}`)
+
+  const shadowTeamId = teamsByKey.get(spec.portfolio_teams_shadow)
+  if (!shadowTeamId) fail(`No legacy teams row for "${spec.portfolio_teams_shadow}".`)
+  const { error: pErr } = await admin.from('portfolios')
+    .update({ team_id: shadowTeamId }).eq('id', portfolioId)
+  if (pErr) fail(`Could not set portfolios.team_id: ${pErr.message}`)
+
+  const coverageNodeId = nodeId.get(spec.coverage_team_node)
+  if (!coverageNodeId) fail(`Unknown coverage_team_node "${spec.coverage_team_node}".`)
+  const { error: cErr } = await admin.from('coverage')
+    .update({ team_id: coverageNodeId })
+    .eq('organization_id', organizationId)
+    .is('team_id', null)
+  if (cErr) fail(`Could not attach coverage to the research team: ${cErr.message}`)
+
+  // ── Read back ─────────────────────────────────────────────────────────
+  const [nodes, nodeMembers, links, teamsCount, ptLinks, coverageAttached, coverageTotal] =
+    await Promise.all([
+      admin.from('org_chart_nodes').select('*', { count: 'exact', head: true })
+        .eq('organization_id', organizationId).eq('is_active', true),
+      admin.from('org_chart_node_members').select('*', { count: 'exact', head: true })
+        .in('node_id', [...nodeId.values()]),
+      admin.from('org_chart_node_links').select('*', { count: 'exact', head: true })
+        .in('node_id', [...nodeId.values()]),
+      admin.from('teams').select('*', { count: 'exact', head: true })
+        .eq('organization_id', organizationId),
+      admin.from('portfolio_team_links').select('*', { count: 'exact', head: true })
+        .eq('portfolio_id', portfolioId),
+      admin.from('coverage').select('*', { count: 'exact', head: true })
+        .eq('organization_id', organizationId).not('team_id', 'is', null),
+      admin.from('coverage').select('*', { count: 'exact', head: true })
+        .eq('organization_id', organizationId),
+    ])
+
+  console.log(
+    `  org structure: ${nodes.count ?? 0} nodes, ${nodeMembers.count ?? 0} node members,`
+    + ` ${links.count ?? 0} link(s), ${teamsCount.count ?? 0} legacy team row(s),`
+    + ` ${ptLinks.count ?? 0} portfolio link(s), coverage attached`
+    + ` ${coverageAttached.count ?? 0}/${coverageTotal.count ?? 0}`
+    + (membersAdded ? ` (+${membersAdded} new member rows)` : ''),
+  )
+
+  if ((nodes.count ?? 0) < spec.nodes.length) {
+    fail(`Expected ${spec.nodes.length} nodes, found ${nodes.count}.`)
+  }
+  if ((nodeMembers.count ?? 0) < spec.members.length) {
+    fail(`Expected ${spec.members.length} node members, found ${nodeMembers.count}.`)
+  }
+  if ((coverageAttached.count ?? 0) !== (coverageTotal.count ?? 0)) {
+    fail(
+      `${(coverageTotal.count ?? 0) - (coverageAttached.count ?? 0)} coverage row(s) carry no `
+      + 'team, so Coverage shows assignments that belong to no team.',
+    )
+  }
+}
+
+/**
+ * Presentable identities.
+ *
+ * One of the four members rendered with no name at all, because
+ * `users.first_name` and `last_name` were null on the org-admin row. On the
+ * members list that reads as a broken record rather than a person.
+ *
+ * This fills in a display name ONLY where one is missing, and never touches
+ * email, password, or any auth field -- authentication is untouched and no
+ * credential is read or written.
+ */
+async function ensurePresentableIdentities(organizationId) {
+  const { data: members, error } = await admin
+    .from('organization_memberships')
+    .select('user_id, is_org_admin').eq('organization_id', organizationId)
+  if (error) fail(`Could not read memberships for identity repair: ${error.message}`)
+
+  const ids = (members ?? []).map((m) => m.user_id)
+  const { data: rows, error: uErr } = await admin
+    .from('users').select('id, first_name, last_name').in('id', ids)
+  if (uErr) fail(`Could not read users for identity repair: ${uErr.message}`)
+
+  let repaired = 0
+  for (const u of rows ?? []) {
+    const hasFirst = (u.first_name ?? '').trim().length > 0
+    const hasLast = (u.last_name ?? '').trim().length > 0
+    if (hasFirst && hasLast) continue
+
+    const admin_ = (members ?? []).find((m) => m.user_id === u.id)?.is_org_admin === true
+    // The org admin is the firm's principal in this demo. Anyone else
+    // missing a name is a seat, and the seat repair step names those.
+    const patch = {
+      first_name: hasFirst ? u.first_name : (admin_ ? 'Jonathan' : 'Alex'),
+      last_name: hasLast ? u.last_name : (admin_ ? 'Brightwater' : 'Reed'),
+    }
+    const { error: wErr } = await admin.from('users').update(patch).eq('id', u.id)
+    if (wErr) fail(`Could not set a display name: ${wErr.message}`)
+    repaired += 1
+  }
+
+  const { count: unnamed } = await admin
+    .from('users').select('*', { count: 'exact', head: true })
+    .in('id', ids).or('first_name.is.null,last_name.is.null')
+
+  console.log(`  identities: ${repaired} repaired, ${unnamed ?? 0} still without a name`)
+  if ((unnamed ?? 0) > 0) {
+    fail(`${unnamed} organization member(s) still render without a name.`)
+  }
+}
+
 // ── 8. Call the seeder ───────────────────────────────────────────────────
 const body = process.env.SEED_BODY ? JSON.parse(process.env.SEED_BODY) : {}
 // The seeder requires both ids. Supply the provisioned ones unless the
@@ -1777,4 +2096,6 @@ console.log('\nSeeding call returned success.')
  * anything that shares them has to run after it rather than before. See the
  * note at the earlier `ensure*` block for the run that proved this.
  */
+await ensurePresentableIdentities(body.organization_id)
+await ensureOrgStructure(body.organization_id, body.portfolio_id)
 await ensureResearchCorpus(body.organization_id, body.portfolio_id)
