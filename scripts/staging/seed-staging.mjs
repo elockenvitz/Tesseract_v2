@@ -1538,7 +1538,17 @@ await warmPriceHistory()
 await ensureAdminOnPortfolioTeam(body.organization_id, body.portfolio_id)
 await ensureAiEntitlement(body.organization_id)
 await ensureHoldingsBook(body.organization_id, body.portfolio_id)
-await ensureResearchCorpus(body.organization_id, body.portfolio_id)
+/*
+ * ensureResearchCorpus deliberately does NOT run here. `seed-pilot-data` is
+ * invoked BELOW, and it re-creates the asset notes as private, so sharing
+ * them at this point is undone a few seconds later. On seed run 23 this step
+ * reported "30 shared notes, 0 still private" -- accurately, at the time --
+ * and the readiness gate, running after the Edge Function, correctly found
+ * all 30 private again. The read-back was not wrong; it was early.
+ *
+ * The corpus step is therefore the LAST thing the script does, after every
+ * seeding path including the 409 delete-and-retry.
+ */
 
 const callSeeder = () =>
   fetch(`${URL_BASE}/functions/v1/seed-pilot-data`, {
@@ -1759,3 +1769,12 @@ if (!res.ok) {
 }
 
 console.log('\nSeeding call returned success.')
+
+/*
+ * The research corpus goes LAST, after every seeding path above has settled.
+ *
+ * `seed-pilot-data` re-creates the asset notes, private to their author, so
+ * anything that shares them has to run after it rather than before. See the
+ * note at the earlier `ensure*` block for the run that proved this.
+ */
+await ensureResearchCorpus(body.organization_id, body.portfolio_id)
