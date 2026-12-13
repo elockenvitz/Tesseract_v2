@@ -8,7 +8,13 @@
 import { clsx } from 'clsx'
 
 interface HealthPillProps {
-  score: number
+  /**
+   * 0–100, or `null` when there is no structure to score. `null` renders as
+   * "Not set up" rather than a number, because an organization with no
+   * governance structure has no health — it used to render 100%, which told
+   * a brand-new organization that there was nothing left to do.
+   */
+  score: number | null
   size?: 'sm' | 'md' | 'lg'
   showLabel?: boolean
   /** Show tooltip explaining health scoring weights */
@@ -66,8 +72,32 @@ const SIZE_CLASSES = {
 } as const
 
 export function HealthPill({ score, size = 'sm', showLabel = false, showTooltip = false, className }: HealthPillProps) {
-  const tier = getHealthTier(score)
   const sz = SIZE_CLASSES[size]
+
+  /*
+   * No structure, so no score. Rendered in neutral grey rather than in any
+   * health colour: green would repeat the original defect and red would
+   * claim a problem that has not been measured.
+   */
+  if (score === null) {
+    return (
+      <span
+        className={clsx(
+          'inline-flex items-center gap-1 rounded border font-medium',
+          'bg-gray-50 border-gray-300 text-gray-600',
+          'dark:bg-gray-800 dark:border-gray-600 dark:text-gray-300',
+          sz.pill,
+          className,
+        )}
+        title="No governance structure yet, so there is no health score to report."
+      >
+        <span className={clsx('rounded-full bg-gray-400', sz.dot)} />
+        Not set up
+      </span>
+    )
+  }
+
+  const tier = getHealthTier(score)
 
   return (
     <span
