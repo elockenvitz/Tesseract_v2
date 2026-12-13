@@ -14,7 +14,7 @@
  */
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { requirePublishableKey } from '../_shared/publishable-key.ts'
 import { typedClient } from '../_shared/supabase-typed.ts'
 import { authorizeSeedRequest } from './authorize.ts'
@@ -609,10 +609,17 @@ serve(async (req: Request) => {
 // Seed Handler
 // ============================================================================
 
-async function handleSeed(
-  body: Record<string, unknown>,
-  rawAdmin: ReturnType<typeof createClient>,
-) {
+/*
+ * `SupabaseClient`, not `ReturnType<typeof createClient>`.
+ *
+ * `createClient` is generic, so `ReturnType<typeof createClient>`
+ * instantiates it with its DEFAULT type arguments. In supabase-js 2.120 the
+ * defaults no longer match what an actual `createClient(url, key, opts)` call
+ * infers, so passing the real client to a parameter typed that way is a
+ * TS2345 -- a type error about nothing, caused by naming the signature's
+ * defaults instead of the client.
+ */
+async function handleSeed(body: Record<string, unknown>, rawAdmin: SupabaseClient) {
   /*
    * `admin` is the TYPED view of the same client, so every `.from(...)` below
    * is checked against the row shapes declared at the top of this file. The
@@ -1242,7 +1249,13 @@ async function handleSeed(
         name: `${SAMPLE_VARIANT.symbol} sizing work`,
         created_by: pmId,
       })
-      .select('id')
+      /*
+       * The row type is named, because `Write.select<R>` has no default for
+       * `R`. Left off, it infers `{}` and `simulation.id` is then a
+       * diagnostic -- the shape the contract in `_shared/supabase-typed.ts`
+       * is designed to make you state rather than guess.
+       */
+      .select<{ id: string }>('id')
       .single()
 
     if (simErr || !simulation) {
@@ -1431,10 +1444,9 @@ async function handleSeed(
 // Cleanup Handler — Remove all demo data for an org
 // ============================================================================
 
-async function handleCleanup(
-  body: Record<string, unknown>,
-  rawAdmin: ReturnType<typeof createClient>,
-) {
+// See `handleSeed` for why this is `SupabaseClient` and not
+// `ReturnType<typeof createClient>`.
+async function handleCleanup(body: Record<string, unknown>, rawAdmin: SupabaseClient) {
   // See `handleSeed`: `admin` is the typed view, `rawAdmin` is kept for
   // `auth.admin.*` and for the dynamic-table purge below.
   const admin = typedClient<PilotTables>(rawAdmin)
