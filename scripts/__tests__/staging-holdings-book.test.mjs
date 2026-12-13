@@ -18,9 +18,12 @@
  *   2. A missing price must never become 0. `|| 0` on a price is the exact
  *      defect the holdings ingest contract was written to replace: a zero
  *      mark contributes nothing to market value and shows a 100% loss.
- *   3. The ACT AI entitlement must be seeded DISABLED. Every ACT AI request
- *      bills a real API call, so a reseed that enables it spends money
- *      nobody approved.
+ *   3. The ACT AI entitlement must sit at exactly the APPROVED cap, for the
+ *      demo org and no other. Every ACT AI request bills a real API call, so
+ *      a reseed that widens the cap or entitles a second org spends money
+ *      nobody approved. (Until 2026-12-13 this read "must be seeded
+ *      DISABLED"; the founder approved $2 and 40 requests on that date, and
+ *      the cap replaced the off switch as the thing worth gating.)
  *
  * A text check cannot prove behaviour, so it is used only where the mistake
  * is a specific literal and the behaviour is unobservable without a live
@@ -156,22 +159,59 @@ describe('the seeding code that writes the book', () => {
     expect(holdings).not.toMatch(/(price|cost|shares|last_close)\s*\|\|\s*0/)
   })
 
-  it('seeds the AI entitlement disabled', () => {
+  /*
+   * ── CORRECTED 2026-12-13, after the budget was approved ────────────────
+   *
+   * Two tests here asserted `platform_ai_enabled: false` and "fails closed
+   * if ANY organization entitlement is enabled". They were right while no
+   * budget existed. The founder approved $2 and 40 requests on 2026-12-13,
+   * so the entitlement is now on and those assertions had to change.
+   *
+   * Flipping them to assert `true` would have been the WEAKER test: it would
+   * pass with a $500 cap, which is the only part anybody cares about. So
+   * what is pinned instead is the CAP and the SCOPE -- the two things that
+   * bound what can be spent and by whom.
+   */
+  it('seeds the entitlement at exactly the approved cap', () => {
     const fn = script.slice(
       script.indexOf('async function ensureAiEntitlement'),
       script.indexOf('async function ensureHoldingsBook'),
     )
     const ent = fn.slice(fn.indexOf("from('organization_ai_entitlements').upsert"))
-    expect(ent).toMatch(/platform_ai_enabled:\s*false/)
-    expect(ent, 'a reseed must not enable billing').not.toMatch(/platform_ai_enabled:\s*true/)
+    expect(ent).toMatch(/platform_ai_enabled:\s*true/)
+    expect(ent).toMatch(/monthly_budget_usd:\s*DEMO_ORG_AI_BUDGET_USD/)
+    expect(ent).toMatch(/monthly_request_limit:\s*DEMO_ORG_AI_REQUESTS/)
+    // The constants themselves are the approval. A silent widening of either
+    // is the failure mode this test exists for.
+    expect(script).toMatch(/const DEMO_ORG_AI_BUDGET_USD = 2\b/)
+    expect(script).toMatch(/const DEMO_ORG_AI_REQUESTS = 40\b/)
+    // And the wider staging platform defaults must not be what the org runs
+    // under: those are $5 / 200.
+    expect(ent).not.toMatch(/monthly_budget_usd:\s*STAGING_AI_MONTHLY_BUDGET_USD/)
+    expect(ent).not.toMatch(/monthly_request_limit:\s*STAGING_AI_MONTHLY_REQUESTS/)
   })
 
-  it('fails closed if any organization entitlement is enabled', () => {
+  it('reads the cap back and fails on anything wider than approved', () => {
     const fn = script.slice(
       script.indexOf('async function ensureAiEntitlement'),
       script.indexOf('async function ensureHoldingsBook'),
     )
-    expect(fn).toMatch(/if \(enabled > 0\)/)
+    // Not "did the upsert error" -- what the database now holds.
+    expect(fn).toMatch(/monthly_budget_usd\)\s*!==\s*DEMO_ORG_AI_BUDGET_USD/)
+    expect(fn).toMatch(/monthly_request_limit\)\s*!==\s*DEMO_ORG_AI_REQUESTS/)
+    expect(fn).toMatch(/platform_ai_enabled\s*!==\s*true/)
+    expect(fn).toMatch(/fail\(/)
+  })
+
+  it('fails closed if any OTHER organization became entitled', () => {
+    const fn = script.slice(
+      script.indexOf('async function ensureAiEntitlement'),
+      script.indexOf('async function ensureHoldingsBook'),
+    )
+    // One switch entitling every org is a defect this codebase has shipped.
+    // The cross-tenant fixture staying unentitled is also a security test.
+    expect(fn).toMatch(/strangers/)
+    expect(fn).toMatch(/organization_id\s*!==\s*organizationId/)
     expect(fn).toMatch(/fail\(/)
   })
 
@@ -273,9 +313,19 @@ describe('the price-history warm-up', () => {
   })
 
   it('does not rewrite a ticker to make the provider accept it', () => {
-    // Yahoo spells class shares with a hyphen, so BRK.B is rejected. Sending
-    // BRK-B would store history under a ticker no asset row matches, which
-    // looks like a fix and is a silent miss.
+    /*
+     * Yahoo spells class shares with a hyphen, so BRK.B is rejected. Sending
+     * BRK-B from HERE would store history under a ticker no asset row
+     * matches, which looks like a fix and is a silent miss.
+     *
+     * Still correct after the BRK.B fix of 2026-12-13, and the reason it is
+     * worth keeping: the translation was added at the EGRESS BOUNDARY
+     * (`supabase/functions/_shared/provider-symbol.ts`, used only to build
+     * the upstream URL in `yahoo-chart-proxy` and `netlify/functions/
+     * quote.mjs`). The seeder still asks for the canonical symbol and rows
+     * are still stored under it. If a future edit "fixes" BRK.B here
+     * instead, this fails -- which is the point.
+     */
     expect(warm).not.toMatch(/replace\(\s*['"/]\\?\.['"/]/)
   })
 })

@@ -1,0 +1,105 @@
+name: Verify STAGING seat access
+
+# Same shape, and the same reasoning, as seed-staging.yml: it runs from the
+# `staging` branch because `workflow_dispatch` is only available for workflows
+# already on the default branch.
+#
+# It fires only when .github/verify-staging-access.request changes, so an
+# ordinary push to staging verifies nothing and every run is a diff.
+#
+# Staging only, structurally:
+#   - the ref is a literal here and asserted against the production ref
+#   - the script decodes the service-role key's `ref` and `role` claims and
+#     refuses if either is wrong, so a key in the wrong secret cannot point
+#     these writes at another database
+#   - it only runs on refs/heads/staging
+#
+# THIS JOB WRITES. It attempts privilege escalation and a trade commit as the
+# demo seats, then reverts each attempt through the service role and verifies
+# the revert. A revert that fails is a hard failure, because a recording
+# dataset carrying test residue is not a recording dataset.
+#
+# No credential is ever printed: see the header of
+# scripts/staging/verify-seat-access.mjs.
+
+on:
+  push:
+    branches:
+      - staging
+    paths:
+      - .github/verify-staging-access.request
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    environment: staging
+    runs-on: ubuntu-latest
+    env:
+      STAGING_REF: pdajkwtrrjcqnjsyvyqt
+      PROD_REF: wfcebeagznzgeuyysbnt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse unless this is the staging branch and the staging ref
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/staging" ]; then
+            echo "::error::This workflow only runs on refs/heads/staging (got $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$STAGING_REF" = "$PROD_REF" ]; then
+            echo "::error::STAGING_REF equals the production ref. Refusing."
+            exit 1
+          fi
+          echo "Target project ref: $STAGING_REF (staging)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm install --legacy-peer-deps --no-audit --no-fund --no-progress
+
+      - name: Verify seat access
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/verify-seat-access.mjs
+
+      - name: Confirm nothing was left behind
+        if: always()
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          # Independent of the script's own cleanup and its exit code: if the
+          # script died mid-write, this is what says so. Counts only.
+          probe=$(curl -s --max-time 30 \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Prefer: count=exact" -H "Range: 0-0" -o /dev/null -D - \
+            "https://$STAGING_REF.supabase.co/rest/v1/accepted_trades?select=id&acceptance_note=like.ACCEPTANCE%20PROBE*" \
+            | grep -i '^content-range' | tr -d '\r' | sed 's#.*/##' || true)
+          echo "probe trades remaining: ${probe:-unknown}"
+
+          admins=$(curl -s --max-time 30 \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Prefer: count=exact" -H "Range: 0-0" -o /dev/null -D - \
+            "https://$STAGING_REF.supabase.co/rest/v1/users?select=id&coverage_admin=is.true" \
+            | grep -i '^content-range' | tr -d '\r' | sed 's#.*/##' || true)
+          echo "users with coverage_admin: ${admins:-unknown}"
+
+          orgadmins=$(curl -s --max-time 30 \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Prefer: count=exact" -H "Range: 0-0" -o /dev/null -D - \
+            "https://$STAGING_REF.supabase.co/rest/v1/organization_memberships?select=user_id&is_org_admin=is.true" \
+            | grep -i '^content-range' | tr -d '\r' | sed 's#.*/##' || true)
+          echo "org-admin memberships: ${orgadmins:-unknown}"
+
+          if [ "${probe:-0}" != "0" ]; then
+            echo "::error::Probe trades remain in accepted_trades. Staging is dirty."
+            exit 1
+          fi

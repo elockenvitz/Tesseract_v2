@@ -1002,6 +1002,46 @@ async function ensureAdminOnPortfolioTeam(organizationId, portfolioId) {
 const STAGING_AI_MONTHLY_BUDGET_USD = 5
 const STAGING_AI_MONTHLY_REQUESTS = 200
 
+/*
+ * ── The approved validation cap ──────────────────────────────────────────
+ *
+ * Approved by the founder on 2026-12-13: $2 and 40 requests for the demo
+ * org, for the ACT AI validation pass. These are NOT the staging platform
+ * defaults above; they are the narrower ceiling the demo org runs under.
+ *
+ * `reserve_platform_ai_budget` reads `coalesce(e.monthly_budget_usd,
+ * c.default_org_monthly_budget_usd)`, so the org row's $2 is what binds, not
+ * the platform's $5.
+ *
+ * The approval was conditional on the enforcement being real, server-side
+ * and safe under concurrency. Verified before this was switched on:
+ *
+ *   - both ceilings sit in ONE `update ... where reserved_usd + estimate <=
+ *     budget and request_count < limit` inside reserve_platform_ai_budget.
+ *     The WHERE both tests the cap and takes the row lock, so under READ
+ *     COMMITTED a second concurrent request blocks, re-evaluates against the
+ *     committed row, and is refused. Two requests cannot both pass on the
+ *     same pre-spend total.
+ *   - it is reserve-BEFORE-call: the estimate is booked before the provider
+ *     is contacted, and settle_platform_ai_usage returns the unspent
+ *     difference afterwards in a single statement.
+ *   - it fails closed on both shapes of "no": no entitlement row, and a row
+ *     switched off.
+ *   - `authenticated` holds SELECT and nothing else on
+ *     organization_ai_budget_counters (no INSERT, UPDATE or DELETE), RLS is
+ *     on, so the counter cannot be rewritten from a browser. Enforcement
+ *     lives entirely in the two SECURITY DEFINER functions.
+ *   - the ON CONFLICT target (organization_id, period_month) is the table's
+ *     primary key, so the counter upsert cannot fail the way three others in
+ *     this codebase did.
+ *
+ * What it still does not bound: `request_count` is incremented on reserve and
+ * not decremented on settle, so a failed provider call consumes one of the 40.
+ * That is the conservative direction and is left alone.
+ */
+const DEMO_ORG_AI_BUDGET_USD = 2
+const DEMO_ORG_AI_REQUESTS = 40
+
 async function ensureAiEntitlement(organizationId) {
   const { count: platformRows } = await admin
     .from('platform_ai_config')
@@ -1033,14 +1073,16 @@ async function ensureAiEntitlement(organizationId) {
   const { error: eErr } = await admin.from('organization_ai_entitlements').upsert(
     {
       organization_id: organizationId,
-      // OFF until the budget is approved. One boolean away from on.
-      platform_ai_enabled: false,
-      monthly_budget_usd: STAGING_AI_MONTHLY_BUDGET_USD,
-      monthly_request_limit: STAGING_AI_MONTHLY_REQUESTS,
+      // ON, under the founder-approved cap. See DEMO_ORG_AI_BUDGET_USD for
+      // the enforcement that was verified before this was flipped.
+      platform_ai_enabled: true,
+      monthly_budget_usd: DEMO_ORG_AI_BUDGET_USD,
+      monthly_request_limit: DEMO_ORG_AI_REQUESTS,
       model_allowlist: ['claude-haiku-5-5', 'claude-sonnet-5-5'],
       notes:
-        'Staging demo org. Illustrative environment. Entitlement seeded disabled; '
-        + 'enable only after the AI testing budget is approved.',
+        'Staging demo org. Illustrative environment. Enabled 2026-12-13 under an '
+        + `approved cap of $${DEMO_ORG_AI_BUDGET_USD} and ${DEMO_ORG_AI_REQUESTS} requests `
+        + 'per month for the ACT AI validation pass.',
     },
     { onConflict: 'organization_id' },
   )
@@ -1049,20 +1091,53 @@ async function ensureAiEntitlement(organizationId) {
     return
   }
 
+  /*
+   * ── Read back, and fail on anything WIDER than what was approved ───────
+   *
+   * The gate did read "0 enabled" while the entitlement was off. That
+   * assertion is now wrong, and replacing it with "1 enabled" would be the
+   * weaker test -- it would pass with a $500 budget. So the readback checks
+   * the three things that actually bound the spend, and that no OTHER
+   * organization became entitled, which is how this codebase previously
+   * turned one switch into thirty entitled orgs.
+   */
   const { data: ents } = await admin
     .from('organization_ai_entitlements')
-    .select('organization_id, platform_ai_enabled, monthly_budget_usd')
-  const enabled = (ents ?? []).filter((e) => e.platform_ai_enabled).length
+    .select('organization_id, platform_ai_enabled, monthly_budget_usd, monthly_request_limit')
+  const enabledRows = (ents ?? []).filter((e) => e.platform_ai_enabled)
   console.log(
-    `  org AI entitlements: ${(ents ?? []).length} row(s), ${enabled} enabled`
-    + ` (expected 0 until the budget is approved)`,
+    `  org AI entitlements: ${(ents ?? []).length} row(s), ${enabledRows.length} enabled`,
   )
-  if (enabled > 0) {
+
+  const mine = (ents ?? []).find((e) => e.organization_id === organizationId)
+  if (!mine) fail('The demo org has no AI entitlement row after the upsert.')
+  if (mine.platform_ai_enabled !== true) {
+    fail('The demo org AI entitlement did not come back enabled.')
+  }
+  if (Number(mine.monthly_budget_usd) !== DEMO_ORG_AI_BUDGET_USD) {
     fail(
-      'An organization AI entitlement is enabled. No ACT AI request may bill before '
-      + 'the budget is approved.',
+      `The demo org AI budget read back as $${mine.monthly_budget_usd}, not the approved `
+      + `$${DEMO_ORG_AI_BUDGET_USD}. Refusing to leave a cap that was not approved.`,
     )
   }
+  if (Number(mine.monthly_request_limit) !== DEMO_ORG_AI_REQUESTS) {
+    fail(
+      `The demo org AI request limit read back as ${mine.monthly_request_limit}, not the `
+      + `approved ${DEMO_ORG_AI_REQUESTS}.`,
+    )
+  }
+  console.log(
+    `  demo org entitled: $${mine.monthly_budget_usd} / ${mine.monthly_request_limit} requests per month`,
+  )
+
+  const strangers = enabledRows.filter((e) => e.organization_id !== organizationId)
+  if (strangers.length > 0) {
+    fail(
+      `${strangers.length} OTHER organization(s) are AI-entitled. Only the demo org was `
+      + 'approved; the cross-tenant fixture must stay unentitled.',
+    )
+  }
+  console.log('  no other organization is entitled (the isolation fixture holds)')
 }
 
 /**

@@ -48,6 +48,35 @@ const reply = (statusCode, body) => ({
   body: JSON.stringify(body),
 })
 
+/**
+ * Canonical symbol -> Yahoo's spelling, applied only when building the
+ * upstream URL.
+ *
+ * MIRROR of `supabase/functions/_shared/provider-symbol.ts`. That file runs
+ * on Deno and this one on Node, so it cannot be imported here. The two are
+ * held in agreement by `src/lib/security/__tests__/provider-symbol.test.ts`,
+ * which imports BOTH and asserts they agree on every case -- read that file's
+ * header before changing either, and change both together.
+ *
+ * Yahoo writes a US share class with a hyphen: `BRK-B`, not `BRK.B`. The
+ * suffix set is A, B, C and nothing else, because `BP.L` (London) and
+ * `7203.T` (Tokyo) have the same shape and must be left alone. A leading `^`
+ * is already Yahoo's own spelling.
+ *
+ * Nothing downstream sees this: the quote is parsed back under the symbol the
+ * caller asked for, so `assets.symbol` stays the only identity in play.
+ */
+const SHARE_CLASS_SUFFIX = /^([A-Za-z0-9]+)\.([ABCabc])$/
+
+export const toYahooSymbol = symbol => {
+  const trimmed = (symbol ?? '').trim()
+  if (!trimmed) return trimmed
+  if (trimmed.startsWith('^')) return trimmed
+  const match = SHARE_CLASS_SUFFIX.exec(trimmed)
+  if (!match) return trimmed
+  return `${match[1]}-${match[2]}`
+}
+
 export const handler = async event => {
   if (event.httpMethod === 'OPTIONS') return reply(204, {})
 
@@ -65,8 +94,10 @@ export const handler = async event => {
     return reply(400, { error: 'bad range or interval' })
   }
 
+  // Translated here and nowhere else. The response is returned to the caller
+  // as-is and parsed under the symbol the caller asked for.
   const target =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(toYahooSymbol(symbol))}` +
     `?range=${range}&interval=${interval}`
 
   const controller = new AbortController()
