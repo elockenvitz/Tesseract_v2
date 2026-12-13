@@ -67,6 +67,16 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: node scripts/staging/verify-seat-access.mjs
 
+      # The separation the founder asked for, enforced rather than assumed:
+      # after a destructive acceptance run, the recording dataset must be
+      # indistinguishable from before it. `if: always()` because a run that
+      # died mid-write is exactly when this matters.
+      - name: Is staging still camera-ready after the destructive run
+        if: always()
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/recording-readiness.mjs
+
       - name: Confirm nothing was left behind
         if: always()
         env:

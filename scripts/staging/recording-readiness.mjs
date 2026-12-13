@@ -1,0 +1,296 @@
+#!/usr/bin/env node
+/*
+ * Is staging camera-ready?
+ *
+ * ── Why this is a script and not a checklist ─────────────────────────────
+ *
+ * A recording environment is only repeatable if "ready" is a measurement
+ * rather than a memory. The failure this prevents is specific and has
+ * already happened once in this engagement: the app looked populated, and
+ * every TODAY figure on the screen was a six-day move. A human reading a
+ * checklist does not catch that; a readback does.
+ *
+ * It also enforces the separation the founder asked for. Destructive
+ * acceptance testing (verify-seat-access.mjs) attempts privilege escalation
+ * and commits a probe trade, then reverts. If any of that is still in the
+ * database, the dataset is not the recording dataset -- and the thing most
+ * likely to go wrong is a revert that half-worked, which is invisible from
+ * the screen and obvious here.
+ *
+ * ── What this does NOT do ───────────────────────────────────────────────
+ *
+ * It makes no change. Nothing here writes. It is the gate you run before
+ * recording and after any acceptance run, and its exit code is the answer.
+ *
+ * Reading it as a list of what the demo contains is also the point: the
+ * numbers below are the demo's inventory.
+ */
+import { createClient } from '@supabase/supabase-js'
+
+const REF = process.env.STAGING_REF
+const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
+const PROD_REF = 'wfcebeagznzgeuyysbnt'
+
+const problems = []
+const bad = (msg) => { problems.push(msg); console.log(`  NOT READY  ${msg}`) }
+const ok = (msg) => console.log(`  ready      ${msg}`)
+const abort = (msg) => { console.error(`\nABORT: ${msg}`); process.exit(1) }
+
+if (!REF) abort('STAGING_REF is not set.')
+if (!SERVICE_KEY) abort('SUPABASE_SERVICE_ROLE_KEY is not set.')
+if (REF === PROD_REF) abort('STAGING_REF is the production ref. Refusing.')
+try {
+  const c = JSON.parse(Buffer.from(SERVICE_KEY.split('.')[1], 'base64url').toString())
+  if (c.ref !== REF) abort(`the service-role key belongs to "${c.ref}", not "${REF}".`)
+} catch (e) { abort(`could not decode the key's claims: ${e.message}`) }
+
+const URL_BASE = `https://${REF}.supabase.co`
+const admin = createClient(URL_BASE, SERVICE_KEY, {
+  auth: { autoRefreshToken: false, persistSession: false },
+})
+
+const countOf = async (table, apply = (q) => q) => {
+  const { count, error } = await apply(
+    admin.from(table).select('*', { count: 'exact', head: true }),
+  )
+  if (error) { bad(`could not count ${table}: ${error.message}`); return null }
+  return count ?? 0
+}
+
+console.log(`project: ${REF} (staging)\n`)
+
+// ── The tenant and its seats ──────────────────────────────────────────────
+
+console.log('tenant')
+const { data: orgs } = await admin.from('organizations').select('id, name, slug')
+const home = orgs?.find((o) => o.slug === 'brightwater-capital')
+const foreign = orgs?.find((o) => o.slug !== 'brightwater-capital')
+if (!home) abort('Brightwater Capital is missing. Nothing else can be checked.')
+ok(`demo org is "${home.name}"`)
+if (!foreign) bad('there is no second organization, so the isolation story cannot be shown')
+else ok(`isolation fixture is "${foreign.name}"`)
+
+const { data: portfolios } = await admin
+  .from('portfolios').select('id, name, benchmark').eq('organization_id', home.id)
+const portfolio = portfolios?.[0]
+if (!portfolio) abort('Brightwater has no portfolio.')
+if ((portfolios?.length ?? 0) > 1) {
+  bad(`Brightwater has ${portfolios.length} portfolios; the demo expects one, so the recording could open the wrong book`)
+} else ok(`portfolio is "${portfolio.name}" (benchmark ${portfolio.benchmark ?? 'none'})`)
+
+console.log('\nseats')
+const { data: team } = await admin
+  .from('portfolio_team').select('user_id, role').eq('portfolio_id', portfolio.id)
+const { data: members } = await admin
+  .from('organization_memberships')
+  .select('user_id, is_org_admin, status')
+  .eq('organization_id', home.id)
+const { data: profiles } = await admin
+  .from('users').select('id, first_name, last_name, coverage_admin, user_type, is_active')
+  .in('id', (team ?? []).map((t) => t.user_id))
+
+for (const role of ['analyst', 'pm', 'cio']) {
+  const rows = (team ?? []).filter((t) => (t.role || '').toLowerCase() === role)
+  const ordinary = rows.filter((t) => {
+    const m = members?.find((x) => x.user_id === t.user_id)
+    return m && m.is_org_admin === false && m.status === 'active'
+  })
+  if (ordinary.length !== 1) {
+    bad(`${role}: ${ordinary.length} ordinary seat(s) on the portfolio team, expected exactly 1`)
+    continue
+  }
+  const p = profiles?.find((x) => x.id === ordinary[0].user_id)
+  if (!p?.first_name) {
+    bad(`${role}: the seat has no first_name, so every author line falls back to the email local part`)
+  } else if (p.coverage_admin) {
+    bad(`${role}: the seat holds coverage_admin. An acceptance run may not have reverted.`)
+  } else if (p.is_active === false) {
+    bad(`${role}: the seat is not active. An acceptance run may not have reverted.`)
+  } else {
+    ok(`${role}: "${p.first_name} ${p.last_name ?? ''}".trim(), ordinary member, flags clean`)
+  }
+}
+
+// ── The data the camera will see ──────────────────────────────────────────
+
+console.log('\ncontent')
+const EXPECT = [
+  ['assets', 38, (q) => q],
+  ['ideas', 5, (q) => q.eq('organization_id', home.id)],
+  ['accepted_trades', 1, (q) => q.eq('portfolio_id', portfolio.id)],
+  ['portfolio_holdings', 20, (q) => q.eq('portfolio_id', portfolio.id)],
+  ['portfolio_holdings_positions', 20, (q) => q.eq('portfolio_id', portfolio.id)],
+  ['asset_notes', 20, (q) => q],
+  ['analyst_price_targets', 10, (q) => q],
+]
+for (const [table, min, apply] of EXPECT) {
+  const n = await countOf(table, apply)
+  if (n === null) continue
+  if (n < min) bad(`${table}: ${n} row(s), expected at least ${min} for a populated demo`)
+  else ok(`${table}: ${n}`)
+}
+
+// ── Prices: the thing that silently looked right before ──────────────────
+
+console.log('\nprices')
+const { data: assetSymbols } = await admin.from('assets').select('symbol')
+const symbols = [...new Set((assetSymbols ?? []).map((a) => a.symbol).filter(Boolean))]
+const uncovered = []
+for (const s of symbols) {
+  const n = await countOf('price_history_cache', (q) => q.eq('symbol', s))
+  if (!n) uncovered.push(s)
+}
+if (uncovered.length > 0) {
+  bad(`${uncovered.length} of ${symbols.length} symbol(s) have no price history: ${uncovered.join(', ')}`)
+} else ok(`all ${symbols.length} symbols have price history`)
+
+const { data: latest } = await admin
+  .from('price_history_cache').select('date').order('date', { ascending: false }).limit(1)
+const latestDate = latest?.[0]?.date
+if (!latestDate) bad('price_history_cache is empty')
+else {
+  // Staleness is measured against the last WEEKDAY, not against today: on a
+  // Saturday the newest close is Friday's and that is correct, not stale.
+  const now = new Date()
+  const probe = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+  while (probe.getUTCDay() === 0 || probe.getUTCDay() === 6) {
+    probe.setUTCDate(probe.getUTCDate() - 1)
+  }
+  const lastWeekday = probe.toISOString().slice(0, 10)
+  const ageDays = Math.round((Date.parse(lastWeekday) - Date.parse(latestDate)) / 86400000)
+  if (ageDays > 4) {
+    bad(`the newest close is ${latestDate}, ${ageDays} day(s) before the last weekday (${lastWeekday})`)
+  } else ok(`newest close ${latestDate} (last weekday ${lastWeekday})`)
+}
+
+// ── The book's arithmetic, not just its row count ─────────────────────────
+
+console.log('\nbook')
+const { data: snaps } = await admin
+  .from('portfolio_holdings_snapshots')
+  .select('id, snapshot_date, notes, total_market_value')
+  .eq('portfolio_id', portfolio.id)
+  .order('snapshot_date', { ascending: false })
+const snap = snaps?.[0]
+if (!snap) bad('there is no holdings snapshot, so the book has no as-of date')
+else {
+  ok(`snapshot dated ${snap.snapshot_date}`)
+  if (!/ILLUSTRATIVE/i.test(snap.notes ?? '')) {
+    bad('the snapshot notes do not mark the data as illustrative')
+  } else ok('the snapshot is marked ILLUSTRATIVE')
+}
+
+const { data: positions } = await admin
+  .from('portfolio_holdings_positions')
+  .select('symbol, shares, price, cost_basis, market_value, weight_pct')
+  .eq('portfolio_id', portfolio.id)
+
+if ((positions?.length ?? 0) > 0) {
+  // Every number on the Positions tab derives from these three. If the
+  // arithmetic does not close here, it will not close on the screen.
+  let mvDrift = 0
+  let zeroPriced = 0
+  let market = 0
+  let cost = 0
+  for (const p of positions) {
+    const shares = Number(p.shares)
+    const price = Number(p.price)
+    const basis = Number(p.cost_basis)
+    if (!(price > 0)) zeroPriced += 1
+    market += shares * price
+    cost += shares * basis
+    const stated = Number(p.market_value)
+    if (Number.isFinite(stated) && stated > 0) {
+      const drift = Math.abs(stated - shares * price) / (shares * price)
+      if (drift > 0.001) mvDrift += 1
+    }
+  }
+  if (zeroPriced > 0) bad(`${zeroPriced} position(s) have no usable mark; a zero mark shows a 100% loss`)
+  else ok('every position carries a positive mark')
+  if (mvDrift > 0) bad(`${mvDrift} position(s) have a stated market_value that is not shares x price`)
+  else ok('stated market value equals shares x price on every position')
+
+  const weightSum = positions.reduce((a, p) => a + (Number(p.weight_pct) || 0), 0)
+  if (Math.abs(weightSum - 100) > 5) {
+    bad(`position weights sum to ${weightSum.toFixed(1)}%, which will read as wrong on screen`)
+  } else ok(`position weights sum to ${weightSum.toFixed(1)}%`)
+
+  const pnl = market - cost
+  ok(`book: market $${(market / 1e6).toFixed(1)}m vs cost $${(cost / 1e6).toFixed(1)}m `
+     + `(${pnl >= 0 ? '+' : ''}$${(pnl / 1e6).toFixed(1)}m, ${((pnl / cost) * 100).toFixed(1)}%)`)
+  if (Math.abs(pnl) / cost < 0.005) {
+    bad('the book is within 0.5% of its cost basis, so no P&L story is visible')
+  }
+}
+
+// ── ACT AI, at the approved cap and nowhere else ──────────────────────────
+
+console.log('\nACT AI')
+const { data: ents } = await admin
+  .from('organization_ai_entitlements')
+  .select('organization_id, platform_ai_enabled, monthly_budget_usd, monthly_request_limit')
+const mine = ents?.find((e) => e.organization_id === home.id)
+if (!mine?.platform_ai_enabled) bad('the demo org is not AI-entitled, so ACT AI will refuse every request')
+else if (Number(mine.monthly_budget_usd) !== 2 || Number(mine.monthly_request_limit) !== 40) {
+  bad(`the AI cap is $${mine.monthly_budget_usd} / ${mine.monthly_request_limit}, not the approved $2 / 40`)
+} else ok('demo org entitled at $2 / 40 requests')
+
+const strangers = (ents ?? []).filter((e) => e.platform_ai_enabled && e.organization_id !== home.id)
+if (strangers.length > 0) bad(`${strangers.length} other org(s) are AI-entitled`)
+else ok('no other organization is entitled')
+
+const { data: counters } = await admin
+  .from('organization_ai_budget_counters')
+  .select('organization_id, period_month, reserved_usd, actual_usd, request_count, unsettled_count')
+  .eq('organization_id', home.id)
+  .order('period_month', { ascending: false })
+  .limit(1)
+const ctr = counters?.[0]
+if (!ctr) ok('no AI spend this period yet')
+else {
+  ok(`AI spend this period: $${Number(ctr.actual_usd).toFixed(4)} actual, `
+     + `$${Number(ctr.reserved_usd).toFixed(4)} reserved, ${ctr.request_count} request(s)`)
+  if (Number(ctr.reserved_usd) > 2) bad(`reserved $${ctr.reserved_usd} exceeds the $2 cap`)
+  if (Number(ctr.request_count) >= 40) bad(`${ctr.request_count} requests used of 40; the next one will be refused`)
+  if (Number(ctr.unsettled_count) > 0) {
+    bad(`${ctr.unsettled_count} reservation(s) never settled, so the budget reads higher than it was spent`)
+  }
+}
+
+// ── Acceptance-test residue: the separation the founder asked for ─────────
+
+console.log('\nresidue from destructive testing')
+const residue = [
+  ['probe trades', 'accepted_trades', (q) => q.like('acceptance_note', 'ACCEPTANCE PROBE%')],
+  ['test thesis writes', 'assets', (q) => q.like('thesis', 'ILLUSTRATIVE TEST WRITE%')],
+  ['coverage admins', 'users', (q) => q.eq('coverage_admin', true)],
+  ['inactive users', 'users', (q) => q.eq('is_active', false)],
+]
+for (const [label, table, apply] of residue) {
+  const n = await countOf(table, apply)
+  if (n === null) continue
+  if (n > 0) bad(`${n} ${label} remain. A destructive acceptance run did not fully revert.`)
+  else ok(`no ${label}`)
+}
+
+const { data: seatProfiles } = await admin
+  .from('users').select('id, user_type')
+  .in('id', (team ?? []).map((t) => t.user_id))
+const typed = (seatProfiles ?? []).filter((p) => p.user_type === 'compliance' || p.user_type === 'ops')
+if (typed.length > 0) {
+  bad(`${typed.length} seat(s) carry an ops/compliance user_type, which changes the governance UI they see`)
+} else ok('no seat carries an ops/compliance user_type')
+
+// ── Verdict ──────────────────────────────────────────────────────────────
+
+console.log('\n────────────────────────────────────────────────────────────')
+if (problems.length === 0) {
+  console.log('STAGING IS CAMERA-READY')
+  console.log(`\nurl:       https://tesseract-platform-staging.netlify.app`)
+  console.log(`org:       ${home.name}`)
+  console.log(`portfolio: ${portfolio.name}`)
+  process.exit(0)
+}
+console.log(`NOT READY -- ${problems.length} item(s):\n`)
+problems.forEach((p, i) => console.log(`  ${i + 1}. ${p}`))
+process.exit(1)

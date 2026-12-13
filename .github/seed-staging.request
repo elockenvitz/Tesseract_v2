@@ -2,7 +2,13 @@
 #
 # organization_id and portfolio_id are supplied by the script.
 #
-# 2026-12-12 run 19 (e0ba017c): coverage counted per symbol with a HEAD
-# count, so the run stops failing on a truncated read, and the hard
-# assertion is now "every HELD position has a mark".
+# 2026-12-13 run 20 (288acb6d): two changes land with this run.
+#   1. ACT AI is entitled for the demo org at the approved $2 / 40 requests.
+#      The readback fails the run if the cap comes back wider, if the demo
+#      org is not enabled, or if any OTHER org became entitled.
+#   2. yahoo-chart-proxy now maps BRK.B -> BRK-B when it builds the upstream
+#      URL, so the price warm-up should report 38/38 symbols covered rather
+#      than 37/38. The proxy was deployed first (run 49118410247).
+# The run now ends with recording-readiness.mjs, which asserts what the
+# camera will see rather than what the seeder wrote.
 {}

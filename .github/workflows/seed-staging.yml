@@ -69,6 +69,16 @@ jobs:
           echo "request body: $SEED_BODY"
           SEED_BODY="$SEED_BODY" node scripts/staging/seed-staging.mjs
 
+      # The seeder asserts what it wrote. This asserts what the CAMERA will
+      # see, which is a different question: prices present for every symbol,
+      # the book's arithmetic closing, the AI cap at the approved figure, and
+      # no residue from a destructive acceptance run. Run after seeding so a
+      # seed that "succeeded" into a demo nobody can record still fails.
+      - name: Is staging camera-ready
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/recording-readiness.mjs
+
       - name: Report what is now in the database
         if: always()
         env:
