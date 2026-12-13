@@ -1,0 +1,29 @@
+# Touch this file to run scripts/staging/verify-seat-access.mjs against
+# STAGING (pdajkwtrrjcqnjsyvyqt). The file's contents are not read; only the
+# fact that it changed triggers the workflow.
+#
+# THIS RUN WRITES. It mints a real session for each of the three demo seats
+# and then attempts, as those seats:
+#
+#   - reads of the home tenant (must succeed)
+#   - reads of the Kestrel tenant across seven tables (must return nothing)
+#   - reads and writes of the withheld research columns on assets
+#   - self-elevation of coverage_admin, is_active, is_pilot_user,
+#     current_organization_id and user_type
+#   - changing ANOTHER seat's coverage_admin
+#   - setting its own is_org_admin
+#   - enrolling itself in the foreign organization
+#   - committing a trade to accepted_trades, which is the question of
+#     whether the PM-only execute rule is a database rule or a hidden button
+#
+# Every attempt that can succeed is snapshotted through the service role,
+# attempted as the seat, restored, and the restore verified. The workflow
+# then re-runs recording-readiness.mjs and separately re-counts residue, so
+# a revert that half-worked fails the run rather than quietly leaving the
+# recording dataset dirty.
+#
+# Run it BEFORE recording, never during.
+#
+# 2026-12-13 run 1 (fd54b0f9): first run. Staging reported CAMERA-READY at
+# seed run 21, so this run also establishes that a full destructive pass
+# leaves it that way.
