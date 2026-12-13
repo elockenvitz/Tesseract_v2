@@ -35,3 +35,7 @@
 # node members, 2 legacy team rows, portfolio link, 38 coverage rows
 # attached) and repairs the member with no display name.
 
+
+# 2026-12-13 run 26: restores the founder's profile to his own name and
+# removes the seeder's ability to rename any real account.
+
