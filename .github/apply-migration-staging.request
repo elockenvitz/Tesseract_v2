@@ -97,6 +97,34 @@
 # 2026-12-14  20261214000000 + the full set  dry_run=true   fifth attempt,
 #             proving the pending set matches what the request declares before
 #             anything is applied for real.
+#
+#             OUTCOME: REFUSED, and refusing was right -- but the reason
+#             corrected the design. It reported ~300 pending versions against
+#             the three declared.
+#
+#             Those ~300 are NOT unapplied DDL. Measured: 836 ledger rows
+#             against 379 migration files, with 306 tables already present.
+#             The ledger and the files disagree in BOTH directions. On
+#             staging, exactly as on production, A MISSING LEDGER ROW PROVES
+#             NOTHING -- the project's schema-drift note already said so.
+#
+#             My earlier claim that staging was "in sync up to 20261212001000"
+#             was WRONG: I read the last 22 lines of a 379-row table and
+#             generalised from the tail.
+#
+#             So `supabase migration up` was removed -- it would have re-run
+#             ~300 migrations against a schema that already has them, the
+#             exact incident this workflow exists to prevent. The named files
+#             are now applied directly with psql, single-transaction, and the
+#             ledger row written only after the DDL commits. The pending-set
+#             equality check became a one-directional check that every
+#             declared version is ABSENT from the ledger.
+#
+# 2026-12-14  the three security migrations  dry_run=true   sixth attempt,
+#             against the corrected design. Expected to PASS: the three
+#             declared versions are absent from the ledger, the ~300 other
+#             unrecorded versions are reported and ignored, and nothing is
+#             applied.
 
 {
   "version": "20261214000000",
