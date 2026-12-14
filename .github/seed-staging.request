@@ -136,3 +136,9 @@
 # fails the job if the seeder succeeds. A dry run cannot prove these two --
 # they read what was written, so with no write they pass for the wrong
 # reason. The apply step immediately after heals the injected state.
+# 2026-12-14 run 62: the run 61 gate proof was FALSE. The seeder exited
+# non-zero on an ON CONFLICT error inside the injection itself, before
+# verification ran, and the step read any non-zero exit as the gates working.
+# The step now requires both gates to appear BY NAME as failures, and the
+# injection clears this simulation's canonical rows (derived ids only, so
+# Thompson's two preserved rows survive) to reproduce the whole regression.
