@@ -1491,10 +1491,28 @@ async function handleCleanup(body: Record<string, unknown>, rawAdmin: SupabaseCl
     carries that stamp this function returned 0 above and never reaches
     this line. A non-demo organization therefore has no reachable rows.
   */
-  // `rawAdmin`, for the same reason as `seedResearch` above.
-  // `true`: this is teardown, so the workflow templates go too. The re-seed
-  // path passes false -- see the parameter's note in `seed-research.ts`.
-  await deleteResearchRows(rawAdmin, organization_id, demoUserIds, true)
+  /*
+   * `rawAdmin`, for the same reason as `seedResearch` above.
+   *
+   * The workflow templates are NOT removed here, and the first attempt to
+   * remove them was wrong about what this route is.
+   *
+   * This cleanup runs as part of the ordinary re-seed cycle -- the base
+   * seeder calls it on every run before seeding -- so it is not a wholesale
+   * teardown, whatever its name suggests. Deleting the templates here fails
+   * the moment the demo is populated, because a stage, a requirement label
+   * or a branch run holds a foreign key into them:
+   *
+   *   update or delete on table "workflows" violates foreign key constraint
+   *   "asset_checklist_items_workflow_id_fkey"
+   *
+   * The old code hid that by discarding the error. Deleting the dependent
+   * rows first and letting the next step recreate them would just move the
+   * churn somewhere else, which is the problem this change exists to stop.
+   * The templates no longer need clearing anyway: `seedResearch` skips names
+   * that already exist, so they cannot accumulate.
+   */
+  await deleteResearchRows(rawAdmin, organization_id, demoUserIds, false)
 
   /*
    * ── Every one of these used to be unchecked, and then the auth user was
