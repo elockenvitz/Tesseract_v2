@@ -125,11 +125,34 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           STORE_INJECT: '1'
         run: |
-          if node scripts/staging/seed-brightwater-history.mjs --reset; then
+          set +e
+          node scripts/staging/seed-brightwater-history.mjs --reset > inject.log 2>&1
+          status=$?
+          set -e
+          cat inject.log
+
+          if [ "$status" -eq 0 ]; then
             echo "::error::Cases were written to the legacy ladder and the gates passed. They are vacuous."
             exit 1
           fi
-          echo "Both case-store gates refused the regression, as they must."
+
+          # A non-zero exit is NOT proof on its own. The first version of this
+          # step accepted one, and the seeder had died on "ON CONFLICT DO
+          # UPDATE command cannot affect row a second time" -- a bug in the
+          # injection itself, before verification ran. The step reported the
+          # gates had refused the regression. They had never executed.
+          #
+          # So require the two gates to appear BY NAME as failures.
+          missing=0
+          grep -q "FAIL  every researched name has its cases in the store the product reads" inject.log \
+            || { echo "::error::The canonical-store gate did not report a failure."; missing=1; }
+          grep -q "FAIL  the legacy price_targets ladder holds nothing for this org" inject.log \
+            || { echo "::error::The legacy-ladder gate did not report a failure."; missing=1; }
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::The seeder exited non-zero for some OTHER reason. This proves nothing."
+            exit 1
+          fi
+          echo "Both case-store gates reported failure by name, as they must."
 
       # --reset removes THIS SIMULATION'S OWN rows before rewriting them,
       # addressed by derived id only. It is needed because authorship can

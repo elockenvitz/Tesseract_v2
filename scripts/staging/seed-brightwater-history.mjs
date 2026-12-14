@@ -1172,6 +1172,16 @@ await put('quick_thoughts', thoughtRows)
 const noteRows = []
 const contribRows = []
 const targetRows = []
+/* Only built under STORE_INJECT, and only to prove the case-store gates can
+ * see their own failure mode. Built HERE, in the loop where `type` is in
+ * scope, rather than derived from the row afterwards: `sid()` returns a
+ * hashed id, so an earlier version that recovered the case name with
+ * `id.endsWith('-bull')` matched nothing, fell back to 'base' for all three,
+ * and the write died on "ON CONFLICT DO UPDATE command cannot affect row a
+ * second time". The seeder exited non-zero, the proof step read that as the
+ * gates refusing the regression, and reported success. It had proven
+ * nothing: the gates never ran. */
+const legacyTargetRows = []
 
 RESEARCH.forEach((r, i) => {
   const asset = BY_SYMBOL.get(r.symbol)
@@ -1299,6 +1309,21 @@ RESEARCH.forEach((r, i) => {
       created_at: at(setDay, `target-${r.symbol}-${type}`),
       updated_at: at(setDay, `target-${r.symbol}-${type}`),
     })
+    if (STORE_INJECT) {
+      legacyTargetRows.push({
+        id: sid('target', `${r.symbol}-${type}`),
+        organization_id: ORG,
+        _as: r.author,
+        asset_id: asset.id,
+        type,
+        price: r.targets[type],
+        timeframe: '12m',
+        reasoning: r.valuation,
+        created_by: author,
+        created_at: at(setDay, `target-${r.symbol}-${type}`),
+        updated_at: at(setDay, `target-${r.symbol}-${type}`),
+      })
+    }
   }
 })
 
@@ -1380,17 +1405,21 @@ await put('asset_notes', noteRows)
  * the index: the target is matched AFTER the BEFORE INSERT trigger sets it.
  */
 if (STORE_INJECT) {
-  /* The regression, reproduced: write the legacy ladder on its old natural
-   * key, shedding the columns that table does not have. */
-  const legacyShape = targetRows.map(({ scenario_id, user_id, is_official,
-    timeframe_type, probability, ...rest }) => ({
-    ...rest,
-    type: ['bull', 'base', 'bear'].find((t) => rest.id.endsWith(`-${t}`))
-      ?? 'base',
-    timeframe: '12m',
-  }))
-  log('  STORE_INJECT: writing the LEGACY price_targets ladder on purpose')
-  await put('price_targets', legacyShape,
+  /* Reproduce the FULL regression, not half of it. A previous run's canonical
+   * rows would otherwise survive and the canonical-store gate would still
+   * pass -- proving only that the legacy-ladder gate works. The defect being
+   * reproduced is "the cases were never written to the canonical store", so
+   * the injection has to clear them. */
+  log('  STORE_INJECT: clearing this simulation\'s canonical rows and writing the LEGACY ladder')
+  /* BY DERIVED ID ONLY. Deleting every row for the org would also destroy
+   * Emily Thompson's GOOGL Base 185 and AMZN Bear 195, which the normal
+   * apply path deliberately preserves and could not put back -- an
+   * injection that damages real rows is not a test, it is an outage. */
+  const ownIds = targetRows.map((r) => r.id)
+  const { error: clearErr } = await admin.from('analyst_price_targets')
+    .delete().eq('organization_id', ORG).in('id', ownIds)
+  if (clearErr) fail(`STORE_INJECT could not clear the canonical store: ${clearErr.message}`)
+  await put('price_targets', legacyTargetRows,
     { conflict: 'organization_id,asset_id,type', omitId: true })
 } else {
   await put('analyst_price_targets', targetRows,
