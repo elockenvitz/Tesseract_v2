@@ -161,6 +161,26 @@
 #             yet run against a real Postgres, hence a dry run first.
 #
 #             ONE version this time, not three, and the set declares only it.
+#
+#             OUTCOME: PASSED. Run 49344940292.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261214030000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#             305 rather than the previous 307: three were applied on run
+#             49339721932, and this migration's own file is new.
+#
+# 2026-12-14  20261214030000  dry_run=FALSE   apply the org-scoped
+#             coverage-admin authority migration to staging.
+#
+#             EXPECT A VISIBLE BEHAVIOUR CHANGE. Coverage administration on
+#             staging goes to zero until authority is granted per organization
+#             through org_chart_node_members.is_coverage_admin. That is the
+#             intended posture: no grant is inferred from the global flag,
+#             because the audit log cannot establish attribution for the
+#             existing ones. The recovery is a grant, not a rollback.
+#
+#             Staging only. Production is NOT authorised.
 
 {
   "version": "20261214030000",
@@ -170,5 +190,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
