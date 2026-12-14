@@ -199,7 +199,6 @@ export class BrowserFinancialService {
   /** The original `getQuote` body. Called once per symbol per flight. */
   private async resolveQuote(upperSymbol: string): Promise<Quote | null> {
     try {
-      const symbol = upperSymbol
       // Check cache first
       const cached = this.cache.get(upperSymbol)
       if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
@@ -234,9 +233,21 @@ export class BrowserFinancialService {
       // Every provider failed and there is nothing cached. Say so.
       return null
     } catch (error) {
-      console.warn('Failed to fetch quote for', symbol, error)
+      /*
+       * `upperSymbol`, not a `symbol` alias declared inside the `try`.
+       *
+       * The first version of this split did declare one there, and the type
+       * gate caught it as two runtime-critical diagnostics: a `const` in the
+       * try block is not in scope in the catch, so every provider exception
+       * would have thrown `ReferenceError: symbol is not defined` from inside
+       * the handler whose entire job is to turn a provider failure into a null
+       * plus a cached fallback. The aggregate error ceiling did not move, so
+       * only the new-diagnostics check saw it.
+       */
+      console.warn('Failed to fetch quote for', upperSymbol, error)
 
-      const cached = this.cache.get(symbol.toUpperCase())
+      // Already upper-cased by the caller, so no re-casing here.
+      const cached = this.cache.get(upperSymbol)
       if (cached) return cached.data
 
       return null

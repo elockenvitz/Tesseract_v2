@@ -184,6 +184,58 @@ describe('getQuote request coalescing', () => {
     expect(r2?.price).toBe(11.11)
   })
 
+  /*
+   * This test exists because the suite above PASSED against a version of
+   * `resolveQuote` whose catch block was broken.
+   *
+   * Splitting `getQuote` in two, the first attempt declared `const symbol =
+   * upperSymbol` inside the `try`. A `const` there is not in scope in the
+   * `catch`, so the handler referenced an undefined name and would have thrown
+   * `ReferenceError: symbol is not defined` -- from inside the one block whose
+   * entire job is to turn a provider failure into a null plus a cached
+   * fallback. The type gate caught it as two runtime-critical diagnostics; the
+   * tests did not, and the reason is worth keeping:
+   *
+   *   `fetchFromYahooFinance` and `fetchFromFinnhub` each catch their OWN
+   *   errors, so a throwing `fetch` never reaches `resolveQuote`'s catch at
+   *   all. Every test above went down the "both providers returned null" path,
+   *   which is a different branch.
+   *
+   * So this one rejects the provider method itself, which is the only way into
+   * that handler.
+   */
+  it('survives a provider that REJECTS, and still serves the expired cache', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => CHART(42) }) as unknown as Response),
+    )
+
+    // Populate the cache through the normal path.
+    const warm = await financialDataService.getQuote('BRK.B')
+    expect(warm?.price).toBe(42)
+
+    // Now make the provider throw rather than return null, which is the only
+    // route into resolveQuote's own catch.
+    const svc = financialDataService as unknown as {
+      fetchFromYahooFinance: (s: string) => Promise<unknown>
+      cache: Map<string, { data: { price: number }; timestamp: number }>
+    }
+    const spy = vi
+      .spyOn(svc, 'fetchFromYahooFinance')
+      .mockRejectedValue(new Error('provider blew up'))
+
+    // Expire the cache entry so the fresh-cache short circuit cannot answer,
+    // forcing the call through resolveQuote and into the catch.
+    const entry = svc.cache.get('BRK.B')!
+    entry.timestamp = Date.now() - 10 * 60 * 1000
+
+    // Must not throw, and must hand back the expired-but-real price.
+    const after = await financialDataService.getQuote('BRK.B')
+    expect(after?.price).toBe(42)
+
+    spy.mockRestore()
+  })
+
   it('still serves a fresh cache hit without opening a flight at all', async () => {
     let calls = 0
     vi.stubGlobal(
