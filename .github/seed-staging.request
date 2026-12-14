@@ -99,3 +99,6 @@
 # 2026-12-14 run 46: takeaway_updated_at moved to the asset-only branch.
 # 2026-12-14 run 47: workflows excluded from --reset; its children hold
 # foreign keys into it and reset runs in write order.
+# 2026-12-14 run 48: process templates and runs written as service_role.
+# The base seeder owns the template shells, so the CIO could not update
+# them and RLS refused the upserts UPDATE path.
