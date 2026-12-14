@@ -80,3 +80,6 @@
 # after the trades exist. The FK is circular in both directions.
 # 2026-12-14 run 39: accepted_trades has no organization_id column; the
 # tenant declaration is checked against the allowlist then dropped.
+# 2026-12-14 run 40: verifier fixed. It was filtering accepted_trades on
+# a column that does not exist, swallowing the error, and reporting four
+# relationship checks as PASS over an empty array.
