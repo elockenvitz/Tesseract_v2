@@ -88,3 +88,5 @@
 # 2026-12-14 run 42: the authorising-record check now recognises a Trade
 # Lab promotion as a second legitimate path, with a narrower check kept
 # for inbox-sourced trades so nothing is quietly excused.
+# 2026-12-14 run 43: adds a per-seat visibility read. service_role
+# bypasses RLS, so existing rows and visible rows are different claims.
