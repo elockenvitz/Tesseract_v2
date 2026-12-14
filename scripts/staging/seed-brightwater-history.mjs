@@ -634,7 +634,25 @@ function clientFor(seat, table) {
  * Grouping rather than one call per row: a 50-row insert as one seat is one
  * request, and the seat is a property of the author rather than of the table.
  */
-async function put(table, rows, { conflict = 'id', service = false } = {}) {
+/**
+ * `omitId` leaves the primary key out of the payload.
+ *
+ * Required for a natural-key upsert on a table with a history trigger. The
+ * conflict target does not include `id`, so ON CONFLICT DO UPDATE would set
+ * the existing row's id to the derived one -- and the BEFORE UPDATE trigger
+ * writes a history row referencing the contribution as it changes identity
+ * underneath it:
+ *
+ *   insert or update on table "asset_contribution_history" violates foreign
+ *   key constraint "asset_contribution_history_contribution_id_fkey"
+ *
+ * Leaving `id` out means the row that is already there keeps its identity
+ * and only its content is superseded, which is what superseding means. The
+ * cost is that `--reset` cannot address these rows by derived id; it does
+ * not need to, because a natural-key upsert is already idempotent and these
+ * tables are not parents of anything this script writes.
+ */
+async function put(table, rows, { conflict = 'id', service = false, omitId = false } = {}) {
   if (!rows.length) return
   const stamped = SERVER_STAMPED.has(table)
   for (const r of rows) {
@@ -676,6 +694,7 @@ async function put(table, rows, { conflict = 'id', service = false } = {}) {
     const payload = group.map((r) => {
       const { _as: _ignored, ...rest } = r
       if (stamped) delete rest.organization_id
+      if (omitId) delete rest.id
       return rest
     })
     for (let i = 0; i < payload.length; i += 200) {
@@ -996,9 +1015,9 @@ for (const [role, plan] of Object.entries(COVERAGE_PLAN)) {
  * against the row AFTER the BEFORE INSERT trigger has set it.
  */
 await put('asset_contributions', contribRows,
-  { conflict: 'created_by,asset_id,section,organization_id' })
+  { conflict: 'created_by,asset_id,section,organization_id', omitId: true })
 await put('asset_notes', noteRows)
-await put('price_targets', targetRows, { conflict: 'organization_id,asset_id,type' })
+await put('price_targets', targetRows, { conflict: 'organization_id,asset_id,type', omitId: true })
 
 /* ── 11. The decision lifecycle, chain by chain ────────────────────────── */
 
