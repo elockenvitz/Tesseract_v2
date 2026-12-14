@@ -546,6 +546,15 @@ const VOCAB = {
       'manual', 'counter_view'],
     origin_entity_type: ['asset', 'portfolio', 'trade_lab', 'view', 'trade_idea'],
     visibility_tier: ['active', 'trash', 'archive'],
+    // These four are CHECK constraints rather than enums, and the first is
+    // the one that bit: trade_queue_items_visibility_check governs
+    // sharing_visibility, not a column called visibility. Note urgency here
+    // stops at 'urgent' while decision_requests.urgency stops at 'critical'.
+    sharing_visibility: ['private', 'team', 'public'],
+    urgency: ['low', 'medium', 'high', 'urgent'],
+    decision_outcome: ['accepted', 'deferred', 'rejected'],
+    time_horizon: ['short', 'medium', 'long'],
+    conviction: ['low', 'medium', 'high'],
   },
   trade_idea_theses: {
     direction: ['bull', 'bear', 'catalyst', 'risk', 'context'],
@@ -638,8 +647,74 @@ function checkNumeric(table, rows) {
   }
 }
 
+/**
+ * Conditional constraints -- the ones a per-column vocabulary cannot see.
+ *
+ * A value can be individually legal and still illegal in combination. These
+ * are transcribed from the CHECK definitions rather than inferred, because
+ * the combination is exactly what a flat allowlist misses.
+ */
+const CROSS_FIELD = {
+  trade_queue_items: [
+    {
+      name: 'valid_outcome_at_final_stage',
+      bad: (r) => r.outcome != null
+        && r.stage !== 'ready_to_recommend' && r.stage !== 'deciding',
+      why: (r) => `outcome '${r.outcome}' is set at stage '${r.stage}'. An `
+        + 'outcome is only permitted at stage deciding or ready_to_recommend.',
+    },
+    {
+      name: 'valid_visibility_tier',
+      bad: (r) => r.visibility_tier === 'active'
+        && (r.deleted_at != null || r.archived_at != null),
+      why: () => 'visibility_tier is active but deleted_at or archived_at is set.',
+    },
+  ],
+  projects: [
+    {
+      name: 'valid_completed_at',
+      bad: (r) => (r.status === 'completed') !== (r.completed_at != null),
+      why: (r) => `status '${r.status}' and completed_at `
+        + `${r.completed_at == null ? 'absent' : 'present'} disagree. `
+        + 'completed_at must be set if and only if status is completed.',
+    },
+  ],
+  decision_reviews: [
+    {
+      name: 'decision_reviews_one_subject',
+      bad: (r) => r.trade_queue_item_id != null && r.subject_type !== 'idea',
+      why: (r) => `trade_queue_item_id is set but subject_type is `
+        + `'${r.subject_type}'; it must be 'idea'.`,
+    },
+  ],
+  accepted_trades: [
+    {
+      name: 'accepted_trades_price_provenance',
+      bad: (r) => r.price_at_acceptance > 0
+        && (r.target_shares != null || r.delta_shares != null)
+        && !(r.price_basis === 'stored_close' || r.price_basis === 'live_quote'
+          ? r.price_as_of != null
+          : r.price_basis === 'book_mark' && r.price_as_of == null && r.price_gated === true),
+      why: (r) => `a priced, sized trade must carry a price_basis and a `
+        + `price_as_of (basis '${r.price_basis}', as_of '${r.price_as_of}'). `
+        + 'This project\'s provenance rule is a database constraint here.',
+    },
+  ],
+}
+
+function checkCrossField(table, rows) {
+  for (const rule of CROSS_FIELD[table] ?? []) {
+    for (const r of rows) {
+      if (rule.bad(r)) {
+        fail(`${table} violates ${rule.name}: ${rule.why(r)} Row id ${r.id}.`)
+      }
+    }
+  }
+}
+
 function checkVocabulary(table, rows) {
   checkNumeric(table, rows)
+  checkCrossField(table, rows)
   const spec = VOCAB[table]
   if (!spec) return
   if (VOCAB_INJECT && !injected && rows.length) {
@@ -1102,7 +1177,10 @@ for (const c of CASES) {
     created_by: author,
     assigned_to: author,
     visibility_tier: 'active',
-    sharing_visibility: 'organization',
+    // A third spelling of the same audience: 'public' is firm-wide here.
+    // asset_contributions calls it 'firm', quick_thoughts 'organization',
+    // and trade_queue_items permits only private | team | public.
+    sharing_visibility: 'public',
     origin_type: 'asset_page',
     origin_entity_type: 'asset',
     origin_entity_id: asset.id,
@@ -1114,8 +1192,18 @@ for (const c of CASES) {
       approved_at: at(rec.decision_day, `appr-${c.key}`),
       executed_at: at(c.trade.day, `exec-${c.key}`),
     } : {}),
+    /* A WITHDRAWAL IS NOT A REJECTION.
+     *
+     * The analyst pulled this one before anybody ruled on it, so there is no
+     * outcome to record -- `status: 'cancelled'` and the note carry the whole
+     * story. Writing outcome: 'rejected' here would also claim the PM turned
+     * it down, which is a different and worse thing to say about an analyst's
+     * judgement.
+     *
+     * The database agrees: valid_outcome_at_final_stage only permits an
+     * outcome at stage 'deciding' or 'ready_to_recommend', and this one was
+     * withdrawn at 'thesis_forming'. A constraint enforcing the semantics. */
     ...(c.status === 'cancelled' ? {
-      outcome: 'rejected',
       outcome_at: at(c.withdrawn_day, `wd-${c.key}`),
       outcome_by: author,
       outcome_note: c.withdrawn_reason,
