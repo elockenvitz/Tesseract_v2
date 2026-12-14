@@ -118,3 +118,6 @@
 # 2026-12-14 run 56: the convergence proof. Run 55 wrote 38 dates_changed
 # rows because start_date moved off the clock ONCE. If the fix holds, this
 # run writes zero and the churn gate passes.
+# 2026-12-14 run 57: the NFLX corpus correction. The split claim was false
+# and is replaced by the checked conclusion; a gate now fails any seeded
+# corporate-action claim the price series does not support.
