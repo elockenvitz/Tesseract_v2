@@ -60,6 +60,20 @@
 #             pooler host, confirmed from the Supabase dashboard. Named
 #             explicitly in the request below rather than left to the default,
 #             so the value a run used is visible in the diff that fired it.
+#
+#             OUTCOME: the host was RIGHT -- the pooler found the tenant. It
+#             then failed at authentication:
+#               SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a
+#               string
+#             "must be a string" means ABSENT, not wrong, so host, port, user
+#             and route were all correct. The CLI does not apply
+#             SUPABASE_DB_PASSWORD to a --db-url connection. apply-migration.yml
+#             hit the identical wall against production on run 47873300019;
+#             its answer -- PGPASSWORD per step plus a 0600 .pgpass, neither in
+#             argv -- is now used here too.
+#
+# 2026-12-14  20261214000000  dry_run=true   fourth attempt, with the password
+#             actually reaching the client. Still changes nothing.
 
 {
   "version": "20261214000000",

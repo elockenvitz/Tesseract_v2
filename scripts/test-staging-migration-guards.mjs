@@ -109,6 +109,17 @@ const GOOD_TARGET = {
   APPROVED_POOLER_HOST: APPROVED_HOST,
   IN_POOLER_HOST: APPROVED_HOST,
   IN_POOLER_PORT: '5432',
+  /*
+   * Not a real password: a non-empty placeholder.
+   *
+   * The target step now writes a 0600 .pgpass and REFUSES when the password
+   * is empty, so without this the control case fails -- which is the step
+   * behaving correctly and the fixture being wrong. The value is never sent
+   * anywhere; the step only writes it to a file under the runner's HOME,
+   * which here is this process's HOME.
+   */
+  SUPABASE_DB_PASSWORD: 'fixture-not-a-real-password',
+  HOME: process.env.RUNNER_TEMP || process.env.TMPDIR || '/tmp',
 }
 
 try {
@@ -257,6 +268,18 @@ try {
    * host most likely to be typed here, so it gets its own assertion rather
    * than relying on "some unapproved host is refused".
    */
+  /*
+   * The empty-password refusal, exercised rather than grepped.
+   *
+   * The structural check above only proves the message is present in the file.
+   * This proves the step actually stops. Without it the run would reach the
+   * pooler and fail at authentication several steps later, with an error that
+   * blames the credential rather than its absence.
+   */
+  r = runStep(TARGET, { ...GOOD_TARGET, SUPABASE_DB_PASSWORD: '' })
+  check('REFUSES: an empty DB password, before any connection is attempted',
+    r.status !== 0 && /is empty here/.test(r.out), `exit=${r.status}`)
+
   r = runStep(TARGET, { ...GOOD_TARGET, IN_POOLER_HOST: PROD_HOST })
   check("REFUSES: production's pooler shard, which differs by one character",
     r.status !== 0 && /agreed to trust/.test(r.out), `exit=${r.status}`)
@@ -307,6 +330,40 @@ try {
   const raw = readFileSync(WF, 'utf8')
   const code = raw.replace(/#.*$/gm, '')
   check('the workflow never invokes `supabase db push`', !/db push/.test(code))
+
+  /*
+   * The password reaches the database, and never through argv.
+   *
+   * Two failure modes, opposite directions, both already hit for real:
+   *
+   *  - Absent. The CLI does not apply SUPABASE_DB_PASSWORD to a `--db-url`
+   *    connection, so a run reaches the pooler and dies at authentication
+   *    with "client password must be a string". That is what happened once the
+   *    host was corrected, and it reads like a credentials problem when it is
+   *    really a plumbing one.
+   *  - In argv. Putting it in the URL fixes authentication and leaks the
+   *    secret: an argument is visible to every other process and is captured
+   *    in logs. CLAUDE.md forbids it outright.
+   *
+   * So: every step that connects must carry PGPASSWORD, and no connection
+   * string in this file may ever contain a password field.
+   */
+  const connectSteps = raw.split(/^      - name: /m).filter((s) => /supabase migration/.test(s))
+  check('the connect-step scan found the steps that connect',
+    connectSteps.length >= 3, `${connectSteps.length} found`)
+  const missingPg = connectSteps
+    .filter((s) => !/PGPASSWORD:/.test(s))
+    .map((s) => s.split('\n')[0].trim())
+  check('every step that runs `supabase migration` carries PGPASSWORD',
+    missingPg.length === 0, missingPg.join(' | '))
+  // postgresql://user:password@host -- the colon before the @ is the tell.
+  check('no connection string in the workflow carries a password field',
+    !/postgresql:\/\/[^@\s"']*:[^@\s"']*@/.test(raw),
+    'a password in a URL becomes an argument, which is logged and world-readable')
+  check('the workflow refuses an EMPTY password before attempting to connect',
+    /SUPABASE_DB_PASSWORD is empty here[\s\S]{0,200}exit 1/.test(raw))
+  check('the password file is written 0600 and never echoed',
+    /chmod 600 "\$pgpass"/.test(raw) && !/echo[^\n]*\$SUPABASE_DB_PASSWORD/.test(raw))
 
   /*
    * No EMPTY GitHub expression anywhere in the file.
