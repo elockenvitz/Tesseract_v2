@@ -76,3 +76,5 @@
 # 2026-12-14 run 37: sharing_visibility is private|team|public, and a
 # withdrawal no longer records an outcome; the stage constraint says a
 # withdrawn idea has no ruling to report.
+# 2026-12-14 run 38: the request-to-trade back-reference is now written
+# after the trades exist. The FK is circular in both directions.
