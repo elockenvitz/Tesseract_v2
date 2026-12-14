@@ -85,3 +85,6 @@
 # relationship checks as PASS over an empty array.
 # 2026-12-14 run 41: --reset no longer touches asset_lists or its items.
 # The cascade fired the item activity trigger against a vanishing list.
+# 2026-12-14 run 42: the authorising-record check now recognises a Trade
+# Lab promotion as a second legitimate path, with a narrower check kept
+# for inbox-sourced trades so nothing is quietly excused.
