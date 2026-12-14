@@ -33,7 +33,16 @@ import { describe, expect, it } from 'vitest'
 
 import { toYahooSymbol as edgeMap } from '../../../../supabase/functions/_shared/provider-symbol'
 // The Netlify function's own copy. Importing it only defines its handler.
-import { toYahooSymbol as netlifyMap } from '../../../../netlify/functions/quote.mjs'
+/*
+ * `quote/quote.mjs`, not `quote.mjs`. Netlify names a function after its
+ * DIRECTORY when one exists, and treats the directory's other files as
+ * supporting files rather than as functions of their own. That is the only
+ * arrangement in which the type declaration can sit beside the module -- which
+ * TypeScript requires to resolve it -- without Netlify reading it as a
+ * function named `quote.d` and refusing the whole deploy. The served path is
+ * unchanged: `/.netlify/functions/quote`.
+ */
+import { toYahooSymbol as netlifyMap } from '../../../../netlify/functions/quote/quote.mjs'
 
 /** [canonical, what Yahoo must be asked for, why] */
 const CASES: Array<[string, string, string]> = [
