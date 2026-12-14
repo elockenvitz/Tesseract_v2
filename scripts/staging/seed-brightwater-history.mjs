@@ -297,6 +297,29 @@ log(`  seats: analyst, pm, cio (founder content is authored by the CIO seat)`)
 const BY_SYMBOL = new Map(assetRows.data.map((a) => [a.symbol, a]))
 const POS_BY_SYMBOL = new Map((positions.data ?? []).map((p) => [p.symbol, p]))
 
+/*
+ * Scenario ids, keyed `${asset_id}|bull|base|bear`.
+ *
+ * `scenarios` is GLOBAL reference data -- every row has a null
+ * organization_id, which is the documented no-org exception, not an
+ * oversight. 114 rows, Bull/Base/Bear for each covered asset. A case in
+ * `analyst_price_targets` points at one of these rather than carrying a
+ * `type` string, which is why the canonical store cannot be written by
+ * renaming a column on the legacy one.
+ */
+const SCENARIO_ID = new Map()
+{
+  const { data, error } = await admin
+    .from('scenarios')
+    .select('id, asset_id, name')
+    .in('name', ['Bull', 'Base', 'Bear'])
+  if (error) fail(`Could not read scenarios: ${error.message}`)
+  for (const s of data ?? []) {
+    SCENARIO_ID.set(`${s.asset_id}|${String(s.name).toLowerCase()}`, s.id)
+  }
+  log(`  scenarios: ${SCENARIO_ID.size} bull/base/bear rows available`)
+}
+
 /* Price index: symbol -> [{date, close}] sorted ascending, for an as-of
  * lookup that cannot see the future. */
 const PRICES = new Map()
@@ -543,7 +566,7 @@ const NO_RESET = new Set([
 
 const SERVER_STAMPED = new Set([
   'asset_contributions', 'asset_notes', 'theme_notes', 'quick_thoughts',
-  'themes', 'projects', 'asset_lists', 'price_targets', 'trade_queue_items',
+  'themes', 'projects', 'asset_lists', 'analyst_price_targets', 'trade_queue_items',
   /*
    * `workflows` is NOT here, deliberately.
    *
@@ -603,7 +626,10 @@ const VOCAB = {
     theme_type: ['sector', 'geography', 'strategy', 'macro', 'general'],
     lifecycle_status: ['emerging', 'active', 'playing_out', 'played_out', 'invalidated'],
   },
-  price_targets: { type: ['bull', 'base', 'bear'] },
+  /* No `type` column on the canonical store: the case name lives in
+   * `scenarios`, so the vocabulary is enforced by the SCENARIO_ID lookup
+   * failing loudly rather than by a value check here. */
+  analyst_price_targets: { timeframe_type: ['preset', 'custom'] },
   trade_queue_items: {
     action: ['buy', 'sell', 'trim', 'add'],
     /* DELIBERATELY NARROWER THAN THE ENUM.
@@ -704,7 +730,7 @@ const NUMERIC = {
   asset_list_items: ['sort_order'],
   asset_notes: ['file_size'],
   decision_requests: ['sizing_shares', 'sizing_weight'],
-  price_targets: ['price'],
+  analyst_price_targets: ['price', 'probability'],
   projects: ['board_position'],
   trade_queue_items: ['catalyst_clarity', 'priority', 'proposed_shares',
     'proposed_weight', 'research_depth', 'stop_loss', 'take_profit', 'target_price'],
@@ -1195,22 +1221,64 @@ RESEARCH.forEach((r, i) => {
     })
   })
 
-  /* Price targets: bull/base/bear, with the real close on the set date so the
-   * upside is measured against something traceable. */
+  /*
+   * Price targets go to `analyst_price_targets`, the CANONICAL case store.
+   *
+   * ── Why this moved ───────────────────────────────────────────────────
+   *
+   * This seeder used to write `price_targets`, which is the LEGACY ladder
+   * table: `asset-page-trust.test.ts` records it as inert and pending
+   * removal, its only writers (`handlePriceTargetSave` and the two mutations
+   * it reaches) are callerless, and after repointing `useScreenResults` it
+   * has no live reader at all.
+   *
+   * So 66 carefully written bull/base/bear cases across 22 names were landing
+   * in a table the product does not read. The dashboard card rendered
+   * "GOOGL is trading above every case you modelled -- above your highest
+   * case of $215" while the actual case said base 285 and bull 340, because
+   * $215 was the most the canonical store knew about.
+   *
+   * ── The shape is different, and the difference matters ───────────────
+   *
+   * There is no `type` column. A case is keyed to a row in `scenarios`
+   * (global reference data, no organization column by design) named Bull,
+   * Base or Bear, and the natural key is
+   * (organization_id, scenario_id, user_id) NULLS NOT DISTINCT -- so ONE
+   * current case per analyst per scenario, with no in-table history.
+   *
+   * That key is also what preserves attribution. The base seeder wrote 15
+   * placeholder rows (their reasoning literally ends "Hypothetical."), 13 of
+   * them as David Mitchell, who is also a narrative author -- those collide
+   * and are updated. Emily Thompson's differing GOOGL Base 185 and AMZN Bear
+   * 195 do NOT collide, so they survive untouched, and the demo keeps a real
+   * case of two analysts disagreeing about one name.
+   */
   const setDay = Math.min(base + 14, 45)
   const px = closeAsOf(r.symbol, dateOf(setDay))
   for (const type of ['bull', 'base', 'bear']) {
+    const scenarioId = SCENARIO_ID.get(`${asset.id}|${type}`)
+    if (!scenarioId) {
+      fail(`No ${type} scenario exists for ${r.symbol}. The scenario table is `
+        + 'global reference data; a missing row means the asset was never set up.')
+    }
     targetRows.push({
       id: sid('target', `${r.symbol}-${type}`),
       organization_id: ORG,
       _as: r.author,
       asset_id: asset.id,
-      type,
+      scenario_id: scenarioId,
+      user_id: WHO[r.author],
+      is_official: true,
       price: r.targets[type],
-      timeframe: '12m',
+      /* Matches the shape the base seeder and the Case editor already use.
+       * `analyst_price_targets` has no `created_by`: authorship IS `user_id`,
+       * which is also what its RLS checks (UPDATE only where
+       * auth.uid() = user_id), so the two cannot drift apart. */
+      timeframe: '12 months',
+      timeframe_type: 'preset',
+      probability: type === 'base' ? 55 : type === 'bull' ? 25 : 20,
       reasoning: `${r.valuation}  [set when ${r.symbol} closed at `
         + `${px ? px.price.toFixed(2) : 'n/a'} on ${px ? px.as_of : 'n/a'}]`,
-      created_by: author,
       created_at: at(setDay, `target-${r.symbol}-${type}`),
       updated_at: at(setDay, `target-${r.symbol}-${type}`),
     })
@@ -1282,7 +1350,20 @@ for (const [role, plan] of Object.entries(COVERAGE_PLAN)) {
 await put('asset_contributions', contribRows,
   { conflict: 'created_by,asset_id,section,organization_id', omitId: true })
 await put('asset_notes', noteRows)
-await put('price_targets', targetRows, { conflict: 'organization_id,asset_id,type', omitId: true })
+/*
+ * The canonical case store, on its natural key.
+ *
+ * (organization_id, scenario_id, user_id) is a real unique index
+ * (`analyst_price_targets_org_scenario_user_key`, NULLS NOT DISTINCT), so
+ * conflicting on it updates this analyst's current case for this scenario and
+ * leaves every other analyst's alone. Conflicting on `id` would insert a
+ * second row for the same analyst and the index would refuse it.
+ *
+ * organization_id stays out of the payload even though it names a column of
+ * the index: the target is matched AFTER the BEFORE INSERT trigger sets it.
+ */
+await put('analyst_price_targets', targetRows,
+  { conflict: 'organization_id,scenario_id,user_id', omitId: true })
 
 /* ── 11. The decision lifecycle, chain by chain ────────────────────────── */
 
@@ -2029,6 +2110,45 @@ if (!DRY_RUN && !VERIFY_ONLY) {
   }
 }
 
+/* ── 13b-v. Legacy price-target residue ────────────────────────────────── */
+
+/**
+ * Remove this org's rows from the LEGACY `price_targets` ladder table.
+ *
+ * Earlier runs of this seeder wrote 66 bull/base/bear cases here. The product
+ * does not read it: `asset-page-trust.test.ts` records it as inert and
+ * pending removal, its writers are callerless, and `useScreenResults` -- its
+ * last live reader -- now reads `analyst_price_targets` instead.
+ *
+ * ── Why DELETE and not leave them ────────────────────────────────────────
+ *
+ * Leaving them is the dual-source failure the correction exists to end. Two
+ * tables would hold a case for the same asset, disagreeing, with nothing
+ * saying which is authoritative -- exactly the state that produced
+ * "trading above every case you modelled" against a store that did not know
+ * about the bull case.
+ *
+ * ── Scoped to this organization, and only to seeded rows ────────────────
+ *
+ * Filtered on organization_id, so no other tenant's rows are touched. This
+ * is staging; production is not in scope and this seeder cannot reach it.
+ */
+let legacyTargetsRemoved = null
+if (!DRY_RUN && !VERIFY_ONLY) {
+  const { count: before, error: countErr } = await admin.from('price_targets')
+    .select('*', { count: 'exact', head: true })
+    .eq('organization_id', ORG)
+  if (countErr) fail(`Could not count legacy price targets: ${countErr.message}`)
+  legacyTargetsRemoved = before ?? 0
+  if (legacyTargetsRemoved > 0) {
+    const { error: delErr } = await admin.from('price_targets').delete()
+      .eq('organization_id', ORG)
+    if (delErr) fail(`Could not remove legacy price targets: ${delErr.message}`)
+    log(`  removed ${legacyTargetsRemoved} legacy price_targets row(s); `
+      + 'the canonical store is analyst_price_targets')
+  }
+}
+
 /* ── 13c. Trade Lab test residue ───────────────────────────────────────── */
 
 /**
@@ -2532,17 +2652,37 @@ async function verify() {
    * which asserts less but still points the reader at the comfortable
    * answer. Both were written without looking at the price series.
    *
-   * The series settles it. A split leaves a DISCONTINUITY: one day's close
-   * to the next moves by roughly the ratio. Measured across every symbol in
-   * the cache, the largest single-day move anywhere is 1.31x -- an NVDA
-   * earnings move -- so no held position has a split in the data the
-   * product prices against. Every divergence in this book is performance.
+   * v3 measured a DISCONTINUITY -- one close to the next moving by roughly
+   * the ratio -- and concluded "no held name has a split". THAT PROOF WAS
+   * ALSO INVALID, and it is the instructive one.
    *
-   * So this now computes the discontinuity rather than guessing at it, and
-   * says which it is.
+   * `_shared/chart-closes.ts` reads Yahoo chart v8's
+   * `indicators.quote[0].close`, and Yahoo BACK-ADJUSTS that series for
+   * splits. An adjusted series has no discontinuity at a split precisely
+   * because the split was adjusted away. "No discontinuity, therefore no
+   * split" is circular: the scan has no power to detect what it was asked to
+   * detect. Three versions, each more confident, none of them a proof.
+   *
+   * ── What actually certifies a P&L ────────────────────────────────────
+   *
+   * Not the absence of a split. BOTH LEGS BEING IN THE SAME MONEY.
+   *
+   * Verified on staging across all 20 positions: `portfolio_holdings.price`
+   * equals a close in `price_history_cache` for that symbol -- exactly ONE
+   * matching date each, and all 20 are quarter ends. The mark is the latest
+   * close from the same table, same symbol, same provider, same adjustment
+   * convention.
+   *
+   * So a split, IF one occurred, is adjusted out of both legs identically
+   * and cannot create or mask an artifact. That holds without knowing
+   * whether a split happened, which is why it is a proof and the scan was
+   * not.
+   *
+   * The jump is still computed and still printed, because a large move is
+   * worth a reader's eye. It is reported as a MEASUREMENT and never as a
+   * verdict about corporate actions.
    */
-  /* PRICES is already symbol -> rows sorted ascending by date, which is
-   * exactly what a discontinuity scan needs. */
+  /* PRICES is already symbol -> rows sorted ascending by date. */
   const jumpBySymbol = new Map()
   for (const [sym, series] of PRICES) {
     let worst = 1
@@ -2555,10 +2695,9 @@ async function verify() {
     jumpBySymbol.set(sym, worst)
   }
 
-  /* 1.6x: comfortably above the largest genuine single-day move observed
-   * (1.31x) and comfortably below the smallest split ratio that matters
-   * (2:1). Nothing real sits between them. */
-  const SPLIT_THRESHOLD = 1.6
+  /* Retained only to flag a move worth a human glance. NOT a split test:
+   * see the note above for why a discontinuity scan cannot be one. */
+  const NOTABLE_MOVE = 1.6
 
   log('')
   log(`Cost / mark divergences over the band: ${suspectBasis.length}`)
@@ -2566,13 +2705,12 @@ async function verify() {
     const cost = Number(p.cost_basis)
     const mark = Number(p.price)
     const jump = jumpBySymbol.get(p.symbol) ?? 0
-    const explained = jump > SPLIT_THRESHOLD
     log(`  ${String(p.symbol).padEnd(6)} cost ${cost.toFixed(2)} vs mark ${mark.toFixed(2)} `
-      + `(${((mark / cost - 1) * 100).toFixed(0)}%), biggest 1-day move ${jump.toFixed(2)}x — `
-      + (explained
-        ? 'a corporate action IS present in the series'
-        : 'no discontinuity in the series: this is REAL performance'))
+      + `(${((mark / cost - 1) * 100).toFixed(0)}%), biggest 1-day move ${jump.toFixed(2)}x`
+      + (jump > NOTABLE_MOVE ? ' — large move, worth a look' : ''))
   }
+  log('  basis: cost and mark both come from price_history_cache for the same')
+  log('  symbol, so they are in the same money whether or not a split occurred.')
 
   /*
    * ── The gate that would have caught the NFLX error ──────────────────
@@ -2585,10 +2723,21 @@ async function verify() {
    * it, because the rows were perfectly consistent with each other and
    * wrong about the world.
    *
-   * This fails the run if any seeded text claims a corporate action for a
-   * symbol whose own price series contains no discontinuity. It reads the
-   * narrative modules rather than the database, because the claim is made in
-   * the source and the database only carries it.
+   * ── What this gate may and may not assert ────────────────────────────
+   *
+   * It may NOT assert that a symbol has no split. The series is Yahoo's
+   * split-adjusted `quote.close`, so it cannot answer that question at all.
+   * An earlier version of this gate did exactly that and was unsound.
+   *
+   * What it asserts instead: seeded text must not claim a corporate action
+   * EXPLAINS AWAY a cost/mark divergence, because that claim is
+   * unverifiable from the data the seeder has and was wrong the one time it
+   * was made. A narrative is free to discuss a split as a hypothesis, or to
+   * record one that provider records confirm -- it may not use one to
+   * reclassify a loss.
+   *
+   * It reads the narrative modules rather than the database, because the
+   * claim is made in the source and the database only carries it.
    */
   /*
    * Narrow on purpose. A first version matched the bare word "split" and
@@ -2620,11 +2769,117 @@ async function verify() {
     /* A claim is only a problem if it says the action EXPLAINS the number.
      * Saying "no split in the series" is the correction, not the defect. */
     if (/no (discontinuity|split)|is real|ARE losses|not a split/i.test(text)) continue
-    const jump = jumpBySymbol.get(r.symbol) ?? 0
-    if (jump <= SPLIT_THRESHOLD) claimed.push(`${r.symbol} (biggest move ${jump.toFixed(2)}x)`)
+    /* No price-series test here, deliberately. The series cannot confirm or
+     * refute a split, so ANY surviving explain-away claim is unverifiable
+     * and fails. */
+    claimed.push(r.symbol)
   }
-  check('no research claims a corporate action the price series does not show',
-    RESEARCH.length, claimed, 'assert a split that is not in the data')
+  check('no research explains a divergence away with a corporate action',
+    RESEARCH.length, claimed, 'claim a corporate action the seeder cannot verify')
+
+  /*
+   * ── The sound invariant: both legs in the same money ─────────────────
+   *
+   * This is the check that actually certifies the reported P&L, and the one
+   * the discontinuity scan was a bad substitute for.
+   *
+   * A position's cost must be a close that exists in `price_history_cache`
+   * for that same symbol. When it is, cost and mark are drawn from one
+   * provider series on one adjustment convention, so they are comparable --
+   * whether or not a corporate action occurred, because an adjustment
+   * applies to both legs identically.
+   *
+   * A cost that matches NO close in the series is the real danger: it came
+   * from somewhere else, on an unknown basis, and multiplying it against
+   * this series' mark produces a number in no particular money.
+   */
+  /* ── This check needs its OWN read, and that is the whole trap ──────
+   *
+   * `PRICES` is deliberately windowed: WINDOW_START is the first working day
+   * minus ten, so an as-of lookup on day 1 can reach the previous close.
+   * Every cost basis in this book was struck at a QUARTER END between
+   * 2024-12-31 and 2026-09-30 -- all of them before that window opens.
+   *
+   * Running this check against `PRICES` therefore reports 20 of 20
+   * off-basis: a total failure that looks like a catastrophic data defect
+   * and is purely an artifact of the window. I wrote it that way first.
+   * A gate whose failure mode is "always fails" gets muted, and a muted
+   * gate is worse than no gate.
+   *
+   * So it reads the full series for held symbols, unbounded by date. Closes
+   * only -- no dates needed, because the question is "does this cost appear
+   * in this symbol's series at all", not "on which day". */
+  const heldSymbols = [...new Set((positions.data ?? []).map((p) => p.symbol).filter(Boolean))]
+  const CLOSES_BY_SYMBOL = new Map()
+  if (heldSymbols.length) {
+    const PAGE = 1000
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await admin
+        .from('price_history_cache')
+        .select('symbol, close')
+        .in('symbol', heldSymbols)
+        .order('symbol', { ascending: true })
+        .range(from, from + PAGE - 1)
+      if (error) fail(`Could not read the full close series: ${error.message}`)
+      for (const row of data ?? []) {
+        if (!CLOSES_BY_SYMBOL.has(row.symbol)) CLOSES_BY_SYMBOL.set(row.symbol, [])
+        CLOSES_BY_SYMBOL.get(row.symbol).push(Number(row.close))
+      }
+      if ((data?.length ?? 0) < PAGE) break
+    }
+  }
+
+  const offBasis = []
+  let basisSubjects = 0
+  for (const p of positions.data ?? []) {
+    const cost = Number(p.cost_basis)
+    if (!(cost > 0)) continue
+    basisSubjects += 1
+    const closes = CLOSES_BY_SYMBOL.get(p.symbol) ?? []
+    if (!closes.some((c) => Math.abs(c - cost) < 0.005)) offBasis.push(p.symbol)
+  }
+  check('every cost basis is a close from the same price series as the mark',
+    basisSubjects, offBasis, 'sit on a basis the mark cannot be compared to')
+
+  /*
+   * ── The cases must be in the store the product reads ─────────────────
+   *
+   * This is the gate for the defect that started this: 66 cases written to a
+   * table nothing reads, while the dashboard said "above every case you
+   * modelled" from a store that held only a $215 base.
+   *
+   * It asserts on the CANONICAL table, per research name, because that is
+   * the thing the user sees. Counting rows in the legacy table -- or in
+   * either table without saying which -- is how the problem went unnoticed
+   * for 66 rows.
+   */
+  const canonical = must('canonical price targets', await admin
+    .from('analyst_price_targets')
+    .select('asset_id, price, scenario_id, user_id')
+    .eq('organization_id', ORG))
+  const canonicalByAsset = new Map()
+  for (const row of canonical.data ?? []) {
+    if (!canonicalByAsset.has(row.asset_id)) canonicalByAsset.set(row.asset_id, 0)
+    canonicalByAsset.set(row.asset_id, canonicalByAsset.get(row.asset_id) + 1)
+  }
+  const missingCases = []
+  for (const r of RESEARCH) {
+    const asset = BY_SYMBOL.get(r.symbol)
+    if (!asset) continue
+    if ((canonicalByAsset.get(asset.id) ?? 0) < 3) missingCases.push(r.symbol)
+  }
+  check('every researched name has its cases in the store the product reads',
+    RESEARCH.length, missingCases, 'have fewer than three cases in analyst_price_targets')
+
+  /* The legacy ladder must stay empty for this org. If a future change
+   * starts writing it again, an asset's targets acquire two incompatible
+   * homes -- the exact state `asset-page-trust.test.ts` guards against on the
+   * frontend, asserted here against the data. */
+  const legacyLeft = must('legacy price targets', await admin
+    .from('price_targets').select('id').eq('organization_id', ORG))
+  check('the legacy price_targets ladder holds nothing for this org',
+    1, (legacyLeft.data ?? []).map((r) => r.id),
+    'rows remain in a table no surface reads')
 
   log('')
   log('Relationship and reconciliation checks:')

@@ -112,13 +112,52 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
   })
 
   const { data: priceTargets = [] } = useQuery({
-    queryKey: ['screen-price-targets'],
+    /* Org-scoped in the key because the canonical store IS org-scoped (the
+     * legacy table's rows were too, but this query had no org in its key and
+     * would have served one org's targets to the next). */
+    queryKey: ['screen-price-targets', currentOrgId],
     queryFn: async () => {
+      /*
+       * ── Repointed from `price_targets` to the canonical store ─────────
+       *
+       * An asset's cases live in `analyst_price_targets`. That is where the
+       * dashboard signal cards, the list row signals, the Asset Workspace,
+       * the mobile lenses, Ideas, Capture and the outcome history chart all
+       * read, and `asset-page-trust.test.ts` records `price_targets` as the
+       * LEGACY ladder table, inert and pending removal -- its only writers,
+       * `handlePriceTargetSave` and the two mutations it reaches, are
+       * callerless.
+       *
+       * This query was the last live reader of the legacy table, so screening
+       * criteria were computed from a second, frozen set of targets while
+       * every other surface read the real ones. Two stores, two answers to
+       * "what is the case", and the screen quietly used the stale one.
+       *
+       * The case name comes from `scenarios` (global reference data, no
+       * organization column by design) rather than a `type` column, so it is
+       * read through an embedded `!inner` join and lowercased below. No
+       * expression goes in `select` -- PostgREST truncates computed columns.
+       */
       const { data, error } = await supabase
-        .from('price_targets')
-        .select('asset_id, type, price')
+        .from('analyst_price_targets')
+        .select('asset_id, price, scenarios!inner(name)')
       if (error) throw error
-      return (data ?? []) as PriceTargetRow[]
+      return (data ?? []).flatMap((row) => {
+        const name = String(
+          (row as { scenarios?: { name?: unknown } }).scenarios?.name ?? '',
+        ).toLowerCase()
+        /* Only the three case names screen. Anything else is a scenario this
+         * screen has no criterion for, and inventing one would be worse than
+         * omitting it. */
+        if (name !== 'bull' && name !== 'base' && name !== 'bear') return []
+        const price = Number((row as { price?: unknown }).price)
+        if (!Number.isFinite(price)) return []
+        return [{
+          asset_id: String((row as { asset_id?: unknown }).asset_id),
+          type: name as PriceTargetRow['type'],
+          price,
+        }]
+      }) as PriceTargetRow[]
     },
     enabled,
     staleTime: 60_000
