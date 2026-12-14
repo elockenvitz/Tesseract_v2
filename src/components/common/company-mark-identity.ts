@@ -48,22 +48,60 @@ export function markPaletteIndex(seed: string): number {
   return Math.abs(h) % MARK_PALETTE.length
 }
 
+/** The most characters the mark will draw. Four fits every US ticker. */
+export const MARK_MAX_CHARS = 4
+
 /**
- * One or two characters, and never a slice of punctuation.
+ * The ticker, not a two-letter slice of it.
  *
- * Tickers carry suffixes and separators — `BRK.B`, `RDS-A`, `0700.HK`. The
- * monogram takes letters and digits from the start of the first segment, so
- * `BRK.B` reads `BR` rather than `BR` or `B.` depending on where the dot
- * fell. Falls back to the company name when there is no symbol at all.
+ * ── Why this changed ──────────────────────────────────────────────────────
+ *
+ * It used to take the first two characters, so AAPL drew `AA`, NVDA drew
+ * `NV` and AMZN drew `AM`. On a buy-side screen that is close to useless:
+ * `AA` is Alcoa's actual ticker, and a reader scanning a list has to decode
+ * the abbreviation of a symbol that was already the short form of the name.
+ *
+ * In this product the ticker IS the recognisable mark. Analysts speak in
+ * tickers, the search box takes tickers, and four characters covers every US
+ * listing, so the mark now draws the whole symbol and the caller scales the
+ * type to fit. A monogram is what you fall back to when you have a NAME; a
+ * ticker needs no monogram.
+ *
+ * Suffixes and separators still get trimmed — `BRK.B` draws `BRK`,
+ * `0700.HK` draws `0700` — because the segment after the dot is an exchange
+ * or share-class qualifier, not part of what identifies the company at a
+ * glance. The full symbol stays in the accessible label either way.
+ *
+ * Only when there is no symbol at all does this fall back to initials from
+ * the company name, which is the one case where two letters is the right
+ * answer.
  */
 export function monogramFor(symbol?: string | null, name?: string | null): string {
   const ticker = (symbol ?? '').trim().toUpperCase()
   const head = ticker.split(/[.\-/ ]/)[0]?.replace(/[^A-Z0-9]/g, '') ?? ''
-  if (head.length >= 2) return head.slice(0, 2)
-  if (head.length === 1) return head
+  if (head.length >= 1) return head.slice(0, MARK_MAX_CHARS)
 
   const words = (name ?? '').trim().toUpperCase().split(/\s+/).filter(Boolean)
   if (words.length >= 2) return (words[0][0] ?? '') + (words[1][0] ?? '')
   if (words.length === 1) return words[0].slice(0, 2)
   return '—'
+}
+
+/**
+ * Type size for a mark of `length` characters, as a Tailwind class.
+ *
+ * The box is fixed — see `CompanyMark` for why a results list must not
+ * reflow — so a four-character ticker has to shrink into the same square a
+ * one-character ticker sits in. Returned as a class rather than a style so
+ * it survives the same build pipeline as the rest of the component.
+ */
+export function markTextClass(length: number, size: 'sm' | 'md' | 'lg'): string {
+  const scale = {
+    sm: ['text-[10px]', 'text-[10px]', 'text-[8px]', 'text-[7px]'],
+    md: ['text-xs', 'text-xs', 'text-[10px]', 'text-[9px]'],
+    lg: ['text-sm', 'text-sm', 'text-xs', 'text-[10px]'],
+  }[size]
+  // 1-2 chars keep the base size; 3 and 4 step down once and twice.
+  const i = Math.min(Math.max(length, 1), MARK_MAX_CHARS) - 1
+  return scale[i] ?? scale[0]
 }
