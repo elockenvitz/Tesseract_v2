@@ -171,7 +171,11 @@ const { data: orgRow, error: orgErr } = await admin
   .from('organizations').select('id, name, slug').eq('slug', TARGET_SLUG).single()
 if (orgErr || !orgRow) fail(`Could not resolve ${TARGET_SLUG}: ${orgErr?.message ?? 'not found'}`)
 const ORG = orgRow.id
-const orgGuard = makeOrgGuard([ORG])
+// The ROW, not the bare id: makeOrgGuard re-checks the slug against the
+// frozen allowlist itself rather than trusting the resolution above. Passing
+// an id alone makes the guard resolve nothing and refuse to construct, which
+// is the correct failure and is how this was caught.
+const orgGuard = makeOrgGuard([orgRow])
 log(`  tenant: ${orgRow.name} (${ORG})`)
 
 /* ── 4. Read the base the simulation attaches to ───────────────────────── */
