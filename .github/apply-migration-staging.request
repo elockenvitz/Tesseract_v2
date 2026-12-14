@@ -125,6 +125,23 @@
 #             declared versions are absent from the ledger, the ~300 other
 #             unrecorded versions are reported and ignored, and nothing is
 #             applied.
+#
+#             OUTCOME: PASSED. Run 49338207958.
+#               Pending per the CLI: 307 version(s)
+#               Declared by request: 20261214000000 20261214010000 20261214020000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-14  the three security migrations  dry_run=FALSE   THE REAL APPLY.
+#             Staging only. Each file runs in its own transaction with
+#             ON_ERROR_STOP, and its ledger row is written only after the DDL
+#             commits. The verify step then reads the history back and refuses
+#             to report success if any declared version is missing or if any
+#             version OUTSIDE the declared set became newly recorded.
+#
+#             Authorised for staging. Production is explicitly NOT authorised
+#             and is a different workflow (release-manifest.yml) with its own
+#             frozen manifest and required reviewers.
 
 {
   "version": "20261214000000",
@@ -136,5 +153,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
