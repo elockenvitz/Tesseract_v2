@@ -2239,7 +2239,13 @@ async function verify() {
   const promptRows = must('prompts', await admin
     .from('quick_thoughts').select('id, created_by, tags')
     .eq('organization_id', ORG).eq('idea_type', 'prompt')).data ?? []
-  const promptsMine = promptRows.filter((p) => ownedIds.has(p.id))
+  /* Scoped by RECOMPUTING the writer's ids, not by ownedIds -- which holds
+   * only the decision chain, so filtering prompts on it matched nothing and
+   * both checks reported EMPTY over twenty rows that exist. The derived id
+   * is the writer's own identity for these rows, so deriving it again is
+   * the exact scope. */
+  const myPromptIds = new Set(PROMPTS.map((p, i) => sid('prompt', `${p.day}-${p.author}-${i}`)))
+  const promptsMine = promptRows.filter((p) => myPromptIds.has(p.id))
   check('every seeded prompt names an assignee', promptsMine.length,
     promptsMine.filter((p) => !(p.tags ?? []).some((t) => t.startsWith('assignee:'))),
     'with nobody on the hook')
