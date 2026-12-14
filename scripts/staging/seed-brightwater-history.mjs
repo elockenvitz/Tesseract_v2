@@ -974,9 +974,31 @@ for (const [role, plan] of Object.entries(COVERAGE_PLAN)) {
   }
 }
 
-await put('asset_contributions', contribRows)
+/*
+ * These three upsert on their NATURAL key, not on id.
+ *
+ * Each carries a unique index over real-world columns, and the base seeder
+ * has already written rows that satisfy them with different ids:
+ *
+ *   asset_contributions  (created_by, asset_id, section, organization_id)
+ *   price_targets        (organization_id, asset_id, type)
+ *   asset_lists          (name, created_by)
+ *
+ * Conflicting on id therefore inserts a second row for the same real thing
+ * and the index refuses it -- "duplicate key value violates unique
+ * constraint unique_user_asset_section_org", which is what the previous
+ * apply hit. Conflicting on the natural key updates the row that is already
+ * there, which is the intended behaviour: this research supersedes the thin
+ * placeholder the base seeder wrote for the same analyst and section.
+ *
+ * organization_id stays out of the payload even where it is in the conflict
+ * target. The target names columns of the index, which PostgreSQL matches
+ * against the row AFTER the BEFORE INSERT trigger has set it.
+ */
+await put('asset_contributions', contribRows,
+  { conflict: 'created_by,asset_id,section,organization_id' })
 await put('asset_notes', noteRows)
-await put('price_targets', targetRows)
+await put('price_targets', targetRows, { conflict: 'organization_id,asset_id,type' })
 
 /* ── 11. The decision lifecycle, chain by chain ────────────────────────── */
 
@@ -1253,7 +1275,7 @@ LISTS.forEach((l, i) => {
     })
   })
 })
-await put('asset_lists', listRows)
+await put('asset_lists', listRows, { conflict: 'name,created_by' })
 await putChild('asset_list_items', listItemRows, 'list_id')
 
 /* ── 13. Projects ──────────────────────────────────────────────────────── */
