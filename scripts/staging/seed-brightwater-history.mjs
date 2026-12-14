@@ -1099,6 +1099,25 @@ PROMPTS.forEach((p, i) => {
     // rather than a remark.
     date_type: 'revisit',
     revisit_date: dateOf(Math.min(p.day + 10, 45)),
+    /*
+     * THE ASSIGNEE IS A TAG, and without it half the feature is dead.
+     *
+     * The narrative has carried an `assignee` on every Prompt from the
+     * start; the seeder simply never wrote it. The Prompts surface reads
+     * in two branches -- prompts you wrote, and prompts somebody else
+     * wrote and tagged `assignee:<you>` -- and the dashboard badge counts
+     * only the second. With no tags anywhere, that branch returned nothing
+     * for every seat and the badge read zero, so a reviewer would have seen
+     * twenty Prompts and no sign that a Prompt is something somebody OWES
+     * an answer to. That obligation is the whole point of the type.
+     *
+     * A third of them are closed, so the `status:closed` exclusion in both
+     * queries is exercised by rows rather than only by the filter.
+     */
+    tags: [
+      `assignee:${WHO[p.assignee]}`,
+      ...(i % 3 === 2 ? ['status:closed'] : []),
+    ],
     created_at: at(p.day, `prompt-${i}`, 10),
     updated_at: at(p.day, `prompt-${i}`, 10),
   })
@@ -1904,6 +1923,50 @@ if (!DRY_RUN && !VERIFY_ONLY && DUPLICATE_TEMPLATES.length) {
   }
 }
 
+/* ── 13b-iii. Normalise the base seeder's legacy pipeline stages ───────── */
+
+/*
+ * Five ideas sit on a legacy stage, and they are not this simulation's.
+ *
+ * The base seeder writes `idea`, `discussing` and `deep_research` -- labels
+ * from two older vocabularies that the enum still accepts and the pipeline
+ * has no column for. The application maps them at read time via
+ * LEGACY_STAGE_MAP, so they are not invisible; they are worse than
+ * invisible. Two screens that normalise differently disagree about the same
+ * idea, and the pipeline's own stage counts do not add up to the number of
+ * ideas in the org.
+ *
+ * This rewrites those five values to the canonical stage the application
+ * would have displayed anyway, using the SAME map. It changes what the
+ * column says, not what any screen shows -- which is the point: the
+ * database and the screen now agree.
+ */
+if (!DRY_RUN && !VERIFY_ONLY) {
+  const { data: legacyIdeas, error: legacyErr } = await admin
+    .from('trade_queue_items').select('id, stage').eq('organization_id', ORG)
+    .not('stage', 'in', '("exploring","researching","developing","ready_to_recommend")')
+  if (legacyErr) fail(`Could not read legacy-stage ideas: ${legacyErr.message}`)
+
+  const byTarget = new Map()
+  for (const row of legacyIdeas ?? []) {
+    const target = CANONICAL_STAGE[row.stage]
+    if (!target) {
+      log(`  WARNING: idea ${row.id} is on stage '${row.stage}', which has no `
+        + 'canonical mapping — left alone rather than guessed at')
+      continue
+    }
+    if (!byTarget.has(target)) byTarget.set(target, [])
+    byTarget.get(target).push(row.id)
+  }
+
+  for (const [target, ids] of byTarget) {
+    const { error: upErr } = await admin.from('trade_queue_items')
+      .update({ stage: target }).in('id', ids)
+    if (upErr) fail(`Could not normalise stage to ${target}: ${upErr.message}`)
+    log(`  normalised ${ids.length} idea(s) to '${target}'`)
+  }
+}
+
 /* ── 13c. Trade Lab test residue ───────────────────────────────────────── */
 
 /**
@@ -2154,6 +2217,41 @@ async function verify() {
   const stagedMine = staged.filter((i) => ownedIds.has(i.id))
   check('every seeded idea uses a canonical pipeline stage', stagedMine.length,
     stagedMine.filter((i) => !CANON.has(i.stage)), 'on a legacy stage')
+
+  /*
+   * SCOPED TO THE ORG, NOT TO MY ROWS -- and that distinction is why the
+   * previous version missed this.
+   *
+   * "Every SEEDED idea is canonical" passed on 31 rows while five of the
+   * base seeder's sat on legacy stages beside them. A reviewer opening the
+   * pipeline sees one board, not two datasets, so the property that matters
+   * is about the ORG's ideas. Checking only my own rows is checking that I
+   * did my half right, which is not the same as the screen being right.
+   */
+  check('no idea in the org is on a legacy stage', staged.length,
+    staged.filter((i) => !CANON.has(i.stage)), 'on a legacy stage')
+
+  /*
+   * The Prompts surface reads in two branches and the dashboard badge
+   * counts only the second: prompts somebody ELSE wrote and tagged to you.
+   * Untagged prompts make that branch, and the badge, permanently empty.
+   */
+  const promptRows = must('prompts', await admin
+    .from('quick_thoughts').select('id, created_by, tags')
+    .eq('organization_id', ORG).eq('idea_type', 'prompt')).data ?? []
+  const promptsMine = promptRows.filter((p) => ownedIds.has(p.id))
+  check('every seeded prompt names an assignee', promptsMine.length,
+    promptsMine.filter((p) => !(p.tags ?? []).some((t) => t.startsWith('assignee:'))),
+    'with nobody on the hook')
+
+  /* The badge branch needs rows where the assignee is NOT the author. If
+   * every prompt were self-assigned the tag would exist and the badge would
+   * still read zero. */
+  const delegated = promptsMine.filter((p) => (p.tags ?? [])
+    .some((t) => t.startsWith('assignee:') && t.slice(9) !== p.created_by))
+  check('some prompts are assigned to someone other than their author',
+    delegated.length ? delegated.length : 0, delegated.length ? [] : ['none'],
+    'so the dashboard badge would read zero')
 
   /* ── Processes ─────────────────────────────────────────────────────────
    * The requirement label lives in workflow_checklist_templates keyed to the
