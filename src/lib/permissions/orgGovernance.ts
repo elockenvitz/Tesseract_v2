@@ -57,6 +57,50 @@ export interface OrgPermissions {
   isInvestmentOnly: boolean
 }
 
+// ─── user_type normalization ────────────────────────────────────────────
+
+/**
+ * Collapses every spelling of a user type the database can hold to one token.
+ *
+ * TWO columns are called `user_type`, and they do NOT agree on casing. Both
+ * are CHECK-constrained, so these lists are the complete set of values either
+ * can hold -- not a guess:
+ *
+ *   user_profile_extended.user_type  'investor' | 'operations' | 'compliance'
+ *     -- users_profile lowercase; this is the column that reaches this
+ *     function, via organization_members_v's `profile_user_type` alias.
+ *
+ *   users.user_type                  'Investor' | 'Operations' | 'Compliance'
+ *     -- capitalised. SetupWizard writes it alongside the profile row.
+ *
+ * This resolver previously tested `user_type === 'ops'`, which NEITHER column
+ * can produce. The effect was not a dead branch but a misclassification: an
+ * Operations user arrived as 'operations', matched no branch, and -- because
+ * the legacy array fallback fires only when user_type is null -- fell through
+ * to INVESTMENT and silently lost the whole governance interface.
+ *
+ * 'compliance' matched by luck, so Compliance worked and Operations did not.
+ *
+ * The unit tests agreed with the bug: they passed `user_type: 'ops'` and went
+ * green, asserting a value that cannot exist. They now enumerate the values
+ * the CHECK constraints actually allow.
+ *
+ * 'ops' is still accepted. Nothing can emit it today, but it is the spelling
+ * the rest of the codebase reaches for, and silently ignoring it is how this
+ * defect happened in the first place.
+ */
+function normalizeUserType(value: string | null | undefined): string | null {
+  if (value == null) return null
+  const v = value.trim().toLowerCase()
+  // '' is deliberately NOT collapsed to null. An existing test asserts that an
+  // empty user_type suppresses the legacy array fallback, and both CHECK
+  // constraints reject '', so the case is unreachable from the database --
+  // not worth inverting documented behaviour over.
+  if (v === 'ops' || v === 'operations') return 'operations'
+  if (v === 'compliance') return 'compliance'
+  return v
+}
+
 // ─── Role resolution ────────────────────────────────────────────────────
 
 /**
@@ -64,8 +108,8 @@ export interface OrgPermissions {
  *
  * Priority:
  *   1. isOrgAdmin → ORG_ADMIN
- *   2. user_type === 'ops' → OPS
- *   3. user_type === 'compliance' → COMPLIANCE
+ *   2. user_type resolves to operations → OPS
+ *   3. user_type resolves to compliance → COMPLIANCE
  *   4. Legacy fallback (user_type is null/undefined):
  *      - ops_departments non-empty → OPS
  *      - compliance_areas non-empty → COMPLIANCE
@@ -80,13 +124,14 @@ export function resolveOrgRole(input: OrgPermissionInput): OrgRole {
 
   // 2–3. Profile-based role detection
   if (profile) {
-    const userType = profile.user_type
+    const userType = normalizeUserType(profile.user_type)
 
-    if (userType === 'ops') return 'OPS'
+    if (userType === 'operations') return 'OPS'
     if (userType === 'compliance') return 'COMPLIANCE'
 
     // 4. Legacy fallback — ONLY when user_type is null/undefined.
     //    If user_type is set (e.g. 'analyst'), arrays do NOT override it.
+    //    Unchanged by this fix, including for '' (see normalizeUserType).
     if (userType == null) {
       if (profile.ops_departments && profile.ops_departments.length > 0) return 'OPS'
       if (profile.compliance_areas && profile.compliance_areas.length > 0) return 'COMPLIANCE'
