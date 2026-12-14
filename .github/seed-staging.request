@@ -93,3 +93,6 @@
 # 2026-12-14 run 44: trade_queue_items.origin_metadata now carries the
 # illustrative marker. It was {} on all 36 rows while every other table
 # carried it, and a check now fails the run if a seeded idea is unmarked.
+# 2026-12-14 run 45: processes populated (13 stages, 36 requirements, 19
+# instances), research expanded to 22 names, legacy pipeline stages mapped
+# to the canonical four, Trade Lab residue removed.
