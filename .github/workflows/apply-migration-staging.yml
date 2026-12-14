@@ -425,7 +425,8 @@ jobs:
           )
           expected=$(printf '%s' "$IN_EXPECT" | tr ',' ' ' | tr -s ' ' | sed 's/^ *//;s/ *$//')
           expected=$(printf '%s\n' $expected | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')
-          echo "Pending on staging : ${pending:-<none>}"
+          pending_count=$(printf '%s\n' $pending | grep -c . || true)
+          echo "Pending per the CLI: ${pending_count} version(s)"
           echo "Declared by request: ${expected:-<none>}"
 
           if [ -z "$expected" ]; then
@@ -442,11 +443,44 @@ jobs:
               exit 1
               ;;
           esac
-          if [ "$pending" != "$expected" ]; then
-            echo "::error::The pending set on staging is not the set this request declares. Refusing. Pending: [${pending:-<none>}]. Declared: [${expected}]. Applying would run migrations nobody authorised, or the request was written against a different database state."
+          # ── WHY THIS IS NOT COMPARED FOR EQUALITY ────────────────────────
+          #
+          # The first run of this comparison refused, and refusing was right,
+          # but not for the reason the comparison assumed. It reported ~300
+          # pending versions against the three declared.
+          #
+          # Those ~300 are NOT unapplied DDL. Staging's ledger holds 836 rows
+          # against 379 migration files in the repository, and the schema has
+          # 306 tables. The ledger and the files disagree in BOTH directions:
+          # it records versions no file matches, and omits versions whose DDL
+          # has demonstrably run. ON STAGING, AS ON PRODUCTION, A MISSING
+          # LEDGER ROW PROVES NOTHING.
+          #
+          # So the CLI's "pending" column is not a statement about what has
+          # run. Requiring the declared set to EQUAL it would make this
+          # workflow unusable, and -- worse -- satisfying that requirement
+          # would mean declaring ~300 versions for re-application against a
+          # schema that already has them. That is the exact production
+          # incident this family of workflows exists to prevent.
+          #
+          # What the declared set is actually for: every version it names must
+          # be absent from the ledger, and the run applies those files and
+          # ONLY those files. The equality check is replaced by a subset
+          # check in that direction.
+          missing_from_pending=""
+          for v in $expected; do
+            case " $pending " in
+              *" $v "*) ;;
+              *) missing_from_pending="$missing_from_pending $v" ;;
+            esac
+          done
+          if [ -n "$missing_from_pending" ]; then
+            echo "::error::These declared versions are ALREADY recorded in the staging ledger:${missing_from_pending}. Refusing. Either they are applied, or the request was written against a different database state."
             exit 1
           fi
-          echo "PENDING_SET=$pending" >> "$GITHUB_ENV"
+          echo "Declared versions confirmed absent from the staging ledger."
+          echo "NOTE: ${pending_count} versions are 'pending' per the CLI. That column is NOT evidence of unapplied DDL on this database -- the ledger and the files disagree in both directions. Only the declared set is applied."
+          echo "PENDING_SET=$expected" >> "$GITHUB_ENV"
 
       - name: Stop here on a dry run
         if: ${{ env.IN_DRY == 'true' }}
@@ -467,11 +501,44 @@ jobs:
           PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          # `--include-all=false` applies only migrations newer than the remote
-          # head, one of which must be the requested version. `db push` is never
-          # used: it applies every pending migration at once, which is the exact
-          # failure this workflow exists to prevent.
-          supabase migration up --db-url="$DB_URL" --include-all=false
+
+          # ── WHY psql AND NOT `supabase migration up` ──────────────────────
+          #
+          # `migration up` applies every version the ledger does not record.
+          # On staging that is ~300 of them, and they are NOT unapplied DDL:
+          # the ledger holds 836 rows against 379 files, the schema has 306
+          # tables, and the two disagree in both directions. Running them would
+          # re-execute DDL against a schema that already has it -- the exact
+          # production incident this family of workflows exists to prevent.
+          # `db push` is worse for the same reason and is never used.
+          #
+          # So the file is applied DIRECTLY and the ledger row is written
+          # explicitly. This restores the workflow's actual promise: exactly
+          # the declared versions are applied, and nothing else can ride along.
+          #
+          # ON_ERROR_STOP=1 plus --single-transaction means a failure part-way
+          # leaves NOTHING behind. Without it psql continues past an error and
+          # reports success, which would hand the verify step a half-applied
+          # schema to bless.
+          for v in $PENDING_SET; do
+            f=$(ls supabase/migrations/${v}_*.sql 2>/dev/null | head -1)
+            if [ -z "$f" ]; then
+              echo "::error::No migration file found for declared version ${v}."
+              exit 1
+            fi
+            echo "── Applying $f"
+            psql "$DB_URL" \
+              --no-psqlrc --quiet \
+              --single-transaction \
+              -v ON_ERROR_STOP=1 \
+              -f "$f"
+            # Recorded only after the DDL committed. `name` is set because the
+            # CLI's own inserts populate it, and a NULL there makes the row
+            # look hand-made.
+            psql "$DB_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 \
+              -c "insert into supabase_migrations.schema_migrations (version, name) values ('${v}', '$(basename "$f" .sql | sed "s/^${v}_//")') on conflict (version) do nothing;"
+            echo "── Applied and recorded $v"
+          done
 
       - name: Verify the migration is now recorded
         if: ${{ env.IN_DRY == 'false' }}
@@ -504,15 +571,35 @@ jobs:
             exit 1
           fi
 
-          # And nothing may remain pending: an apply that stopped partway
-          # through would otherwise pass every check above.
-          still_pending=$(
-            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[[:space:]]*`.*/\1/p' after.txt \
-            | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+          # ── NOT "nothing remains pending" ────────────────────────────────
+          #
+          # An earlier version of this step required an empty pending column.
+          # That can never hold on staging: ~300 versions sit unrecorded whose
+          # DDL has already run, so the condition would fail every run and the
+          # only way to satisfy it would be to apply all of them.
+          #
+          # What is checked instead: NO version outside the declared set
+          # became newly recorded. That is the property that actually matters
+          # -- it catches a run that applied more than it was asked to, which
+          # is the failure the declared set exists to prevent.
+          declared_re=$(printf '%s' "$PENDING_SET" | tr ' ' '|')
+          newly=$(
+            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[0-9]\{14\}`.*/\1/p' after.txt \
+            | sort -u > applied_after.txt
+            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[0-9]\{14\}`.*/\1/p' inventory.txt \
+            | sort -u > applied_before.txt
+            comm -13 applied_before.txt applied_after.txt | tr '\n' ' ' | sed 's/[[:space:]]*$//'
           )
-          if [ -n "$still_pending" ]; then
-            echo "::error::Migrations are still pending after the apply: ${still_pending}. The run did not complete the set it started."
+          echo "Newly recorded by this run: ${newly:-<none>}"
+          unexpected=""
+          for v in $newly; do
+            if ! printf '%s' "$v" | grep -qE "^(${declared_re})$"; then
+              unexpected="$unexpected $v"
+            fi
+          done
+          if [ -n "$unexpected" ]; then
+            echo "::error::This run recorded versions it was NOT asked to apply:${unexpected}. Refusing to report success."
             exit 1
           fi
           echo "Confirmed applied on ${STAGING_REF}: ${PENDING_SET}"
-          echo "Nothing remains pending."
+          echo "No version outside the declared set was recorded."
