@@ -1748,7 +1748,9 @@ for (const r of PROCESS_RUNS) {
           completed_at: completed ? at(dayDone, `ci-${r.key}-${s.key}-${itemId}`, 11) : null,
           completed_by: completed ? who : null,
           takeaway,
-          takeaway_updated_at: takeaway ? at(dayDone, `tu-${r.key}-${itemId}`, 11) : null,
+          /* takeaway_updated_at is ASSET-ONLY. portfolio_checklist_items has
+           * takeaway but none of the revision-tracking columns beside it, so
+           * it lives in the asset branch below rather than here. */
           sort_order: j,
           created_at: at(r.started_day, `cc-${r.key}-${s.key}-${itemId}`),
           updated_at: at(dayDone, `cu-${r.key}-${s.key}-${itemId}`),
@@ -1766,6 +1768,7 @@ for (const r of PROCESS_RUNS) {
             item_type: 'thinking', source_type: 'manual',
             takeaway_revision_count: takeaway ? 1 : 0,
             takeaway_update_source: takeaway ? 'manual' : null,
+            takeaway_updated_at: takeaway ? at(dayDone, `tu-${r.key}-${itemId}`, 11) : null,
             assignee_id: who,
             ...common,
           })
