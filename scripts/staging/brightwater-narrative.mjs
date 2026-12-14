@@ -282,7 +282,11 @@ export const RESEARCH = [
       'Oral formulations compress the capacity moat. If an oral GLP-1 with '
       + 'comparable efficacy reaches scale manufacture, our edge expires and '
       + 'the position is a consensus long on a crowded TAM.',
-    catalyst: 'Orforglipron Phase 3 readout and the Q4 capacity update.',
+    catalyst:
+      'The orforglipron Phase 3 readout is the thesis test, not a datapoint: '
+      + 'it decides whether the capacity moat has an expiry date. The Q4 '
+      + 'capacity update tells us how much of the injectable constraint is '
+      + 'still binding in the meantime.',
     valuation:
       'Bull 1,900 on capacity-constrained pricing through 2029. Base 1,450. '
       + 'Bear 820 on oral substitution plus pricing intervention.',
@@ -305,7 +309,13 @@ export const RESEARCH = [
       'If the next two quarters disclose the level and it is good, we are '
       + 'wrong in the most expensive direction: underweight into a rerate.',
     catalyst: 'FY Q2 Azure segment detail.',
-    valuation: 'Bull 620. Base 500. Bear 380 on a capex-return disappointment.',
+    valuation:
+      'Bull 620 if Azure AI revenue clears the capex curve and the Copilot '
+      + 'attach rate holds above 15% of the seat base. Base 500 on Azure '
+      + 'growing into the spend over two more years, which is the comparison '
+      + 'with GOOGL doing the work. Bear 380 on a capex-return '
+      + 'disappointment, where the depreciation arrives before the revenue '
+      + 'and the multiple compresses to a mature software asset.',
     targets: { bull: 620, base: 500, bear: 380 },
   },
   {
@@ -326,7 +336,12 @@ export const RESEARCH = [
       + 'substitutes underdeliver and this is a generational entry, or they '
       + 'do not and the margin structure resets permanently.',
     catalyst: 'Q4 datacentre mix and any customer-concentration disclosure.',
-    valuation: 'Bull 240. Base 150. Bear 85 on merchant share loss.',
+    valuation:
+      'Bull 240 if merchant silicon keeps most of training AND inference, '
+      + 'which requires the CUDA switching cost to hold. Base 150 on '
+      + 'merchant retaining training while custom accelerators take the '
+      + 'inference volume. Bear 85 on a genuine share loss in both, which is '
+      + 'the outcome the current price is nowhere near discounting.',
     targets: { bull: 240, base: 150, bear: 85 },
   },
   {
@@ -343,8 +358,16 @@ export const RESEARCH = [
       + 'both to break and neither did.',
     risk: 'Remedies in the distribution case. A default-placement unwind is '
       + 'the one outcome we cannot underwrite from here.',
-    catalyst: 'Remedies ruling; Q4 Cloud operating margin.',
-    valuation: 'Bull 340. Base 285. Bear 190 on an adverse remedy.',
+    catalyst:
+      'The remedies ruling is the binary. Secondary: Q4 Cloud operating '
+      + 'margin, where we need to see the capex finally showing up as '
+      + 'operating leverage rather than deferred depreciation.',
+    valuation:
+      'Bull 340 on Search monetisation holding and Cloud margin crossing 20%. '
+      + 'Base 285, which assumes a remedy that changes the form of default '
+      + 'placement without removing the economics. Bear 190 on a full '
+      + 'default-placement unwind, which takes the TAC-equivalent revenue out '
+      + 'and re-rates the remaining business as a mature media asset.',
     targets: { bull: 340, base: 285, bear: 190 },
   },
   {
@@ -361,8 +384,15 @@ export const RESEARCH = [
     risk:
       'Interchange intervention plus a credible A2A rail at merchant scale. '
       + 'Either alone is absorbable; together they are not.',
-    catalyst: 'European retail payments review; Q1 cross-border volume.',
-    valuation: 'Bull 500. Base 440. Bear 300 on interchange plus A2A.',
+    catalyst:
+      'The European retail payments review is the timeline test. Q1 '
+      + 'cross-border volume tells us whether the highest-margin line is '
+      + 'still compounding while that plays out.',
+    valuation:
+      'Bull 500 on cross-border holding its growth rate and A2A staying a '
+      + '2030 story. Base 440 on A2A arriving in 2027 at domestic scale only. '
+      + 'Bear 300 on interchange intervention AND a merchant-scale A2A rail '
+      + 'together, which is the only combination that breaks the toll.',
     targets: { bull: 500, base: 440, bear: 300 },
   },
   {
@@ -381,7 +411,12 @@ export const RESEARCH = [
       'The discount-rate framing fails if the risk is binary rather than '
       + 'continuous. We have no edge on that question and say so.',
     catalyst: 'Q4 capex guide and N2 pricing commentary.',
-    valuation: 'Bull 520. Base 420. Bear 230.',
+    valuation:
+      'Bull 520 on leading-edge pricing power persisting through the N2 ramp '
+      + 'with the customer base unable to second-source. Base 420 on the '
+      + 'current wafer price schedule and announced capacity. Bear 230 on a '
+      + 'geopolitical discount reasserting itself, which is the only '
+      + 'mechanism we can see that breaks a sold-out monopoly.',
     targets: { bull: 520, base: 420, bear: 230 },
   },
   {
@@ -396,10 +431,20 @@ export const RESEARCH = [
       'We are not differentiated on the business. We may be early on the '
       + 'arithmetic: once price/mix stops contributing, organic growth is '
       + 'volume, and volume has been zero.',
-    risk: 'Being early is the risk. This has been the view for two quarters '
-      + 'and the stock has gone up.',
-    catalyst: 'Q2 organic growth decomposition.',
-    valuation: 'Bull 195. Base 165. Bear 135 on multiple compression.',
+    risk:
+      'Being early is the whole risk, and it has already cost us: this has '
+      + 'been the view for two quarters and the stock has gone up. The '
+      + 'discipline question is how long we hold a view the tape disagrees '
+      + 'with before the view is simply wrong. We said we would revisit if '
+      + 'price/mix contributed for a third consecutive quarter.',
+    catalyst:
+      'Q2 organic growth decomposition. Specifically the price/mix versus '
+      + 'volume split, which is the only line that settles this.',
+    valuation:
+      'Bull 195 if volume turns positive and price/mix still contributes. '
+      + 'Base 165 on price/mix fading to zero with volume flat, which is a '
+      + 'staples multiple on no growth. Bear 135 on multiple compression '
+      + 'toward the sector once the market does the same arithmetic.',
     targets: { bull: 195, base: 165, bear: 135 },
   },
   {
@@ -419,7 +464,12 @@ export const RESEARCH = [
       'The negative carry is not optional and management has not bounded it. '
       + 'An unbounded commitment is not a free option.',
     catalyst: 'Q4 Reality Labs loss guidance for 2027.',
-    valuation: 'Bull 880. Base 720. Bear 520.',
+    valuation:
+      'Bull 880 on core advertising compounding with Reality Labs bounded by '
+      + 'an announced budget cap. Base 720 on advertising alone, treating '
+      + 'Reality Labs as a zero rather than a negative. Bear 520 if the '
+      + 'carry keeps growing unbounded, which is the specific thing '
+      + 'management has never committed to stopping.',
     targets: { bull: 880, base: 720, bear: 520 },
   },
   {
@@ -434,10 +484,291 @@ export const RESEARCH = [
       'The difference is entirely in the credit normalisation assumption. '
       + 'We think reserve build is being read as a credit signal when it is '
       + 'a CECL mechanic.',
-    risk: 'If it is a credit signal, the 17% is wrong and so is the price.',
-    catalyst: 'Q4 NCO rate on card.',
-    valuation: 'Bull 360. Base 310. Bear 230.',
+    risk:
+      'If the reserve build is a credit signal rather than a CECL mechanic, '
+      + 'the 17% is wrong and so is the price. The tell would be card NCOs '
+      + 'rising while the reserve ratio stays flat: that combination means '
+      + 'the losses were not pre-provisioned and the model is behind.',
+    catalyst:
+      'Q4 net charge-off rate on card, read against the reserve ratio rather '
+      + 'than in isolation.',
+    valuation:
+      'Bull 360 on normalised ROTCE at 17% and a premium to tangible book. '
+      + 'Base 310 at 16%. Bear 230 if credit normalises worse than CECL '
+      + 'already assumes and the multiple returns to tangible book.',
     targets: { bull: 360, base: 310, bear: 230 },
+  },
+
+  /* ── Expansion to full coverage of the book ──────────────────────────────
+   *
+   * The first twelve were the names with open questions. These ten complete
+   * the set so that EVERY HELD POSITION has developed research behind it,
+   * plus two pipeline names where the work is genuinely under way. A held
+   * position with no written case is the gap a reviewer notices first.
+   *
+   * Every valuation below is anchored to the real cost basis and the real
+   * last close in price_history_cache, so the numbers reconcile with what
+   * the book actually shows.
+   */
+  {
+    symbol: 'AAPL',
+    author: 'analyst',
+    conviction: 3,
+    thesis:
+      'Services is now a third of gross profit and compounds at mid-teens '
+      + 'with no unit exposure, which is the whole reason to own this at '
+      + '332 against a 250 cost. The hardware line is a distribution '
+      + 'channel for that annuity rather than the asset itself.',
+    differentiated:
+      'Consensus still models Services as a margin kicker on an iPhone '
+      + 'cycle. We size it as a separate business with its own installed '
+      + 'base and churn curve, and on that basis the implied hardware '
+      + 'multiple is under 12x. The market is paying for the phone and '
+      + 'receiving the annuity free.',
+    risk:
+      'The Google traffic-acquisition payment is roughly a fifth of Services '
+      + 'operating profit and sits on a single contract. A remedy that '
+      + 'unwinds default placement removes it with no replacement. That is '
+      + 'the reason this is a 3 and not a 4.',
+    catalyst: 'Search remedies ruling, and the March quarter Services margin.',
+    valuation:
+      'Bull 430 if Services holds mid-teens and the TAC payment survives. '
+      + 'Base 355 on a sum-of-parts with Services at 18x and hardware at 12x. '
+      + 'Bear 240 if the TAC payment goes to zero.',
+    targets: { bull: 430, base: 355, bear: 240 },
+  },
+  {
+    symbol: 'AMZN',
+    author: 'analyst',
+    conviction: 5,
+    thesis:
+      'Retail margin is finally structural rather than cyclical: regional '
+      + 'fulfilment cut cost-to-serve ahead of the revenue it was built for, '
+      + 'so incremental units now drop through. AWS reacceleration is the '
+      + 'second leg and it is the one that re-rates the multiple. Held at '
+      + '6.5% on a 219.57 cost against 252.',
+    differentiated:
+      'The street treats North America retail margin as mix. We traced it to '
+      + 'the regionalisation build finishing in 2024: the network now '
+      + 'touches a package 1.6 times rather than 2.4, and that is permanent '
+      + 'unless they rebuild it. It is a cost-structure change wearing the '
+      + 'costume of an operating beat.',
+    risk:
+      'Capex is running ahead of AWS revenue recognition and the gap is '
+      + 'widening. If AWS growth does not clear the high twenties by the '
+      + 'June quarter, the depreciation lands without the revenue and the '
+      + 'margin story inverts.',
+    catalyst: 'Q4 AWS growth rate and the 2027 capex guide.',
+    valuation:
+      'Bull 330 on AWS at 30% and retail margin holding. Base 285 on AWS in '
+      + 'the mid twenties. Bear 195 if capex lands without the revenue.',
+    targets: { bull: 330, base: 285, bear: 195 },
+  },
+  {
+    symbol: 'AVGO',
+    author: 'analyst',
+    conviction: 4,
+    thesis:
+      'Custom silicon for two hyperscalers is contracted multi-year revenue '
+      + 'that the market scores as merchant semiconductor cyclicality. The '
+      + 'software half, post-VMware, is a repricing exercise with 90%+ '
+      + 'renewal economics. Two annuities priced as one cycle.',
+    differentiated:
+      'Everyone models the XPU ramp. Almost nobody models the VMware '
+      + 'contract conversion curve, which is three years of mechanical '
+      + 'price step-ups already signed. We have it adding roughly 8 points '
+      + 'to group margin by 2028 independent of any semiconductor outcome.',
+    risk:
+      'Customer concentration is the whole thesis and also its weakness: two '
+      + 'customers are most of the XPU line. An in-house substitution '
+      + 'announcement from either removes a third of the growth, and we '
+      + 'would not get advance warning.',
+    catalyst: 'Q1 XPU guidance and the VMware renewal cohort disclosure.',
+    valuation:
+      'Bull 470 on both XPU programmes extending. Base 395 on one extending. '
+      + 'Bear 265 on a substitution announcement.',
+    targets: { bull: 470, base: 395, bear: 265 },
+  },
+  {
+    symbol: 'COST',
+    author: 'pm',
+    conviction: 4,
+    thesis:
+      'The membership fee is the entire economic profit and it renews at '
+      + '93%. Merchandise exists to protect the renewal rate, which is why '
+      + 'gross margin discipline is a feature rather than a weakness. Held '
+      + 'at 4.5% on a 996 cost against 1,040.',
+    differentiated:
+      'The debate is always the multiple. We think that is the wrong '
+      + 'argument: at 93% renewal and a fee increase every five or six '
+      + 'years, the fee line alone is a bond with an inflation escalator. '
+      + 'Value that separately and the merchandise business is in the price '
+      + 'at roughly book.',
+    risk:
+      'A renewal rate below 92% for two consecutive quarters would mean the '
+      + 'value proposition has stopped compounding, and the multiple has no '
+      + 'floor under it if that happens. Nothing in the current data '
+      + 'suggests it.',
+    catalyst: 'Monthly renewal disclosure; the next fee increase decision.',
+    valuation:
+      'Bull 1,290 on the fee line at 25x and merchandise at book. Base 1,120. '
+      + 'Bear 820 on renewal slipping below 92%.',
+    targets: { bull: 1290, base: 1120, bear: 820 },
+  },
+  {
+    symbol: 'HD',
+    author: 'analyst',
+    conviction: 3,
+    thesis:
+      'Pro is 50% of sales and does not behave like the DIY business the '
+      + 'multiple is set against: ticket is larger, frequency is contractual '
+      + 'and the demand driver is housing stock age rather than discretionary '
+      + 'spend. Held at 3.5% on a 328.89 cost against 342.',
+    differentiated:
+      'The housing-turnover bear case assumes repair demand tracks '
+      + 'transactions. It tracks stock age, and the median US home is now '
+      + 'over 40 years old. Deferred maintenance is not cancelled '
+      + 'maintenance, it is maintenance with a later date.',
+    risk:
+      'Pro share gains have come partly through acquisition, and the organic '
+      + 'rate is harder to see than the reported one. If organic Pro comp '
+      + 'turns negative while the reported number stays positive, we are '
+      + 'paying for roll-up rather than share gain.',
+    catalyst: 'Q4 Pro comp with the organic split, and the 2027 guide.',
+    valuation:
+      'Bull 430 on Pro re-rating to a distribution multiple. Base 370. '
+      + 'Bear 275 if organic Pro comp turns negative.',
+    targets: { bull: 430, base: 370, bear: 275 },
+  },
+  {
+    symbol: 'LIN',
+    author: 'pm',
+    conviction: 4,
+    thesis:
+      'On-site contracts are 15-year take-or-pay with pass-through on both '
+      + 'power and inflation, which makes roughly 40% of revenue closer to a '
+      + 'regulated utility than a chemical business. The backlog is '
+      + 'contracted, not forecast. Held at 3.0% on a 495.76 cost.',
+    differentiated:
+      'It gets screened as Materials and priced on industrial production. '
+      + 'The on-site book has no volume sensitivity at all inside the '
+      + 'contract term. Separating the two halves, the merchant business is '
+      + 'in the price at a cyclical trough multiple while the contracted '
+      + 'half is free.',
+    risk:
+      'The growth rests on a clean-hydrogen project backlog whose final '
+      + 'investment decisions depend on subsidy regimes that can be '
+      + 'withdrawn. A cancelled FID does not impair the installed base but '
+      + 'it removes the growth the multiple assumes.',
+    catalyst: 'Project backlog conversion and the next FID slate.',
+    valuation:
+      'Bull 620 on backlog converting. Base 545 on the contracted book alone '
+      + 'plus half the backlog. Bear 420 on cancellation.',
+    targets: { bull: 620, base: 545, bear: 420 },
+  },
+  {
+    symbol: 'NFLX',
+    author: 'analyst',
+    conviction: 3,
+    thesis:
+      'Advertising tier economics are better than the subscription they '
+      + 'cannibalise once you count the fill rate, and password-sharing '
+      + 'enforcement converted freeloaders at near-zero acquisition cost. '
+      + 'The content budget is now flat against growing revenue, which is '
+      + 'the first time that has been true.',
+    differentiated:
+      'READ THE BASIS BEFORE THE PERFORMANCE. The position shows a 96.15 '
+      + 'cost against a 59.11 close, which looks like a 38% loss and is '
+      + 'not: this is a SPLIT-ADJUSTED price against an unadjusted basis. '
+      + 'The shares were split and the cost basis in the book was never '
+      + 'restated. There is no thesis failure here and nothing to review. '
+      + 'The work to do is a basis correction in operations, not an '
+      + 'investment decision. See the carrying-mark note.',
+    risk:
+      'Ad tier ARPU is still below the subscription it replaces in every '
+      + 'market except the US. If fill rates plateau before ARPU crosses '
+      + 'over, the mix shift becomes dilutive rather than accretive.',
+    catalyst: 'Q4 ad-tier ARPU disclosure by region.',
+    valuation:
+      'Stated on the SPLIT-ADJUSTED basis, consistent with the quoted price. '
+      + 'Bull 82 on ad ARPU crossover. Base 68. Bear 44 on a fill-rate '
+      + 'plateau.',
+    targets: { bull: 82, base: 68, bear: 44 },
+  },
+  {
+    symbol: 'SHW',
+    author: 'analyst',
+    conviction: 3,
+    thesis:
+      'The company-owned store network is the moat and it is mis-scored as '
+      + 'overhead. A contractor picks the store before the paint, and 4,800 '
+      + 'stores is a distribution asset no competitor can rebuild. Held at '
+      + '2.5% on a 323.27 cost against 347.',
+    differentiated:
+      'The bear case prices raw-material inflation. That is pass-through '
+      + 'with a two-quarter lag and has been for twenty years. What '
+      + 'actually matters is contractor share of volume, which has been '
+      + 'rising quietly and carries structurally higher margin than DIY.',
+    risk:
+      'New residential construction is roughly a quarter of volume and it is '
+      + 'rate-sensitive in a way the store network cannot offset. A '
+      + 'sustained slowdown hits the highest-margin segment hardest.',
+    catalyst: 'Q4 Paint Stores Group comp and the raw-material guide.',
+    valuation:
+      'Bull 440 on contractor mix continuing. Base 385. Bear 280 on a '
+      + 'residential slowdown.',
+    targets: { bull: 440, base: 385, bear: 280 },
+  },
+  {
+    symbol: 'GE',
+    author: 'analyst',
+    conviction: 3,
+    thesis:
+      'Aerospace aftermarket is the whole company now, and shop visits on '
+      + 'the LEAP fleet are only beginning. An installed engine generates '
+      + 'multiples of its sale price in service revenue over its life, and '
+      + 'the fleet is young. Not held; this is active research.',
+    differentiated:
+      'The street models shop visits off fleet size. The curve is not '
+      + 'linear: LEAP time-on-wing issues pull the first visit forward by '
+      + 'several thousand cycles, which front-loads the aftermarket '
+      + 'relative to every published model we have seen.',
+    risk:
+      'The same durability issues that pull revenue forward also carry '
+      + 'warranty cost, and the net is not obviously positive. We do not '
+      + 'yet have the disclosure to separate the two, which is why this is '
+      + 'research and not a recommendation.',
+    catalyst: 'Q4 shop-visit count and the LEAP warranty provision.',
+    valuation:
+      'Bull 430 if the aftermarket pull-forward is net positive. Base 360. '
+      + 'Bear 245 if warranty absorbs it.',
+    targets: { bull: 430, base: 360, bear: 245 },
+  },
+  {
+    symbol: 'WMT',
+    author: 'analyst',
+    conviction: 3,
+    thesis:
+      'Advertising, marketplace and fulfilment services are a high-margin '
+      + 'business growing inside a low-margin one, and they are now large '
+      + 'enough to change group economics. Store footprint is the '
+      + 'fulfilment network competitors are paying to build. Not held; '
+      + 'thesis forming.',
+    differentiated:
+      'Grocery share gains get all the attention. The number we care about '
+      + 'is advertising revenue per store, which has roughly doubled in two '
+      + 'years and carries incremental margin above 70%. That line alone '
+      + 'explains more of the margin expansion than mix does.',
+    risk:
+      'The retail media land grab is attracting every large retailer, and '
+      + 'advertiser budgets are not growing as fast as the inventory being '
+      + 'created. Rate compression would hit the one line the thesis '
+      + 'depends on.',
+    catalyst: 'Q4 advertising revenue disclosure and the marketplace take rate.',
+    valuation:
+      'Bull 155 on advertising holding its rate. Base 132. Bear 95 on rate '
+      + 'compression.',
+    targets: { bull: 155, base: 132, bear: 95 },
   },
 ]
 

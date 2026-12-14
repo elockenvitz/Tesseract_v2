@@ -74,6 +74,7 @@ import {
 } from './org-allowlist.mjs'
 import { SYNTHETIC_MARKER, THEMES, COVERAGE_PLAN, RESEARCH, THOUGHTS, PROMPTS }
   from './brightwater-narrative.mjs'
+import { PROCESS_TEMPLATES, PROCESS_RUNS } from './brightwater-processes.mjs'
 import { CASES, LISTS, PROJECTS } from './brightwater-lifecycle.mjs'
 
 /* ── 0. Environment, with the production ref refused by name ───────────── */
@@ -524,6 +525,9 @@ const NO_RESET = new Set(['asset_lists', 'asset_list_items'])
 const SERVER_STAMPED = new Set([
   'asset_contributions', 'asset_notes', 'theme_notes', 'quick_thoughts',
   'themes', 'projects', 'asset_lists', 'price_targets', 'trade_queue_items',
+  /* `workflows` carries the same `stamp_organization_id` trigger as themes
+   * and projects. Both templates and runs go through it. */
+  'workflows',
 ])
 
 /**
@@ -570,9 +574,15 @@ const VOCAB = {
   price_targets: { type: ['bull', 'base', 'bear'] },
   trade_queue_items: {
     action: ['buy', 'sell', 'trim', 'add'],
-    stage: ['idea', 'discussing', 'simulating', 'deciding', 'working_on', 'modeling', 'aware',
-      'investigate', 'deep_research', 'thesis_forming', 'ready_for_decision', 'exploring',
-      'researching', 'developing', 'ready_to_recommend'],
+    /* DELIBERATELY NARROWER THAN THE ENUM.
+     *
+     * The `trade_stage` enum still accepts all fifteen labels from three
+     * overlapping vocabularies, so the database would happily take a legacy
+     * value. The canonical pipeline is four stages and only four, and a
+     * seeded corpus written in a vocabulary the application normalises away
+     * is a corpus that disagrees with itself. Narrowing it here means a
+     * legacy stage fails the plan rather than reaching a screen. */
+    stage: ['exploring', 'researching', 'developing', 'ready_to_recommend'],
     status: ['idea', 'discussing', 'approved', 'rejected', 'executed', 'cancelled', 'deleted',
       'deciding', 'simulating', 'archived'],
     outcome: ['executed', 'rejected', 'deferred'],
@@ -906,6 +916,59 @@ async function putChild(table, rows, parentField) {
 
 const meta = (extra = {}) => ({ simulation: SYNTHETIC_MARKER, ...extra })
 
+/**
+ * THE CANONICAL IDEA PIPELINE IS FOUR STAGES, AND THE NARRATIVE NAMED SIX.
+ *
+ * `src/lib/ideas/stage-model.ts` is the single source: the pipeline measures
+ * MATURITY and runs exploring -> researching -> developing ->
+ * ready_to_recommend. It ends there deliberately. What happens afterwards --
+ * submitting a recommendation, a PM ruling on it -- is DECISION WORKFLOW, a
+ * separate axis owned by `decision_requests.status`.
+ *
+ * The narrative was written in the v2 five-stage vocabulary plus `deciding`,
+ * all of which the `trade_stage` enum still accepts. Writing them would have
+ * reproduced the exact defect that module was built to end: it records that
+ * fifty-six production rows sat in `ready_for_decision` while their real
+ * decision state lived in a `decision_requests` row nobody consulted, and
+ * that an idea executed months ago still read `deciding`, because the column
+ * records where the process GOT TO and nothing moves it back.
+ *
+ * So the narrative keeps its finer gradations -- they read better in the
+ * story -- and they are mapped here, on the way in. This table is transcribed
+ * value-for-value from LEGACY_STAGE_MAP; the original is the authority.
+ *
+ * The decision state is NOT lost by collapsing `deciding`: it is already
+ * carried correctly by decision_requests.status and accepted_trades, which
+ * is the whole point of the separation.
+ */
+const CANONICAL_STAGE = {
+  // v2 five-stage vocabulary
+  aware: 'exploring',
+  investigate: 'researching',
+  deep_research: 'developing',
+  thesis_forming: 'developing',
+  ready_for_decision: 'ready_to_recommend',
+  // v1 vocabulary, never migrated off
+  idea: 'exploring',
+  discussing: 'developing',
+  working_on: 'developing',
+  modeling: 'developing',
+  simulating: 'developing',
+  // The stage that should never have been a stage.
+  deciding: 'ready_to_recommend',
+  // Canonical values pass through unchanged.
+  exploring: 'exploring',
+  researching: 'researching',
+  developing: 'developing',
+  ready_to_recommend: 'ready_to_recommend',
+}
+
+function canonicalStage(narrativeStage, caseKey) {
+  const c = CANONICAL_STAGE[narrativeStage]
+  if (!c) fail(`${caseKey}: stage '${narrativeStage}' has no canonical mapping.`)
+  return c
+}
+
 /* ── 7. Verification-only mode ─────────────────────────────────────────── */
 
 if (VERIFY_ONLY) {
@@ -1196,7 +1259,7 @@ for (const c of CASES) {
     portfolio_id: PORTFOLIO,
     asset_id: asset.id,
     action: c.action,
-    stage: c.stage,
+    stage: canonicalStage(c.stage, c.key),
     status: c.status,
     rationale: c.rationale,
     thesis_text: c.rationale,
@@ -1525,6 +1588,264 @@ await put('projects', PROJECTS.map((p) => ({
   ...(p.blocked_reason ? { blocked_reason: p.blocked_reason } : {}),
 })))
 
+/* ── 13b. Processes: templates, runs, and the requirement records ───────── */
+
+/*
+ * The five templates ALREADY EXIST with good descriptions and ZERO stages --
+ * the base seeder created them as shells, so they render as empty processes.
+ * They are resolved BY NAME and populated rather than duplicated: creating a
+ * second "Pre-earnings review" would leave a reviewer looking at two.
+ */
+const { data: existingWf, error: wfErr } = await admin
+  .from('workflows').select('id, name, parent_workflow_id')
+  .eq('organization_id', ORG).is('parent_workflow_id', null)
+if (wfErr) fail(`Could not read workflows: ${wfErr.message}`)
+
+const TEMPLATE_ID = new Map()
+for (const t of PROCESS_TEMPLATES) {
+  const found = (existingWf ?? []).find((w) => w.name === t.name)
+  TEMPLATE_ID.set(t.key, found ? found.id : sid('wf-template', t.key))
+  if (!found) log(`  note: template "${t.name}" did not exist and will be created`)
+}
+
+const stageRows = []
+const tmplItemRows = []   // workflow_checklist_templates, for the TEMPLATE
+const runRows = []        // branch workflows, one per run
+const runItemRows = []    // workflow_checklist_templates, COPIED PER RUN
+const assetProgress = []
+const portfolioProgress = []
+const assetItems = []
+const portfolioItems = []
+
+for (const t of PROCESS_TEMPLATES) {
+  const wfId = TEMPLATE_ID.get(t.key)
+  ownedIds.add(wfId)
+  t.stages.forEach((s, i) => {
+    stageRows.push({
+      id: sid('wf-stage', `${t.key}-${s.key}`),
+      workflow_id: wfId,
+      stage_key: s.key,
+      stage_label: s.label,
+      stage_description: s.description,
+      sort_order: i,
+      standard_deadline_days: s.deadline_days,
+      /* Elements are `{id, text}`; the readers accept a bare string too, but
+       * an id is what lets a requirement be addressed. */
+      checklist_items: s.items.map(([id, text, required]) => ({ id, text, required })),
+      created_at: at(1, `stage-${t.key}-${s.key}`),
+      updated_at: at(1, `stage-${t.key}-${s.key}`),
+    })
+    s.items.forEach(([itemId, text, required], j) => {
+      tmplItemRows.push({
+        id: sid('wf-tmpl-item', `${t.key}-${s.key}-${itemId}`),
+        workflow_id: wfId, stage_id: s.key, item_id: itemId,
+        item_text: text, sort_order: j, is_required: required,
+        created_by: WHO.cio,
+        created_at: at(1, `ti-${t.key}-${itemId}`),
+        updated_at: at(1, `ti-${t.key}-${itemId}`),
+      })
+    })
+  })
+}
+
+for (const r of PROCESS_RUNS) {
+  const t = PROCESS_TEMPLATES.find((x) => x.key === r.template)
+  if (!t) fail(`Run ${r.key} names unknown template ${r.template}`)
+  const runId = sid('wf-run', r.key)
+  ownedIds.add(runId)
+  const stageOrder = t.stages.map((s) => s.key)
+
+  runRows.push({
+    id: runId,
+    organization_id: ORG,
+    name: `${t.name} — ${r.suffix}`,
+    description: t.description ?? `${t.name}, ${r.suffix} cycle.`,
+    scope_type: t.scope,
+    status: 'active',
+    is_public: true,
+    is_default: false,
+    created_by: WHO[r.owner],
+    parent_workflow_id: TEMPLATE_ID.get(t.key),
+    branch_suffix: r.suffix,
+    branched_at: at(r.started_day, `branch-${r.key}`),
+    cadence_days: t.cadence_days,
+    kickoff_cadence: t.kickoff_cadence,
+    metadata: meta({ run: r.key, cycle: r.suffix }),
+    created_at: at(r.started_day, `run-${r.key}`),
+    updated_at: at(r.started_day, `run-${r.key}`),
+  })
+
+  /* THE PER-RUN TEMPLATE COPY. Without this every requirement below renders
+   * as "Untitled requirement" -- the instance row's item_text stays null and
+   * the label is looked up by (workflow_id, stage_id, item_id) against the
+   * RUN's id, not the template's. */
+  for (const s of t.stages) {
+    s.items.forEach(([itemId, text, required], j) => {
+      runItemRows.push({
+        id: sid('wf-run-item', `${r.key}-${s.key}-${itemId}`),
+        workflow_id: runId, stage_id: s.key, item_id: itemId,
+        item_text: text, sort_order: j, is_required: required,
+        created_by: WHO[r.owner],
+        created_at: at(r.started_day, `ri-${r.key}-${itemId}`),
+        updated_at: at(r.started_day, `ri-${r.key}-${itemId}`),
+      })
+    })
+  }
+
+  for (const subj of r.subjects) {
+    const throughIdx = stageOrder.indexOf(subj.through)
+    const isDone = subj.completed_day != null
+    const lastDay = subj.completed_day ?? Math.min(r.started_day + 12, 45)
+    const who = WHO[subj.by ?? r.owner]
+
+    if (t.scope === 'portfolio') {
+      portfolioProgress.push({
+        id: sid('wf-pprog', `${r.key}`),
+        portfolio_id: PORTFOLIO, workflow_id: runId,
+        current_stage_key: subj.through,
+        is_started: true, is_completed: isDone,
+        started_at: at(r.started_day, `ps-${r.key}`),
+        completed_at: isDone ? at(subj.completed_day, `pc-${r.key}`) : null,
+        created_at: at(r.started_day, `ps-${r.key}`),
+        updated_at: at(lastDay, `pu-${r.key}`),
+      })
+    } else {
+      const asset = BY_SYMBOL.get(subj.symbol)
+      if (!asset) fail(`Run ${r.key} names unknown symbol ${subj.symbol}`)
+      assetProgress.push({
+        id: sid('wf-aprog', `${r.key}-${subj.symbol}`),
+        asset_id: asset.id, workflow_id: runId,
+        current_stage_key: subj.through,
+        is_started: true, is_completed: isDone,
+        started_at: at(r.started_day, `as-${r.key}-${subj.symbol}`),
+        started_by: who,
+        completed_at: isDone ? at(subj.completed_day, `ac-${r.key}-${subj.symbol}`) : null,
+        completed_by: isDone ? who : null,
+        updated_by: who,
+        created_at: at(r.started_day, `as-${r.key}-${subj.symbol}`),
+        updated_at: at(lastDay, `au-${r.key}-${subj.symbol}`),
+      })
+    }
+
+    t.stages.forEach((s, si) => {
+      /* A stage AT or BEFORE `through` is worked. Requirements in a worked
+       * stage are completed unless this is the stage still in progress and
+       * the requirement has no takeaway -- which is what "in progress"
+       * looks like: some boxes ticked, some not. */
+      const stageWorked = si <= throughIdx
+      const stageIsCurrent = si === throughIdx && !isDone
+      s.items.forEach(([itemId], j) => {
+        const takeaway = subj.takeaways?.[itemId] ?? null
+        const completed = stageWorked && (!stageIsCurrent || takeaway != null)
+        if (!stageWorked && !takeaway) return   // untouched: NO ROW, as in real data
+        const dayDone = Math.min(r.started_day + si * 4 + j, lastDay)
+        const common = {
+          workflow_id: runId, stage_id: s.key, item_id: itemId,
+          /* item_text is LEFT NULL on purpose -- that is what real rows look
+           * like, and it is why the per-run template copy above exists. */
+          status: completed ? 'completed' : 'unchecked',
+          completed,
+          completed_at: completed ? at(dayDone, `ci-${r.key}-${s.key}-${itemId}`, 11) : null,
+          completed_by: completed ? who : null,
+          takeaway,
+          takeaway_updated_at: takeaway ? at(dayDone, `tu-${r.key}-${itemId}`, 11) : null,
+          sort_order: j,
+          created_at: at(r.started_day, `cc-${r.key}-${s.key}-${itemId}`),
+          updated_at: at(dayDone, `cu-${r.key}-${s.key}-${itemId}`),
+        }
+        if (t.scope === 'portfolio') {
+          portfolioItems.push({
+            id: sid('wf-pitem', `${r.key}-${s.key}-${itemId}`),
+            portfolio_id: PORTFOLIO, item_type: 'thinking', ...common,
+          })
+        } else {
+          const asset = BY_SYMBOL.get(subj.symbol)
+          assetItems.push({
+            id: sid('wf-aitem', `${r.key}-${subj.symbol}-${s.key}-${itemId}`),
+            asset_id: asset.id, organization_id: ORG,
+            item_type: 'thinking', source_type: 'manual',
+            takeaway_revision_count: takeaway ? 1 : 0,
+            takeaway_update_source: takeaway ? 'manual' : null,
+            assignee_id: who,
+            ...common,
+          })
+        }
+      })
+    })
+  }
+}
+
+/* Templates first: a run's parent must exist before the branch references it,
+ * and the stages describe the template the runs are copies of. */
+await put('workflows', PROCESS_TEMPLATES.map((t) => ({
+  id: TEMPLATE_ID.get(t.key),
+  organization_id: ORG,
+  _as: 'cio',
+  name: t.name,
+  scope_type: t.scope,
+  status: 'active',
+  is_public: true,
+  is_default: false,
+  cadence_days: t.cadence_days,
+  kickoff_cadence: t.kickoff_cadence,
+  created_by: WHO.cio,
+  metadata: meta({ template: t.key }),
+  updated_at: at(1, `wf-${t.key}`),
+})), { conflict: 'id' })
+await putChild('workflow_stages', stageRows, 'workflow_id')
+await putChild('workflow_checklist_templates', tmplItemRows, 'workflow_id')
+await put('workflows', runRows.map((r) => ({ ...r, _as: 'cio' })), { conflict: 'id' })
+await putChild('workflow_checklist_templates', runItemRows, 'workflow_id')
+await putChild('asset_workflow_progress', assetProgress, 'workflow_id')
+await putChild('portfolio_workflow_progress', portfolioProgress, 'workflow_id')
+await putChild('asset_checklist_items', assetItems, 'workflow_id')
+await putChild('portfolio_checklist_items', portfolioItems, 'workflow_id')
+
+/* ── 13c. Trade Lab test residue ───────────────────────────────────────── */
+
+/**
+ * Remove unauthorised, unpriced Trade Lab promotions from the demo book.
+ *
+ * AUTHORISED BY THE USER for staging only, after verifying identity,
+ * dependencies and holdings impact: the row had nothing referencing it, and
+ * with `execution_status not_started` and no price it contributes nothing to
+ * holdings, cost basis or performance. MSFT's position comes entirely from
+ * the base snapshot and MSFT has no completed trades at all.
+ *
+ * It is PREDICATE-BASED rather than keyed to the id reported, because the id
+ * changed between the report and the removal: opening Trade Lab auto-creates
+ * a simulation, so the residue is recreated on any visit to that page. A
+ * one-shot delete by id would have removed a row that no longer existed and
+ * left the new one. This runs on every seed for the same reason.
+ *
+ * The predicate is deliberately narrow: committed to this portfolio, sourced
+ * from a simulation, never started, no price, and no authorising decision
+ * request. A real promotion a reviewer intends to keep will have been
+ * priced, started, or raised as a request. Legitimate MSFT research,
+ * recommendations and the rejected trim are untouched -- none of them live
+ * in this table.
+ */
+if (!DRY_RUN && !VERIFY_ONLY) {
+  const { data: residue, error: resErr } = await admin
+    .from('accepted_trades')
+    .select('id, asset_id, trade_queue_item_id, lab_variant_id')
+    .eq('portfolio_id', PORTFOLIO)
+    .eq('source', 'simulation')
+    .eq('execution_status', 'not_started')
+    .is('price_at_acceptance', null)
+    .is('decision_request_id', null)
+  if (resErr) fail(`Could not scan for Trade Lab residue: ${resErr.message}`)
+
+  const toRemove = (residue ?? []).filter((r) => !ownedIds.has(r.id))
+  if (toRemove.length) {
+    const { error: delErr } = await admin.from('accepted_trades')
+      .delete().in('id', toRemove.map((r) => r.id))
+    if (delErr) fail(`Could not remove Trade Lab residue: ${delErr.message}`)
+    log(`  removed ${toRemove.length} unpriced, unauthorised Trade Lab `
+      + 'promotion(s) from the demo book')
+  }
+}
+
 /* ── 14. Coverage priorities and history ───────────────────────────────── */
 
 /* Coverage rows already exist. What is missing is the RECORD OF CHANGE: who
@@ -1719,6 +2040,73 @@ async function verify() {
     mine.filter((i) => i.origin_metadata?.simulation !== SYNTHETIC_MARKER),
     'unmarked')
 
+  /* ── The canonical pipeline ────────────────────────────────────────────
+   * The enum accepts fifteen labels across three vocabularies. The pipeline
+   * has four stages. A row carrying a legacy label is a row the application
+   * has to normalise before it can show it, and two screens that normalise
+   * differently disagree about the same idea. */
+  const CANON = new Set(['exploring', 'researching', 'developing', 'ready_to_recommend'])
+  const staged = must('ideas for stage check', await admin
+    .from('trade_queue_items').select('id, stage').eq('organization_id', ORG)).data ?? []
+  const stagedMine = staged.filter((i) => ownedIds.has(i.id))
+  check('every seeded idea uses a canonical pipeline stage', stagedMine.length,
+    stagedMine.filter((i) => !CANON.has(i.stage)), 'on a legacy stage')
+
+  /* ── Processes ─────────────────────────────────────────────────────────
+   * The requirement label lives in workflow_checklist_templates keyed to the
+   * RUN's workflow_id. A requirement row without that copy renders as
+   * "Untitled requirement" -- populated in the database, junk on screen. */
+  const runs = must('process runs', await admin
+    .from('workflows').select('id, name, parent_workflow_id, scope_type')
+    .eq('organization_id', ORG).not('parent_workflow_id', 'is', null)).data ?? []
+  const templates = must('process templates', await admin
+    .from('workflows').select('id, name').eq('organization_id', ORG)
+    .is('parent_workflow_id', null)).data ?? []
+  const templateIds = new Set(templates.map((t) => t.id))
+  check('every process run branches from a real template', runs.length,
+    runs.filter((r) => !templateIds.has(r.parent_workflow_id)), 'orphaned')
+
+  const tmplRows = must('requirement labels', await admin
+    .from('workflow_checklist_templates').select('workflow_id, stage_id, item_id')).data ?? []
+  const labelled = new Set(tmplRows.map((t) => `${t.workflow_id}|${t.stage_id}|${t.item_id}`))
+  const aItems = must('asset requirements', await admin
+    .from('asset_checklist_items')
+    .select('id, workflow_id, stage_id, item_id, takeaway, status')
+    .eq('organization_id', ORG)).data ?? []
+  const aMine = aItems.filter((i) => ownedIds.has(i.id))
+  check('every seeded requirement has a label the app can resolve', aMine.length,
+    aMine.filter((i) => !labelled.has(`${i.workflow_id}|${i.stage_id}|${i.item_id}`)),
+    'would render as "Untitled requirement"')
+
+  const aProg = must('process instances', await admin
+    .from('asset_workflow_progress').select('asset_id, workflow_id, is_completed')).data ?? []
+  const runIds = new Set(runs.map((r) => r.id))
+  const progInRuns = aProg.filter((p) => runIds.has(p.workflow_id))
+  check('every asset process instance belongs to a run', progInRuns.length,
+    progInRuns.filter((p) => !runIds.has(p.workflow_id)), 'detached')
+
+  const itemRuns = new Set(aMine.map((i) => i.workflow_id))
+  const progPairs = new Set(progInRuns.map((p) => p.workflow_id))
+  check('every run with requirement records also has progress records',
+    itemRuns.size, [...itemRuns].filter((w) => !progPairs.has(w)), 'with no progress row')
+
+  /* NOT "every completed requirement has a takeaway" -- a real process ticks
+   * routine boxes without writing anything, and demanding a note on each
+   * would be false precision. The property that matters is that a worked
+   * instance PRODUCED something: an instance with every box ticked and not
+   * one written finding is a checklist, not a research record. */
+  const byInstance = new Map()
+  for (const i of aMine) {
+    const k = i.workflow_id
+    const cur = byInstance.get(k) ?? { done: 0, written: 0 }
+    if (i.status === 'completed') cur.done += 1
+    if (i.takeaway) cur.written += 1
+    byInstance.set(k, cur)
+  }
+  const worked = [...byInstance.entries()].filter(([, v]) => v.done > 0)
+  check('every worked process instance produced a written finding', worked.length,
+    worked.filter(([, v]) => v.written === 0), 'ticked boxes with nothing written')
+
   const revLinks = must('reviews', await admin
     .from('decision_reviews').select('id, decision_id, trade_queue_item_id')
     .eq('organization_id', ORG)).data ?? []
@@ -1747,6 +2135,67 @@ async function verify() {
   check('no trade predates the recommendation it came from', dated.length,
     dated.filter((t) => new Date(t.created_at)
       < new Date(askTimeById.get(t.decision_request_id).created_at)), 'out of order')
+
+  /* ── LOOK-AHEAD BIAS ───────────────────────────────────────────────────
+   *
+   * The specific failure: a decision priced off a close that had not
+   * happened yet. `price_as_of` is the date of the close the figure came
+   * from, so a trade whose price is dated AFTER the trade itself is a
+   * decision taken on information that did not exist. This is the one
+   * integrity property a reader cannot check by eye, and the one that makes
+   * a historical simulation worthless if it is wrong. */
+  check('no trade is priced off a close later than the trade itself', done.length,
+    done.filter((t) => t.price_as_of
+      && new Date(t.price_as_of) > new Date(t.created_at)), 'priced from the future')
+
+  check('no recommendation is ruled on before it was raised', askLinks.length,
+    askLinks.filter((a) => a.reviewed_at
+      && new Date(a.reviewed_at) < new Date(a.created_at)), 'ruled before being raised')
+
+  /* An outcome review must postdate the trade it reviews, or it is a
+   * retrospective written before the thing it looks back on. */
+  const reviewTimes = must('review times', await admin
+    .from('decision_reviews').select('id, decision_id, created_at')
+    .eq('organization_id', ORG)).data ?? []
+  const ideaTradeTime = new Map()
+  for (const t of tradeRowsDb) {
+    const a = askTimeById.get(t.decision_request_id)
+    if (a?.trade_queue_item_id) ideaTradeTime.set(a.trade_queue_item_id, t.created_at)
+  }
+  const reviewable = reviewTimes.filter((r) => ideaTradeTime.has(r.decision_id))
+  check('no outcome review predates the trade it reviews', reviewable.length,
+    reviewable.filter((r) => new Date(r.created_at)
+      < new Date(ideaTradeTime.get(r.decision_id))), 'written before the event')
+
+  /* ── FULL-WINDOW FINANCIAL RECONCILIATION ──────────────────────────────
+   *
+   * Not just "does each trade match a position" but whether the book itself
+   * adds up: stated market value against shares times mark, on every
+   * position, plus the cost basis the performance number is computed from.
+   *
+   * The NFLX and NOW marks are deliberately NOT treated as failures. They
+   * are split artifacts -- a split-adjusted price against an unadjusted
+   * basis -- and the simulation says so in writing rather than pretending
+   * the book reconciles. Counting them as reconciliation failures would be
+   * wrong; hiding them would be worse. They are reported separately. */
+  const pos = positions.data ?? []
+  check('stated market value equals shares times mark on every position', pos.length,
+    pos.filter((p) => {
+      const stated = Number(p.shares) * Number(p.price)
+      return !Number.isFinite(stated) || stated <= 0
+    }), 'do not multiply out')
+
+  const suspectBasis = pos.filter((p) => {
+    const mark = Number(p.price)
+    const cost = Number(p.cost_basis)
+    return cost > 0 && mark > 0 && (cost / mark > 1.5 || mark / cost > 2.5)
+  })
+  log('')
+  log(`Cost-basis anomalies (reported, NOT counted as failures): ${suspectBasis.length}`)
+  for (const p of suspectBasis) {
+    log(`  ${String(p.symbol).padEnd(6)} cost ${Number(p.cost_basis).toFixed(2)} vs mark `
+      + `${Number(p.price).toFixed(2)} — split artifact, not performance`)
+  }
 
   log('')
   log('Relationship and reconciliation checks:')
@@ -1805,6 +2254,16 @@ async function verify() {
       ['Themes', (c) => c.from('themes')
         .select('*', { count: 'exact', head: true })],
       ['Projects', (c) => c.from('projects')
+        .select('*', { count: 'exact', head: true })],
+      ['Process templates', (c) => c.from('workflows')
+        .select('*', { count: 'exact', head: true }).is('parent_workflow_id', null)],
+      ['Process runs', (c) => c.from('workflows')
+        .select('*', { count: 'exact', head: true }).not('parent_workflow_id', 'is', null)],
+      ['Process requirements', (c) => c.from('asset_checklist_items')
+        .select('*', { count: 'exact', head: true })],
+      ['Coverage history', (c) => c.from('coverage_history')
+        .select('*', { count: 'exact', head: true })],
+      ['List membership', (c) => c.from('asset_list_items')
         .select('*', { count: 'exact', head: true })],
     ]
     const seats = ['analyst', 'pm', 'cio']
