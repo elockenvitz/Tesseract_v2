@@ -57,3 +57,5 @@
 # service_role carries no auth.uid(), so every set_*_org_id trigger
 # refused the insert outright. Authenticated sessions mean RLS is
 # enforced rather than bypassed and authorship is server-set.
+# 2026-12-14 run 31: asset_lists rows were missing their seat tag; the
+# writer refused them rather than falling back to a server identity.
