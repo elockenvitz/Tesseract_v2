@@ -123,3 +123,11 @@
 # corporate-action claim the price series does not support.
 # 2026-12-14 run 58: completed_day on the closed split-hypothesis project.
 # 2026-12-14 run 59: asset_lists upserts on the primary key.
+# 2026-12-14 run 60: the cases move to analyst_price_targets, the store the
+# product actually reads. The legacy price_targets rows for this org are
+# removed rather than left as a second disagreeing source. Two new gates:
+# every researched name has three cases in the canonical store, and the
+# legacy ladder holds nothing. The split gate no longer claims a symbol has
+# no split -- an adjusted series cannot answer that -- and a new gate asserts
+# the sound invariant instead: every cost basis is a close from the same
+# series as the mark.
