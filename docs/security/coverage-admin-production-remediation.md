@@ -48,6 +48,17 @@ sha256  651fb0fd6843ab8bcc7a747b97d646f708fc3d1a608c021ade3dff27d9640872
 That hash is pinned in the release manifest. If the file changes by one byte,
 the release runner refuses it. Re-pin deliberately or not at all.
 
+> **Checking a hash on Windows.** Both hashes in this document are of the
+> content **as committed** — which is what a Linux CI runner checks out and
+> hashes. `core.autocrlf=true` is set on the development machines here, so a
+> checked-out copy on Windows has CRLF line endings and `sha256sum` on it
+> returns a *different*, non-matching value. That is not drift. To check a
+> pin, hash what git stores:
+>
+> ```bash
+> git show HEAD:supabase/release/coverage-admin-remediation-manifest.json | sha256sum
+> ```
+
 ---
 
 ## 3. Dependencies — all must hold before dispatch
