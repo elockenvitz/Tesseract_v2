@@ -44,11 +44,30 @@ describe('resolveOrgRole', () => {
   })
 
   // ── Ops user ──
+  //
+  // THE VALUES BELOW ARE THE DATABASE'S, NOT INVENTED. Both columns named
+  // user_type are CHECK-constrained, so these are the complete sets:
+  //
+  //   user_profile_extended.user_type  'investor' | 'operations' | 'compliance'
+  //     -- the column that actually reaches resolveOrgRole, through
+  //        organization_members_v's profile_user_type alias
+  //   users.user_type                  'Investor' | 'Operations' | 'Compliance'
+  //
+  // The previous test passed 'ops' and went green while an Operations user --
+  // arriving as 'operations' -- was misclassified as INVESTMENT and lost the
+  // governance interface. A test can only catch that if it uses the value the
+  // database can produce.
 
-  it('returns OPS for user_type=ops', () => {
+  it.each([
+    ['operations', 'user_profile_extended: the value that reaches this code'],
+    ['Operations', 'users.user_type: the capitalised sibling column'],
+    ['OPERATIONS', 'defensive: casing is normalized, not matched'],
+    ['  operations  ', 'defensive: surrounding whitespace is trimmed'],
+    ['ops', 'the legacy token the rest of the codebase reaches for'],
+  ])('returns OPS for user_type=%j (%s)', (userType) => {
     expect(resolveOrgRole({
       isOrgAdmin: false,
-      profile: makeProfile({ user_type: 'ops' }),
+      profile: makeProfile({ user_type: userType }),
     })).toBe('OPS')
   })
 
@@ -61,12 +80,35 @@ describe('resolveOrgRole', () => {
 
   // ── Compliance user ──
 
-  it('returns COMPLIANCE for user_type=compliance', () => {
+  it.each([
+    ['compliance', 'user_profile_extended: the value that reaches this code'],
+    ['Compliance', 'users.user_type: the capitalised sibling column'],
+  ])('returns COMPLIANCE for user_type=%j (%s)', (userType) => {
     expect(resolveOrgRole({
       isOrgAdmin: false,
-      profile: makeProfile({ user_type: 'compliance' }),
+      profile: makeProfile({ user_type: userType }),
     })).toBe('COMPLIANCE')
   })
+
+  // The third value both CHECK constraints allow. It must NOT pick up a
+  // governance role -- an investor is the default case, and a test that only
+  // asserts the two positives would pass a resolver that returned OPS for
+  // everything.
+  it.each([['investor'], ['Investor']])(
+    'returns INVESTMENT for user_type=%j',
+    (userType) => {
+      expect(resolveOrgRole({
+        isOrgAdmin: false,
+        profile: makeProfile({ user_type: userType }),
+      })).toBe('INVESTMENT')
+    },
+  )
+
+  // Note on '': an existing test below asserts that an empty user_type
+  // suppresses the legacy array fallback. That behaviour is UNCHANGED here.
+  // Normalizing '' to absent would have been defensible, but both CHECK
+  // constraints reject '', so the case cannot arise from the database and is
+  // not worth inverting a documented assertion over.
 
   it('returns COMPLIANCE for legacy user with null user_type and compliance_areas', () => {
     expect(resolveOrgRole({
