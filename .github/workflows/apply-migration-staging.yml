@@ -151,7 +151,17 @@ jobs:
           echo "request body: $BODY"
           # Parsed by node rather than by shell, so a malformed field cannot
           # become shell. Every value lands in GITHUB_ENV as IN_*, which is how
-          # the guard steps below consume it -- never as ${{ }} inside a `run`.
+          # the guard steps below consume it -- never as a GitHub expression
+          # interpolated into a `run` block.
+          #
+          # And that sentence is why this workflow failed at startup once: it
+          # spelled "GitHub expression" as the literal two-brace syntax, inside
+          # this very `run` block. GitHub substitutes expressions in a `run`
+          # block too -- it does not care that the line is a shell comment --
+          # and an EMPTY expression is unparseable, so every run died in 0s
+          # with "a workflow file issue" and no job was ever created.
+          #
+          # Do not write that syntax anywhere in this file, comments included.
           BODY="$BODY" node --input-type=module -e '
             const b = JSON.parse(process.env.BODY)
             const out = {
@@ -246,7 +256,12 @@ jobs:
       - name: Install the Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned, matching deploy-staging-functions.yml. `latest` would let a
+          # CLI release change what `migration up` does between two runs of a
+          # workflow whose whole purpose is that one migration is applied
+          # deliberately. apply-migration.yml already records that v2, v3 and
+          # v4 disagree about --remote / --linked, so this surface does move.
+          version: 3.4.0
 
       - name: Build the connection target and REFUSE if production appears in it
         env:
