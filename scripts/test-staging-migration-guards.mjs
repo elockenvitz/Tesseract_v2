@@ -83,6 +83,8 @@ function runStep(namePrefix, env, { stubGit = false } = {}) {
 }
 
 const VALIDATE = 'Validate inputs and refuse the production ref'
+const BRANCH = 'Refuse unless this is the staging branch'
+const REQUEST = 'Read the request file'
 const TARGET = 'Build the connection target and REFUSE if production appears in it'
 const PASSWORD = 'Fail closed unless the staging DB password is configured'
 const FILE_STEP = 'Confirm the migration file exists at this commit'
@@ -91,9 +93,9 @@ const GOOD_VALIDATE = {
   STAGING_REF,
   PROD_REF,
   IN_VERSION: '20261214020000',
-  IN_SHA: 'a'.repeat(40),
   IN_CONFIRM: STAGING_REF,
   IN_DRY: 'true',
+  GITHUB_SHA: 'a'.repeat(40),
 }
 const GOOD_TARGET = {
   STAGING_REF,
@@ -190,15 +192,36 @@ try {
       r.status !== 0 && /exactly 14 digits/.test(r.out), `exit=${r.status}`)
   }
 
-  // ── Guard: sha shape ────────────────────────────────────────────────────
+  // ── Guard: dry_run must be an explicit boolean ──────────────────────────
+  //
+  // This replaced the sha-shape checks when the trigger changed. It matters
+  // more than it looks: the apply step runs on `IN_DRY == 'false'` and the
+  // dry-run stop runs on `== 'true'`, so an unrecognised value would skip
+  // BOTH and the run would report success having done nothing. Rejecting it
+  // up front is the only reading that fails in the safe direction.
   for (const [bad, label] of [
-    ['HEAD', 'a ref name'],
-    ['a1b2c3d', 'an abbreviated sha'],
-    ['A'.repeat(40), 'uppercase hex'],
+    ['yes', 'a non-boolean word'],
+    ['TRUE', 'the wrong case'],
+    ['1', 'a numeric truthy'],
+    ['', 'empty'],
   ]) {
-    r = runStep(VALIDATE, { ...GOOD_VALIDATE, IN_SHA: bad })
-    check(`REFUSES: sha=${JSON.stringify(bad)} (${label})`,
-      r.status !== 0 && /40-character lowercase hex/.test(r.out), `exit=${r.status}`)
+    r = runStep(VALIDATE, { ...GOOD_VALIDATE, IN_DRY: bad })
+    check(`REFUSES: dry_run=${JSON.stringify(bad)} (${label})`,
+      r.status !== 0 && /dry_run must be true or false/.test(r.out), `exit=${r.status}`)
+  }
+
+  r = runStep(VALIDATE, { ...GOOD_VALIDATE, IN_DRY: 'false' })
+  check('CONTROL: dry_run=false is accepted (an apply must be possible)',
+    r.status === 0, `exit=${r.status}`)
+
+  // ── Guard: the branch assertion ─────────────────────────────────────────
+  r = runStep(BRANCH, { GITHUB_REF: 'refs/heads/staging', GITHUB_SHA: 'abc123' })
+  check('CONTROL: refs/heads/staging is accepted', r.status === 0, `exit=${r.status}`)
+
+  for (const bad of ['refs/heads/main', 'refs/heads/feature/x', 'refs/tags/v1']) {
+    r = runStep(BRANCH, { GITHUB_REF: bad, GITHUB_SHA: 'abc123' })
+    check(`REFUSES: a run from ${bad}`,
+      r.status !== 0 && /only runs on refs\/heads\/staging/.test(r.out), `exit=${r.status}`)
   }
 
   // ── Guard: pooler port ──────────────────────────────────────────────────
@@ -250,18 +273,61 @@ try {
   const raw = readFileSync(WF, 'utf8')
   const code = raw.replace(/#.*$/gm, '')
   check('the workflow never invokes `supabase db push`', !/db push/.test(code))
-  check('the workflow is workflow_dispatch ONLY',
-    Object.keys(doc.on).length === 1 && 'workflow_dispatch' in doc.on,
+  // The trigger moved from workflow_dispatch -- which could not be invoked at
+  // all, because GitHub registers a dispatchable workflow only from the
+  // DEFAULT branch and this file lives on staging -- to a push gated on its
+  // own request file. These assert the new shape is still narrow.
+  check('the only trigger is a push',
+    Object.keys(doc.on).length === 1 && 'push' in doc.on,
     Object.keys(doc.on).join(','))
-  check('dry_run defaults to true',
-    doc.on.workflow_dispatch.inputs.dry_run.default === true)
+  check('the push trigger is restricted to the staging branch',
+    JSON.stringify(doc.on.push.branches) === '["staging"]',
+    JSON.stringify(doc.on.push.branches))
+  check('the push trigger fires ONLY on its own request file',
+    JSON.stringify(doc.on.push.paths) === '[".github/apply-migration-staging.request"]',
+    JSON.stringify(doc.on.push.paths))
+  // The committed request file must be VALID, not permanently a dry run.
+  //
+  // My first version of this check asserted dry_run === true, which would have
+  // made the workflow impossible to use: CI runs this test, so the very commit
+  // that flips dry_run to false in order to apply would fail CI and never
+  // reach the push. A safety property that forbids the operation it guards is
+  // not a safety property.
+  //
+  // What IS invariant: the file parses, names a 14-digit version, and confirms
+  // the staging ref. A malformed request should fail here, in CI, rather than
+  // halfway through a run against the database.
+  const reqRaw = readFileSync(
+    path.join(ROOT, '.github/apply-migration-staging.request'), 'utf8')
+  const reqBody = reqRaw.split('\n').filter((l) => !/^\s*(#|$)/.test(l)).join('')
+  let req = null
+  try { req = JSON.parse(reqBody) } catch { /* reported below */ }
+  check('the committed request file is valid JSON', req !== null, reqBody.slice(0, 120))
+  check('the request names a 14-digit migration version',
+    /^\d{14}$/.test(String(req?.version)), String(req?.version))
+  check('the request confirms the STAGING ref',
+    req?.confirm_staging_ref === STAGING_REF, String(req?.confirm_staging_ref))
+  check('the request does NOT name the production ref anywhere',
+    !reqBody.includes(PROD_REF))
   check('the job runs in the `staging` environment', job.environment === 'staging')
   check('the workflow holds no write permissions',
     JSON.stringify(doc.permissions) === '{"contents":"read"}',
     JSON.stringify(doc.permissions))
-  check('the apply step is skipped on a dry run',
-    job.steps.some((s) => (s.name ?? '').startsWith('Apply the one migration')
-      && String(s.if).includes('!inputs.dry_run')))
+  // Both directions, because the apply and the stop are gated on SEPARATE
+  // comparisons rather than on each other's negation. Asserting only one
+  // would miss a value that satisfies neither and so skips both, leaving a
+  // run that reports success having done nothing.
+  const stepIf = (prefix) =>
+    String(job.steps.find((s) => (s.name ?? '').startsWith(prefix))?.if ?? '')
+  check('the APPLY step runs only when IN_DRY is exactly false',
+    /env\.IN_DRY\s*==\s*'false'/.test(stepIf('Apply the one migration')),
+    stepIf('Apply the one migration'))
+  check('the VERIFY step runs only when IN_DRY is exactly false',
+    /env\.IN_DRY\s*==\s*'false'/.test(stepIf('Verify the migration is now recorded')),
+    stepIf('Verify the migration is now recorded'))
+  check('the dry-run STOP step runs only when IN_DRY is exactly true',
+    /env\.IN_DRY\s*==\s*'true'/.test(stepIf('Stop here on a dry run')),
+    stepIf('Stop here on a dry run'))
   check('a post-apply verification step reads the history back',
     job.steps.some((s) => (s.name ?? '').startsWith('Verify the migration is now recorded')))
 } catch (e) {

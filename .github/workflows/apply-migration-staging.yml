@@ -73,40 +73,36 @@ name: apply-migration-staging
 #
 # A gate that has never been observed refusing is a comment, not a control.
 
+# ── Why this is a request FILE and not workflow_dispatch ─────────────────────
+#
+# The first version of this workflow used `workflow_dispatch`, and it could not
+# be run at all. GitHub registers a dispatchable workflow only from the DEFAULT
+# branch, and this file lives on `staging`:
+#
+#   $ gh workflow view apply-migration-staging.yml
+#   HTTP 404: workflow apply-migration-staging.yml not found on the default
+#   branch
+#
+# Its 30 guard checks were all sound and all unreachable. That is worth
+# recording, because a guard you cannot invoke and a guard that passes
+# everything are the same guard from the outside.
+#
+# So it now uses the pattern the three existing STAGING workflows already use:
+# it fires on a push to `staging` that changes its own request file. An
+# ordinary push to staging applies nothing, and every run is a reviewable diff
+# of that file.
+#
+# This also makes the branch safeguard STRONGER rather than weaker. The old
+# version computed whether a supplied sha was an ancestor of origin/staging.
+# This one runs only from refs/heads/staging, so the commit IS on staging by
+# construction -- there is no sha to supply and therefore none to get wrong.
+
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Migration version, the 14-digit timestamp prefix (e.g. 20261214020000)
-        required: true
-        type: string
-      sha:
-        description: Full 40-char commit SHA to run from (must be an ancestor of origin/staging)
-        required: true
-        type: string
-      confirm_staging_ref:
-        description: Type the STAGING project ref to confirm (pdajkwtrrjcqnjsyvyqt)
-        required: true
-        type: string
-      dry_run:
-        description: Report the pending inventory and plan, then stop without changing anything
-        required: true
-        default: true
-        type: boolean
-      pooler_host:
-        description: >-
-          IPv4 connection-pooler host from Dashboard > Project Settings >
-          Database > Connection pooling. Required, because the direct DB host is
-          IPv6-only and a GitHub runner has no IPv6 route. Not a secret, so it is
-          an input rather than a secret.
-        required: false
-        default: 'aws-0-us-east-1.pooler.supabase.com'
-        type: string
-      pooler_port:
-        description: Pooler port. 5432 is SESSION mode, which migrations require. 6543 is transaction mode and breaks DDL.
-        required: false
-        default: '5432'
-        type: string
+  push:
+    branches:
+      - staging
+    paths:
+      - .github/apply-migration-staging.request
 
 permissions:
   contents: read
@@ -122,21 +118,61 @@ jobs:
       PROD_REF: wfcebeagznzgeuyysbnt
       APPROVED_POOLER_HOST: aws-0-us-east-1.pooler.supabase.com
       # The branch this workflow is allowed to run commits from. Staging only.
-      ALLOWED_BRANCH: origin/staging
-      # Inputs consumed as env vars, never as ${{ }} inside `run`, to prevent
-      # script injection through a crafted dispatch input.
-      IN_VERSION: ${{ inputs.version }}
-      IN_SHA: ${{ inputs.sha }}
-      IN_CONFIRM: ${{ inputs.confirm_staging_ref }}
-      IN_DRY: ${{ inputs.dry_run }}
-      IN_POOLER_HOST: ${{ inputs.pooler_host }}
-      IN_POOLER_PORT: ${{ inputs.pooler_port }}
     steps:
+      - name: Refuse unless this is the staging branch
+        run: |
+          set -euo pipefail
+          # Structural, and it replaces the old sha-ancestry check. The push
+          # trigger already restricts the branch; this asserts it anyway,
+          # because a `branches:` filter is configuration and this is a check.
+          if [ "$GITHUB_REF" != "refs/heads/staging" ]; then
+            echo "::error::This workflow only runs on refs/heads/staging (got $GITHUB_REF)."
+            exit 1
+          fi
+          echo "Confirmed: running from refs/heads/staging at $GITHUB_SHA."
+
+      - uses: actions/checkout@v4
+
+      - name: Read the request file
+        run: |
+          set -euo pipefail
+          REQ=.github/apply-migration-staging.request
+          if [ ! -f "$REQ" ]; then
+            echo "::error::$REQ is missing."
+            exit 1
+          fi
+          # Comments and blank lines stripped, exactly as seed-staging.yml does
+          # it, so the file can carry a run log alongside the request.
+          BODY="$(grep -vE '^\s*(#|$)' "$REQ" | tr -d '\r' | tr -d '\n')"
+          if [ -z "$BODY" ]; then
+            echo "::error::$REQ has no request body."
+            exit 1
+          fi
+          echo "request body: $BODY"
+          # Parsed by node rather than by shell, so a malformed field cannot
+          # become shell. Every value lands in GITHUB_ENV as IN_*, which is how
+          # the guard steps below consume it -- never as ${{ }} inside a `run`.
+          BODY="$BODY" node --input-type=module -e '
+            const b = JSON.parse(process.env.BODY)
+            const out = {
+              IN_VERSION: String(b.version ?? ""),
+              IN_CONFIRM: String(b.confirm_staging_ref ?? ""),
+              IN_DRY: String(b.dry_run ?? "true"),
+              IN_POOLER_HOST: String(b.pooler_host ?? "aws-0-us-east-1.pooler.supabase.com"),
+              IN_POOLER_PORT: String(b.pooler_port ?? "5432"),
+            }
+            const fs = await import("node:fs")
+            for (const [k, v] of Object.entries(out)) {
+              if (/[\n\r]/.test(v)) throw new Error(`${k} contains a newline`)
+              fs.appendFileSync(process.env.GITHUB_ENV, `${k}=${v}\n`)
+            }
+          '
+
       - name: Validate inputs and refuse the production ref
         run: |
           set -euo pipefail
           echo "Migration version  : $IN_VERSION"
-          echo "Requested sha      : $IN_SHA"
+          echo "Commit             : $GITHUB_SHA (on staging)"
           echo "Dry run            : $IN_DRY"
           echo "Target project ref : $STAGING_REF"
 
@@ -162,10 +198,13 @@ jobs:
             echo "::error::version must be exactly 14 digits (the migration timestamp prefix)."
             exit 1
           fi
-          if ! printf '%s' "$IN_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
-            echo "::error::sha must be a full 40-character lowercase hex commit SHA."
-            exit 1
-          fi
+          # dry_run must be an explicit boolean word. An unrecognised value
+          # would otherwise fall through `!= 'true'` and APPLY, which is the
+          # wrong direction to fail in.
+          case "$IN_DRY" in
+            true|false) ;;
+            *) echo "::error::dry_run must be true or false (got '$IN_DRY')."; exit 1 ;;
+          esac
 
       - name: Fail closed unless the staging DB password is configured
         env:
@@ -181,30 +220,11 @@ jobs:
           fi
           echo "Confirmed: SUPABASE_DB_PASSWORD is present in the staging environment."
 
-      - name: Check out the requested commit
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.sha }}
-          # Full history: the branch safeguard needs to compute ancestry, and a
-          # shallow clone makes `merge-base --is-ancestor` fail open-ish by
-          # erroring on a commit it simply cannot see.
-          fetch-depth: 0
-
-      - name: BRANCH SAFEGUARD - the commit must be an ancestor of origin/staging
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin staging
-
-          if ! git cat-file -e "${IN_SHA}^{commit}" 2>/dev/null; then
-            echo "::error::$IN_SHA is not a commit in this repository."
-            exit 1
-          fi
-
-          if ! git merge-base --is-ancestor "$IN_SHA" "$ALLOWED_BRANCH"; then
-            echo "::error::$IN_SHA is not an ancestor of $ALLOWED_BRANCH. This workflow runs staging-integrated commits only. Merge the pull request into staging first; a commit that is valid for production is still refused here."
-            exit 1
-          fi
-          echo "Confirmed: $IN_SHA is an ancestor of $ALLOWED_BRANCH."
+      # The checkout and the ancestry computation that used to sit here are
+      # gone. The push trigger plus the branch assertion above give the same
+      # property by construction: the tree being read IS staging's tree at
+      # $GITHUB_SHA. There is no supplied sha to validate, so there is no
+      # supplied sha to get wrong.
 
       - name: Confirm the migration file exists at this commit
         run: |
@@ -288,7 +308,7 @@ jobs:
           fi
 
       - name: Stop here on a dry run
-        if: ${{ inputs.dry_run }}
+        if: ${{ env.IN_DRY == 'true' }}
         run: |
           set -euo pipefail
           echo "DRY RUN. Nothing was changed."
@@ -296,7 +316,7 @@ jobs:
           echo "Plan: apply ${MIGRATION_FILE} to ${STAGING_REF}"
 
       - name: Apply the one migration
-        if: ${{ !inputs.dry_run }}
+        if: ${{ env.IN_DRY == 'false' }}
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
@@ -309,7 +329,7 @@ jobs:
           supabase migration up --db-url="$DB_URL" --include-all=false
 
       - name: Verify the migration is now recorded
-        if: ${{ !inputs.dry_run }}
+        if: ${{ env.IN_DRY == 'false' }}
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
