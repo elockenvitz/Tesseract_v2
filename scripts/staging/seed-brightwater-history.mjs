@@ -544,9 +544,22 @@ const NO_RESET = new Set([
 const SERVER_STAMPED = new Set([
   'asset_contributions', 'asset_notes', 'theme_notes', 'quick_thoughts',
   'themes', 'projects', 'asset_lists', 'price_targets', 'trade_queue_items',
-  /* `workflows` carries the same `stamp_organization_id` trigger as themes
-   * and projects. Both templates and runs go through it. */
-  'workflows',
+  /*
+   * `workflows` is NOT here, deliberately.
+   *
+   * It carries the same `stamp_organization_id` trigger, but that trigger
+   * only fills a NULL -- it never overwrites a supplied value. And the five
+   * templates were created by the BASE SEEDER, so the upsert takes the
+   * UPDATE path on rows the CIO does not own:
+   *
+   *   workflows (as cio): new row violates row-level security policy
+   *   (USING expression) for table "workflows"
+   *
+   * These are template shells, not authored content; whose name is on them
+   * is not the point and inventing an author for them would be worse than
+   * leaving the base seeder's. So they are written as service_role with an
+   * explicit organization_id, which the trigger then leaves alone.
+   */
 ])
 
 /**
@@ -1802,7 +1815,6 @@ for (const r of PROCESS_RUNS) {
 await put('workflows', PROCESS_TEMPLATES.map((t) => ({
   id: TEMPLATE_ID.get(t.key),
   organization_id: ORG,
-  _as: 'cio',
   name: t.name,
   scope_type: t.scope,
   status: 'active',
@@ -1813,10 +1825,10 @@ await put('workflows', PROCESS_TEMPLATES.map((t) => ({
   created_by: WHO.cio,
   metadata: meta({ template: t.key }),
   updated_at: at(1, `wf-${t.key}`),
-})), { conflict: 'id' })
+})), { conflict: 'id', service: true })
 await putChild('workflow_stages', stageRows, 'workflow_id')
 await putChild('workflow_checklist_templates', tmplItemRows, 'workflow_id')
-await put('workflows', runRows.map((r) => ({ ...r, _as: 'cio' })), { conflict: 'id' })
+await put('workflows', runRows, { conflict: 'id', service: true })
 await putChild('workflow_checklist_templates', runItemRows, 'workflow_id')
 await putChild('asset_workflow_progress', assetProgress, 'workflow_id')
 await putChild('portfolio_workflow_progress', portfolioProgress, 'workflow_id')
