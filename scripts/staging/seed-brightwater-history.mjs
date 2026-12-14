@@ -492,6 +492,132 @@ const SERVER_STAMPED = new Set([
   'themes', 'projects', 'asset_lists', 'price_targets', 'trade_queue_items',
 ])
 
+/**
+ * The column vocabularies, mirrored from the live constraints.
+ *
+ * Read from pg_enum and pg_constraint on staging on 2026-12-14. The DATABASE
+ * remains the authority -- this is a mirror, and a stale entry here is caught
+ * by the constraint itself. The point is WHEN it is caught: each wrong value
+ * otherwise costs a full apply cycle, because the dry run does not write and
+ * therefore cannot learn anything from a CHECK. Three values were found this
+ * way one cycle at a time (`visibility`, `direction`, `change_type`) before
+ * this existed.
+ *
+ * Note how little these agree with each other. `asset_contributions`
+ * spells the whole firm 'firm'; `quick_thoughts` spells it 'organization'.
+ * `trade_idea_theses.direction` is a thesis KIND (bull/bear/catalyst/risk/
+ * context), not a position side. There is no single vocabulary to learn.
+ */
+const VOCAB = {
+  asset_contributions: { visibility: ['portfolio', 'team', 'department', 'division', 'firm'] },
+  quick_thoughts: {
+    visibility: ['private', 'team', 'public', 'organization'],
+    idea_type: ['thought', 'trade_idea', 'research_idea', 'thesis', 'prompt'],
+    sentiment: ['bullish', 'bearish', 'neutral', 'curious', 'concerned', 'excited'],
+    source_type: ['news_article', 'headline', 'research', 'earnings', 'price_move',
+      'social_media', 'conversation', 'idea', 'general', 'other'],
+    date_type: ['revisit', 'alert', 'expiration'],
+  },
+  asset_notes: {
+    note_type: ['meeting', 'call', 'research', 'idea', 'analysis', 'general', 'thesis_update',
+      'earnings', 'risk_review', 'trade_rationale', 'market_commentary', 'thesis',
+      'decision', 'risk'],
+    source_type: ['platform', 'uploaded', 'external_link'],
+  },
+  theme_notes: {
+    note_type: ['meeting', 'call', 'research', 'idea', 'analysis', 'general', 'thesis_update',
+      'earnings', 'risk_review', 'trade_rationale', 'market_commentary', 'thesis',
+      'decision', 'risk'],
+  },
+  themes: {
+    theme_type: ['sector', 'geography', 'strategy', 'macro', 'general'],
+    lifecycle_status: ['emerging', 'active', 'playing_out', 'played_out', 'invalidated'],
+  },
+  price_targets: { type: ['bull', 'base', 'bear'] },
+  trade_queue_items: {
+    action: ['buy', 'sell', 'trim', 'add'],
+    stage: ['idea', 'discussing', 'simulating', 'deciding', 'working_on', 'modeling', 'aware',
+      'investigate', 'deep_research', 'thesis_forming', 'ready_for_decision', 'exploring',
+      'researching', 'developing', 'ready_to_recommend'],
+    status: ['idea', 'discussing', 'approved', 'rejected', 'executed', 'cancelled', 'deleted',
+      'deciding', 'simulating', 'archived'],
+    outcome: ['executed', 'rejected', 'deferred'],
+    origin_type: ['asset_page', 'portfolio_page', 'trade_lab', 'search', 'dashboard',
+      'manual', 'counter_view'],
+    origin_entity_type: ['asset', 'portfolio', 'trade_lab', 'view', 'trade_idea'],
+    visibility_tier: ['active', 'trash', 'archive'],
+  },
+  trade_idea_theses: {
+    direction: ['bull', 'bear', 'catalyst', 'risk', 'context'],
+    conviction: ['low', 'medium', 'high'],
+  },
+  decision_requests: {
+    status: ['pending', 'under_review', 'needs_discussion', 'accepted',
+      'accepted_with_modification', 'rejected', 'deferred', 'withdrawn'],
+    urgency: ['low', 'medium', 'high', 'critical'],
+  },
+  accepted_trades: {
+    action: ['buy', 'sell', 'add', 'trim'],
+    source: ['inbox', 'simulation', 'adhoc'],
+    execution_status: ['not_started', 'in_progress', 'complete', 'cancelled'],
+    reconciliation_status: ['pending', 'matched', 'partial', 'deviated', 'unmatched'],
+    price_basis: ['live_quote', 'stored_close', 'book_mark'],
+  },
+  decision_reviews: {
+    subject_type: ['idea', 'decision', 'trade', 'unknown'],
+    decision_quality: ['good', 'mixed', 'bad', 'unrated'],
+    sizing_quality: ['too_small', 'appropriate', 'too_large', 'unknown'],
+    thesis_played_out: ['yes', 'partial', 'no', 'unknown'],
+  },
+  asset_lists: {
+    list_type: ['mutual', 'collaborative'],
+    content_mode: ['manual', 'screen'],
+    lifecycle: ['active', 'converted', 'archived'],
+  },
+  projects: {
+    status: ['planning', 'in_progress', 'blocked', 'completed', 'cancelled'],
+    priority: ['low', 'medium', 'high', 'urgent'],
+    context_type: ['asset', 'portfolio', 'theme', 'workflow', 'general'],
+  },
+  coverage_history: {
+    change_type: ['created', 'analyst_changed', 'dates_changed', 'deleted',
+      'coverage_added', 'historical_added', 'role_change'],
+  },
+}
+
+/*
+ * A gate that cannot observe its own failure mode is decoration.
+ *
+ * VOCAB_INJECT corrupts the first value this check would look at, so the
+ * workflow can run the dry run twice -- once expecting a refusal, once
+ * expecting a pass -- and prove the check is actually looking. Without it,
+ * "the dry run passed" and "the dry run checked nothing" are the same
+ * observation, which is exactly how a vacuous gate survives.
+ */
+const VOCAB_INJECT = process.env.VOCAB_INJECT === '1'
+let injected = false
+
+function checkVocabulary(table, rows) {
+  const spec = VOCAB[table]
+  if (!spec) return
+  if (VOCAB_INJECT && !injected && rows.length) {
+    const col = Object.keys(spec)[0]
+    rows[0][col] = '__not_a_real_value__'
+    injected = true
+    log(`  INJECTED: ${table}.${col} corrupted on purpose; the check must refuse it.`)
+  }
+  for (const r of rows) {
+    for (const [col, allowed] of Object.entries(spec)) {
+      const v = r[col]
+      if (v === undefined || v === null) continue
+      if (!allowed.includes(v)) {
+        fail(`${table}.${col} = ${JSON.stringify(v)} is not in this column's `
+          + `vocabulary (${allowed.join(' | ')}). Row id ${r.id}.`)
+      }
+    }
+  }
+}
+
 const written = {}
 const reset = {}
 
@@ -519,6 +645,7 @@ async function put(table, rows, { conflict = 'id', service = false } = {}) {
     orgGuard.assertWritable(r.organization_id, `a ${table} row`)
     if (!service && !r._as) fail(`${table}: a row does not name an authoring seat.`)
   }
+  checkVocabulary(table, rows)
   written[table] = (written[table] ?? 0) + rows.length
   if (DRY_RUN) return
 
@@ -571,6 +698,7 @@ async function putChild(table, rows, parentField) {
         + 'simulation did not create. Refusing to attach a child to a parent it does not own.')
     }
   }
+  checkVocabulary(table, rows)
   written[table] = (written[table] ?? 0) + rows.length
   if (DRY_RUN) return
 
@@ -742,7 +870,11 @@ RESEARCH.forEach((r, i) => {
       section,
       content,
       created_by: author,
-      visibility: 'organization',
+      /* 'firm' is the whole-organisation tier here. The constraint allows
+       * portfolio | team | department | division | firm -- NOT the
+       * 'organization' used by quick_thoughts, which has its own vocabulary.
+       * Two tables, two words for the same audience. */
+      visibility: 'firm',
       is_pinned: section === 'thesis',
       is_archived: false,
       sort_order: s,
@@ -914,9 +1046,18 @@ for (const c of CASES) {
     _as: c.author,
     trade_queue_item_id: ideaId,
     portfolio_id: PORTFOLIO,
-    direction: c.thesis_direction,
+    /* The table's vocabulary is NOT the narrative's.
+     *
+     * `direction` is bull | bear | catalyst | risk | context -- a thesis
+     * *kind*, not a position side, so the narrative's 'long'/'short' has to
+     * be mapped rather than passed through. `conviction` is low | medium |
+     * high, so the narrative's 1-5 score is banded. Writing either raw
+     * fails a CHECK constraint, which is the correct outcome but a wasted
+     * round trip; mapping here keeps the narrative readable in its own
+     * terms. */
+    direction: c.thesis_direction === 'short' ? 'bear' : 'bull',
     rationale: c.rationale,
-    conviction: c.conviction,
+    conviction: c.conviction >= 4 ? 'high' : c.conviction >= 3 ? 'medium' : 'low',
     created_by: author,
     created_at: at(c.idea_day, `thesis-${c.key}`),
     updated_at: at(c.idea_day, `thesis-${c.key}`),
@@ -1152,7 +1293,10 @@ const symbolOfAsset = new Map(assetRows.data.map((a) => [a.id, a.symbol]))
     organization_id: ORG,
     coverage_id: cv.id,
     asset_id: cv.asset_id,
-    change_type: 'assigned',
+    // 'coverage_added' is this table's word for it; 'assigned' is not in the
+    // CHECK (created | analyst_changed | dates_changed | deleted |
+    // coverage_added | historical_added | role_change).
+    change_type: 'coverage_added',
     new_user_id: cv.user_id,
     new_analyst_name: cv.analyst_name,
     new_start_date: cv.start_date,

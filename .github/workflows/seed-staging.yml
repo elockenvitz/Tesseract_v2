@@ -80,6 +80,22 @@ jobs:
       # decision chains and the weight reconciliation against the live
       # holdings snapshot before a single row is written, and a failure there
       # means the narrative is wrong rather than the database.
+      # Prove the vocabulary check is not decoration BEFORE trusting the clean
+      # plan. A dry run does not write, so a CHECK constraint can never teach
+      # it anything -- without this step, "the plan passed" and "the plan
+      # checked nothing" look identical. This corrupts one value on purpose
+      # and fails the job if the check lets it through.
+      - name: Prove the vocabulary check catches a bad value
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VOCAB_INJECT: '1'
+        run: |
+          if node scripts/staging/seed-brightwater-history.mjs --dry-run; then
+            echo "::error::The vocabulary check passed a deliberately invalid value. The gate is vacuous."
+            exit 1
+          fi
+          echo "The vocabulary check refused the injected value, as it must."
+
       - name: Plan the Brightwater 45-day history
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
