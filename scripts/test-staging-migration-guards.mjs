@@ -13,7 +13,7 @@
  *   npm run test:staging-migration-guards
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -59,7 +59,7 @@ const WORK = mkdtempSync(path.join(tmpdir(), 'wf-guards-'))
  * and output. The workflow's own job-level env is applied first, so the script
  * sees exactly the variables it would see on a runner.
  */
-function runStep(namePrefix, env, { stubGit = false, stubSupabase = null } = {}) {
+function runStep(namePrefix, env, { stubGit = false, stubSupabase = null, files = {} } = {}) {
   const script = stepScript(namePrefix)
   const file = path.join(WORK, 'step.sh')
   // GITHUB_ENV is a real file on a runner; several steps append to it.
@@ -91,6 +91,19 @@ function runStep(namePrefix, env, { stubGit = false, stubSupabase = null } = {})
       + `INVENTORY_EOF\n}\n`
   }
   writeFileSync(file, prelude + script)
+  /*
+   * Files the step expects to already exist, written into the repo root
+   * because that is the step's cwd on a runner, and removed again below.
+   * The verify step reads inventory.txt (written by the inventory step) to
+   * work out what this run newly recorded, so a test of that step has to
+   * supply it. Requiring it is correct -- on a runner it is always there.
+   */
+  const written = []
+  for (const [name, content] of Object.entries(files)) {
+    const p = path.join(ROOT, name)
+    writeFileSync(p, content)
+    written.push(p)
+  }
   const r = spawnSync('bash', [file], {
     encoding: 'utf8',
     cwd: ROOT,
@@ -104,7 +117,21 @@ function runStep(namePrefix, env, { stubGit = false, stubSupabase = null } = {})
       ...env,
     },
   })
+  // Cleaned up unconditionally: a leftover inventory.txt in the repo root
+  // would make the NEXT test pass for a reason it did not intend.
+  for (const p of written) { try { unlinkSync(p) } catch { /* already gone */ } }
+  for (const n of ['applied_after.txt', 'applied_before.txt', 'after.txt']) {
+    try { unlinkSync(path.join(ROOT, n)) } catch { /* not produced */ }
+  }
   return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') }
+}
+
+// A CLI inventory table as text, for use as a `files` fixture.
+function inventoryText(rows) {
+  return '        LOCAL      |     REMOTE     |     TIME (UTC)\n'
+    + '  -----------------|----------------|---------------------\n'
+    + rows.map(([l, rem]) => `   \`${l}\` | \`${rem || ' '}\` | \`x\` `).join('\n')
+    + '\n'
 }
 
 const VALIDATE = 'Validate inputs and refuse the production ref'
@@ -344,22 +371,37 @@ try {
   }
 
   r = runStep(INV, GOOD_INV, { stubSupabase: THREE })
-  check('CONTROL: the declared set matching the pending set is ACCEPTED',
-    r.status === 0 && /Pending on staging : 20261214000000 20261214010000 20261214020000/.test(r.out),
+  check('CONTROL: a declared set absent from the ledger is ACCEPTED',
+    r.status === 0 && /confirmed absent from the staging ledger/.test(r.out),
     `exit=${r.status} :: ${r.out.slice(-400)}`)
 
-  // The dangerous direction: staging has a migration the request never named.
-  r = runStep(INV, { ...GOOD_INV, IN_EXPECT: '20261214000000 20261214010000' },
-    { stubSupabase: THREE })
-  check('REFUSES: a pending migration the request did not declare',
-    r.status !== 0 && /not the set this request declares/.test(r.out), `exit=${r.status}`)
+  /*
+   * THE CASE THAT CORRECTED THE DESIGN.
+   *
+   * Staging has ~300 versions in the CLI's pending column whose DDL has
+   * already run -- the ledger holds 836 rows against 379 files and the schema
+   * has 306 tables, so the column is not a statement about what has run. An
+   * equality check against it refused every request, and the only way to
+   * satisfy it would have been to declare ~300 versions for re-application.
+   *
+   * So a large pending column with a small declared set must be ACCEPTED.
+   */
+  r = runStep(INV, GOOD_INV, {
+    stubSupabase: [
+      ...Array.from({ length: 300 }, (_, i) => [`2025${String(i).padStart(10, '0')}`, '']),
+      ...THREE,
+    ],
+  })
+  check('CONTROL: hundreds of unrecorded versions do NOT block a small declared set',
+    r.status === 0 && /confirmed absent from the staging ledger/.test(r.out),
+    `exit=${r.status} :: ${r.out.slice(-300)}`)
 
-  // The stale direction: the request names something not pending, so it was
-  // written against a different database state.
-  r = runStep(INV, { ...GOOD_INV, IN_EXPECT: `${GOOD_INV.IN_EXPECT} 20261299000000` },
+  // The stale direction: the request names a version the ledger already has,
+  // so the request was written against a different database state.
+  r = runStep(INV, { ...GOOD_INV, IN_EXPECT: `${GOOD_INV.IN_EXPECT} 20261212001000` },
     { stubSupabase: THREE })
-  check('REFUSES: a declared version that is not pending',
-    r.status !== 0 && /not the set this request declares/.test(r.out), `exit=${r.status}`)
+  check('REFUSES: a declared version the ledger already records',
+    r.status !== 0 && /ALREADY recorded in the staging ledger/.test(r.out), `exit=${r.status}`)
 
   r = runStep(INV, { ...GOOD_INV, IN_EXPECT: '' }, { stubSupabase: THREE })
   check('REFUSES: an empty expect_versions',
@@ -377,10 +419,17 @@ try {
   check('REFUSES: a version already recorded as applied on staging',
     r.status !== 0 && /ALREADY recorded/.test(r.out), `exit=${r.status}`)
 
-  // Nothing pending at all must not read as "the declared set matched".
-  r = runStep(INV, GOOD_INV, { stubSupabase: [['20261212001000', '20261212001000']] })
-  check('REFUSES: nothing pending when the request declares three versions',
-    r.status !== 0 && /not the set this request declares/.test(r.out), `exit=${r.status}`)
+  // All three already recorded: there is nothing to do and the request is
+  // stale. Must not read as "the declared set is fine".
+  r = runStep(INV, { ...GOOD_INV, IN_VERSION: '20261214010000' }, {
+    stubSupabase: [
+      ['20261214000000', '20261214000000'],
+      ['20261214010000', '20261214010000'],
+      ['20261214020000', '20261214020000'],
+    ],
+  })
+  check('REFUSES: a request whose whole declared set is already recorded',
+    r.status !== 0 && /ALREADY recorded/.test(r.out), `exit=${r.status}`)
 
   /*
    * ── The POST-APPLY verification step ────────────────────────────────────
@@ -406,9 +455,14 @@ try {
     PENDING_SET: '20261214000000 20261214010000 20261214020000',
   }
 
-  r = runStep(VERIFY, GOOD_VERIFY, { stubSupabase: ALL_APPLIED })
+  // The before-state every verify case is measured against: the three
+  // declared versions unrecorded, everything else as it was.
+  const BEFORE = inventoryText(THREE)
+
+  r = runStep(VERIFY, GOOD_VERIFY,
+    { stubSupabase: ALL_APPLIED, files: { 'inventory.txt': BEFORE } })
   check('CONTROL: verification ACCEPTS a history where the whole set is applied',
-    r.status === 0 && /Nothing remains pending/.test(r.out),
+    r.status === 0 && /No version outside the declared set was recorded/.test(r.out),
     `exit=${r.status} :: ${r.out.slice(-300)}`)
 
   // A partial apply: the first two landed, the third did not. This is the
@@ -442,17 +496,74 @@ try {
     r.status !== 0 && /still NOT recorded/.test(r.out), `exit=${r.status}`)
 
   /*
-   * The case that ONLY the still-pending guard can catch: every version the
-   * request declared is applied, but the database still has something pending.
-   * The per-version loop passes cleanly here, so without the second guard this
-   * history would be reported as a clean success.
+   * The case ONLY the second guard can catch, and the one that matters most:
+   * the declared set IS applied, but the run also recorded a version nobody
+   * asked for. The per-version loop passes cleanly, so without this check a
+   * run that applied extra migrations would be reported as a clean success --
+   * which is precisely the failure the declared set exists to prevent.
    */
   r = runStep(VERIFY, GOOD_VERIFY, {
-    stubSupabase: [...ALL_APPLIED, ['20261215000000', '']],
+    stubSupabase: [...ALL_APPLIED, ['20251231000000', '20251231000000']],
+    files: { 'inventory.txt': inventoryText([...THREE, ['20251231000000', '']]) },
   })
-  check('REFUSES: the declared set applied but something ELSE still pending',
-    r.status !== 0 && /still pending after the apply:\s*20261215000000/.test(r.out),
+  check('REFUSES: a run that recorded a version OUTSIDE the declared set',
+    r.status !== 0 && /NOT asked to apply:\s*20251231000000/.test(r.out),
     `exit=${r.status} :: ${r.out.slice(-300)}`)
+
+  /*
+   * And the inverse control: a version that was ALREADY recorded before the
+   * run must not be mistaken for one this run added. Without the
+   * before/after comparison every pre-existing row would look new, and the
+   * check above would fire on every run -- a gate that always fails gets
+   * deleted, which is how a real guard becomes no guard.
+   */
+  r = runStep(VERIFY, GOOD_VERIFY, {
+    stubSupabase: [...ALL_APPLIED, ['20251231000000', '20251231000000']],
+    files: { 'inventory.txt': inventoryText([...THREE, ['20251231000000', '20251231000000']]) },
+  })
+  check('CONTROL: a row recorded BEFORE the run is not counted as newly applied',
+    r.status === 0 && /No version outside the declared set was recorded/.test(r.out),
+    `exit=${r.status} :: ${r.out.slice(-300)}`)
+
+  /*
+   * ── The APPLY step, checked STRUCTURALLY and only structurally ──────────
+   *
+   * Stated plainly: these are weaker than every other check in this file.
+   * The apply step runs psql against a real database, so it cannot be
+   * exercised here the way the inventory and verify steps can -- a stub would
+   * prove the stub works. An injection confirmed the gap: narrowing the apply
+   * loop from the declared set to the single named version left all 66 checks
+   * green, because nothing runs that loop.
+   *
+   * These checks therefore assert the SHAPE of the step. They would not catch
+   * a logic error inside it. The real coverage is the verify step, which reads
+   * the history back, and the run itself.
+   */
+  // Read locally rather than reusing `raw`: that is declared further down, in
+  // the structural section, so referencing it here is a temporal dead zone --
+  // a named recurring defect class in this codebase, and it crashed the runner
+  // on the first attempt at this block with "Cannot access 'raw' before
+  // initialization".
+  const applyStep = readFileSync(WF, 'utf8')
+    .split(/^      - name: /m)
+    .find((s) => s.startsWith('Apply the one migration'))
+  check('the apply-step scan found the apply step',
+    Boolean(applyStep), 'step not found by name')
+  check('the apply step iterates the DECLARED set, not just the named version',
+    /for v in \$PENDING_SET; do/.test(applyStep || ''),
+    'iterating IN_VERSION would apply one of three and report success')
+  check('the apply step stops on the first SQL error',
+    /ON_ERROR_STOP=1/.test(applyStep || ''),
+    'psql continues past an error by default and exits 0, which would hand a half-applied schema to the verify step')
+  check('the apply step wraps each migration in a single transaction',
+    /--single-transaction/.test(applyStep || ''),
+    'without it a failure part-way leaves partial DDL behind')
+  check('the apply step records the ledger row only AFTER the DDL',
+    (applyStep || '').indexOf('-f "$f"') < (applyStep || '').indexOf('insert into supabase_migrations'),
+    'recording first would mark a failed migration as applied')
+  check('the apply step uses neither `migration up` nor `db push` as live code',
+    !/^\s*[^#\n]*supabase (migration up|db push)/m.test(applyStep || ''),
+    'both apply the whole unrecorded set, which on this database is ~300 versions whose DDL has already run')
 
   // ── Guard: the DB password must be configured ──────────────────────────
   r = runStep(PASSWORD, { HAS_PW: 'false' })
