@@ -273,6 +273,57 @@ try {
   const raw = readFileSync(WF, 'utf8')
   const code = raw.replace(/#.*$/gm, '')
   check('the workflow never invokes `supabase db push`', !/db push/.test(code))
+
+  /*
+   * No EMPTY GitHub expression anywhere in the file.
+   *
+   * This check exists because the workflow failed at startup and nothing here
+   * caught it. A shell comment inside a `run:` block read:
+   *
+   *     # ... never as <two-brace expression> inside a `run`.
+   *
+   * GitHub substitutes expressions inside a `run` block too -- it does not care
+   * that the line is a shell comment -- and an EMPTY expression is
+   * unparseable. Every run died in 0s with "a workflow file issue", with no job
+   * created, so there were no logs and no failing step to read.
+   *
+   * js-yaml parsed the file perfectly, which is the lesson: a workflow can be
+   * valid YAML and still be rejected by GitHub. The 43 checks that existed at
+   * the time all passed on a file that could not run at all.
+   */
+  const OPEN = '$' + '{{'
+  check('the workflow contains no EMPTY GitHub expression',
+    !new RegExp('\\$\\{\\{\\s*\\}\\}').test(raw),
+    'an empty two-brace expression is unparseable and kills the run at startup, before any job')
+
+  /*
+   * The stricter rule for this file: no GitHub expression inside a `run:`
+   * block at all. Every value a script here needs arrives through `env:`,
+   * which is also what stops a crafted request field becoming shell.
+   */
+  const runBlocks = []
+  {
+    const lines = raw.split('\n')
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = /^(\s*)run: \|/.exec(lines[i])
+      if (!m) continue
+      const indent = m[1].length
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const l = lines[j]
+        if (l.trim() !== '' && (l.length - l.trimStart().length) <= indent) break
+        runBlocks.push({ line: j + 1, text: l })
+      }
+    }
+  }
+  // Asserted first: a scan that found nothing would make the next check pass
+  // for the wrong reason, which is the same shape of defect as the bug itself.
+  check('the run-block scan actually found run blocks to scan',
+    runBlocks.length > 50, `${runBlocks.length} lines scanned`)
+  const offending = runBlocks.filter((l) => l.text.includes(OPEN))
+  check('no GitHub expression appears inside any `run:` block',
+    offending.length === 0,
+    offending.map((l) => `line ${l.line}: ${l.text.trim()}`).join(' | '))
+
   // The trigger moved from workflow_dispatch -- which could not be invoked at
   // all, because GitHub registers a dispatchable workflow only from the
   // DEFAULT branch and this file lives on staging -- to a push gated on its
