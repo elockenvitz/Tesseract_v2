@@ -110,3 +110,6 @@
 # 2026-12-14 run 51: prompt assignee tags written; the base seeders five
 # legacy-stage ideas normalised; checks rescoped to the org.
 # 2026-12-14 run 52: prompt checks scoped by the derived id.
+# 2026-12-14 run 53: FIRST run against the converging seed-pilot-data
+# (ezbr_sha256 93739213...). The churn gate fails here if the deploy did
+# not take: it asserts the base seed wrote zero actorless coverage rows.
