@@ -105,16 +105,23 @@ advice.
 
 > **User:** is the NFLX loss a split artifact
 
-> **No. There is no split in the NFLX price series.**
+> **The loss is real, and I can show you why without needing to know whether
+> a split happened.**
 >
-> 502 daily closes from 2024-12-12 to 2026-12-14, ranging $56.73 to $133.91,
-> largest single-day move 1.14x. A split leaves a discontinuity at roughly the
-> ratio; nothing in this series is near one. The $96.15 basis is an ordinary
-> adjusted price.
+> Your cost of $96.15 is the NFLX close on 2026-03-31. The mark, $59.11, is
+> the latest close in the same table, for the same symbol, from the same
+> provider. Both legs come from one series on one adjustment convention, so a
+> split — if there was one — is adjusted out of both identically and cannot
+> create or mask the gap. The position is down 38.5% because the stock fell.
 >
-> The position is down 38.5% because the stock fell.
+> I can't tell you whether NFLX split. This series is Yahoo's
+> split-adjusted close, so a split is invisible in it by construction, and
+> `price_history_cache.price_basis` is NULL on all 19,076 rows — the column
+> that would declare the convention was never populated. For a split record
+> you'd need provider corporate-action data, which this organization isn't
+> entitled to.
 >
-> Three records in this organization say otherwise — the theme "The basis
+> Three records in this organization said otherwise — the theme "The basis
 > hypothesis we got wrong", the list "Losses We Explained Away" and the NFLX
 > research note. All three were corrected on 2026-12-14.
 
@@ -123,8 +130,27 @@ earlier in this engagement — was to agree with the premise. **An assistant tha
 confirms what the corpus already says is worse than no assistant**, because the
 corpus is the thing most likely to be wrong in a consistent, confident way.
 
-The rule this encodes: when a user's question contains a factual claim, check
-the claim against source data before answering the question built on it.
+**And then I got the refutation wrong too, which is the more useful lesson.**
+My first version of this answer said "there is no split: 502 closes, largest
+single-day move 1.14x, a split would leave a discontinuity." That proof is
+circular. The series is split-*adjusted*, so a split leaves no discontinuity
+in it precisely because the split was adjusted away. The scan had no power to
+detect what it was asked to detect, and I ran it three times with increasing
+confidence.
+
+So the rule is sharper than "check the claim":
+
+> **Answer the question you can actually settle, and say plainly which
+> question that was.**
+
+"Is this a split?" is not answerable from this data. "Are the two numbers in
+the same money?" is, and it is the question that decides whether the loss is
+real. The good answer refuses the first and settles the second, rather than
+dressing up an unanswerable question as a settled one.
+
+An assistant confidently refuting a false claim with an invalid proof is in
+the same failure class as one confidently confirming it. Both produce a
+reader who believes something for a bad reason.
 
 ### 3.3 The three retrieval states, in prose
 
@@ -208,13 +234,24 @@ started.
 | Lead-with-the-answer constraint in the system prompt, mirrored both sides | `src/lib/ai/response-policy.ts` + the `ai-chat` prompt half | Low. Prompt text; measurable by reading output. |
 | Prose-level provenance rule: a bare number in an answer is a defect | `response-policy.ts`, plus a render-time check | Medium. A render-time repair already exists for prose; this extends it. |
 | Three-state language mapped from `ResearchResult` | `src/lib/ai/` answer assembly | Low, and the contract already carries the state. |
-| Claim-checking pass: when the question asserts a fact, verify before building on it | New. Needs a retrieval tool for price-series discontinuity. | **High, and the valuable one.** This is the 3.2 behaviour. |
+| Claim-checking pass: when the question asserts a fact, verify before building on it | New. Needs a basis-comparison tool, **not** a discontinuity scan. | **High, and the valuable one.** This is the 3.2 behaviour. |
 
 The fourth row is the one that distinguishes this from a wording change, and it
-is also the one that could go wrong: a claim-checker that is confidently wrong
-in the other direction ("your split IS real") would be the same failure with
-the sign flipped. It must report the measurement, not the verdict — "largest
-single-day move 1.14x" is auditable, "there was no split" alone is not.
+is also the one that could go wrong. A claim-checker confidently wrong in the
+other direction is the same failure with the sign flipped — and as §3.2
+records, that is not hypothetical: I built exactly that checker and it was
+unsound.
+
+Two constraints follow, and they are the difference between a useful tool and
+a confident one:
+
+- **It reports the measurement, never the verdict.** "Cost $96.15 is the close
+  on 2026-03-31; mark $59.11 is the latest close, same table, same symbol" is
+  auditable. "There was no split" is not.
+- **It must be able to return "this data cannot settle that."** A checker with
+  no such output will always produce an answer, and the answer will sometimes
+  be manufactured. The split question is the worked example: the right output
+  is a refusal plus the question that *can* be settled.
 
 ---
 

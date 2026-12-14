@@ -106,13 +106,33 @@ it was found at all.
 
 GOOGL has price targets in **two different tables**, and they disagree:
 
-| Table | GOOGL values | Readers |
+| Table | Status | GOOGL values |
 |---|---|---|
-| `analyst_price_targets` | **$215** (2026-10-05, `is_official`), $185 (2025-08-01) | **8+** — `useSignalCards` (the dashboard cards), `useListRowSignals`, `usePortfolioLenses`, `useScenarioCards`, `useAssetWorkspace`, `useDesktopIdeas`, `useCapture`, `useAnalystPriceTargets` |
-| `price_targets` | bull **$340** · base **$285** · bear **$190** (2026-12-03) | **1** — `useScreenResults` |
+| `analyst_price_targets` | **CANONICAL** | **$215** (Mitchell, 2026-10-05), **$185** (Thompson, 2025-08-01) — both Base, no Bull or Bear at all |
+| `price_targets` | **LEGACY ladder, inert, pending removal** | bull **$340** · base **$285** · bear **$190** (2026-12-03) |
 
-Organization-wide: `price_targets` holds **66 rows across 22 assets**;
-`analyst_price_targets` holds **15 rows across 6 assets**.
+Who reads which:
+
+| Surface | Store |
+|---|---|
+| Dashboard signal cards (`useSignalCards`), list row signals, Asset Workspace, mobile lenses, Ideas, Capture, outcome history chart, UserTab | `analyst_price_targets` |
+| **Asset Page** (`AssetTab.tsx`) | `price_targets` — reads it; its writers are **callerless** |
+| Lists screening (`useScreenResults`) | `price_targets` — *was* the only live reader |
+
+`asset-page-trust.test.ts` already records the intended relationship:
+`price_targets` is the legacy ladder, and `handlePriceTargetSave` plus the two
+mutations it reaches are callerless, with a tripwire asserting they stay that
+way — *"If a future change wires a button to them, the second ladder becomes
+live again and an asset's targets acquire two incompatible homes."*
+
+Organization-wide: `price_targets` held **66 rows across 22 assets**;
+`analyst_price_targets` held **15 rows across 6 assets** — and those 15 are
+placeholders whose reasoning literally ends "Hypothetical."
+
+**A correction to my own first report of this.** I initially wrote that
+`price_targets` had "exactly one reader". That was wrong: I grepped
+`src/hooks`, `src/engine` and `src/lib` and missed `src/components`, where the
+**Asset Page itself** reads it. The table was never as dead as I said.
 
 **The consequence is visible on the dashboard right now.** The Case-vs-price
 card renders *"GOOGL is trading above every case you modelled — above your
@@ -121,14 +141,29 @@ highest case of $215"*. At $269.72 that is true of `analyst_price_targets` and
 The card is not wrong about its own source; it is reading one of two stores and
 describing it as "every case".
 
-Two separate problems, and they want separate fixes:
+Two separate problems, and they wanted separate fixes:
 
-1. **The product reads one store and speaks for both.** This is the same shape
-   as the five-valuation-engines finding, now in the case layer: the number is
-   defensible, the word "every" is not.
-2. **The demo's bull/base/bear cases are in the store almost nothing reads**, so
-   66 seeded targets across 22 names do not appear on the cards, the list rows
-   or the workspace. The six names that do show cases are the base seeder's.
+1. **A demo seeding deficiency.** The 66 cases were written to the legacy
+   table, so they never appeared on the cards, list rows or workspace. The six
+   names that did show cases were the base seeder's placeholders. **FIXED** —
+   the seeder now writes `analyst_price_targets` on its natural key
+   `(organization_id, scenario_id, user_id)`, and `useScreenResults` was
+   repointed to the canonical store, leaving the legacy ladder with no live
+   reader at all. No dual write: the legacy rows for this org are removed
+   rather than left as a second disagreeing source.
+2. **A product defect, still open.** The card says *"above every case you
+   modelled"* while reading one store, and — separately — computes that
+   maximum across *multiple analysts*. GOOGL Base is held at $215 by Mitchell
+   and $185 by Thompson, both flagged `is_official`. So "official" is
+   per-analyst, not per-firm, and "your highest case" is really "the highest
+   case anyone here holds". That is a wording and aggregation question for the
+   card, not a data question, and it is **not** fixed here.
+
+A note on attribution, since it constrained the fix: the natural key preserves
+it without a special case. Mitchell authored 13 of the 15 placeholders and is
+also a narrative author, so those collide and update. Thompson's differing
+GOOGL Base and AMZN Bear do not collide and survive untouched — which leaves
+the demo with a genuine example of two analysts disagreeing about one name.
 
 This is why §1 says a surface answering someone else's question is the root of
 most of these problems — and it is also a caution about this document: the
