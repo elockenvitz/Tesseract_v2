@@ -33,6 +33,18 @@
 #             coverage_admin organization scope, already merged to staging and
 #             green on a disposable PostgreSQL 17 cluster, but never yet run
 #             against a real Postgres.
+#
+#             OUTCOME: the trigger fired, and the run died in 0s with "a
+#             workflow file issue" -- no job created, no logs. A shell comment
+#             inside a `run:` block contained an empty GitHub expression, which
+#             GitHub substitutes even in a comment and cannot parse. Fixed in
+#             the commit "Fix the staging migration workflow's startup failure,
+#             caused by its own comment", with two guard checks that catch it.
+#
+# 2026-12-14  20261214000000  dry_run=true   re-run after that fix. Same
+#             request, unchanged: read the pending inventory and the plan, and
+#             change nothing. Only this log differs, which is what makes the
+#             push fire the workflow again.
 
 {
   "version": "20261214000000",
