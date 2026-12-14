@@ -70,3 +70,6 @@
 # under different ids, so conflicting on id was refused.
 # 2026-12-14 run 35: asset_contributions and price_targets no longer send
 # id on their natural-key upsert; rewriting the id broke the history FK.
+# 2026-12-14 run 36: numeric-column checking added to the plan.
+# trade_queue_items.conviction is TEXT and .priority is INTEGER; the
+# banded label had been going into the integer column.
