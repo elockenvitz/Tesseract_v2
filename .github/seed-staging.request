@@ -113,3 +113,4 @@
 # 2026-12-14 run 53: FIRST run against the converging seed-pilot-data
 # (ezbr_sha256 93739213...). The churn gate fails here if the deploy did
 # not take: it asserts the base seed wrote zero actorless coverage rows.
+# 2026-12-14 run 54: against the redeployed converging seed-pilot-data.
