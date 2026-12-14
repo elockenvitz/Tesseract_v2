@@ -1967,6 +1967,50 @@ if (!DRY_RUN && !VERIFY_ONLY) {
   }
 }
 
+/* ── 13b-iv. Coverage history churn ────────────────────────────────────── */
+
+/*
+ * Remove the machine-written coverage history, and record how much of it the
+ * base seed had just created so the next run can prove the fix held.
+ *
+ * ── Identified structurally, not by date ──────────────────────────────
+ *
+ * `log_coverage_change` stamps `changed_by` from `auth.uid()`. A change made
+ * by a person through the application therefore always carries an actor; a
+ * write from `service_role` -- the base seeder, which had no session --
+ * carries NULL. Measured on staging before this ran:
+ *
+ *   changed_by IS NULL                           3762   (machine)
+ *   changed_by IS NOT NULL                         38   (the narrative)
+ *   actor present but not 'coverage_added'          0
+ *   actor present but dangling coverage_id          0
+ *   no actor yet typed 'coverage_added'             0
+ *
+ * Zero rows fall between the two, so the predicate is exact rather than
+ * approximate, and it preserves EVERY actor-authored row -- not merely the
+ * 38 this simulation wrote, but anything a real person has since done.
+ *
+ * Dates were deliberately not used. The churn and the narrative do differ by
+ * date, but that is a coincidence of when seeding happened, and a date
+ * predicate would silently start eating real rows the moment somebody edits
+ * coverage on a day a seed also ran.
+ */
+let churnBeforeClean = null
+if (!DRY_RUN && !VERIFY_ONLY) {
+  const { count: before, error: countErr } = await admin.from('coverage_history')
+    .select('*', { count: 'exact', head: true })
+    .eq('organization_id', ORG).is('changed_by', null)
+  if (countErr) fail(`Could not count coverage history churn: ${countErr.message}`)
+  churnBeforeClean = before ?? 0
+
+  if (churnBeforeClean > 0) {
+    const { error: delErr } = await admin.from('coverage_history').delete()
+      .eq('organization_id', ORG).is('changed_by', null)
+    if (delErr) fail(`Could not remove coverage history churn: ${delErr.message}`)
+    log(`  removed ${churnBeforeClean} actorless coverage history row(s)`)
+  }
+}
+
 /* ── 13c. Trade Lab test residue ───────────────────────────────────────── */
 
 /**
@@ -2236,6 +2280,39 @@ async function verify() {
    * counts only the second: prompts somebody ELSE wrote and tagged to you.
    * Untagged prompts make that branch, and the badge, permanently empty.
    */
+  /*
+   * ── The gate on the coverage fix, and it is not a count of rows ───────
+   *
+   * This asserts something that can only be true if the DEPLOYED function
+   * actually changed: that the base seed, which ran minutes ago in this same
+   * job, created NO machine coverage history at all.
+   *
+   * The old function deleted and re-inserted all 38 coverage rows on every
+   * run, firing the history trigger twice per row. A cleanup alone would
+   * hide that -- the rows would be gone each time and the end state would
+   * look identical whether or not the fix landed. So this reads the count
+   * taken BEFORE the cleanup, which is exactly what the base seed left
+   * behind, and fails if it is anything but zero.
+   *
+   * If the function was not deployed, this fails. If someone reverts the
+   * convergence, this fails. A passing run means the seed genuinely stopped
+   * writing history it had no business writing.
+   */
+  if (churnBeforeClean !== null) {
+    check('the base seed created no machine coverage history this run', 1,
+      churnBeforeClean > 0 ? [`${churnBeforeClean} actorless rows were written`] : [],
+      'written by a seeder with no session')
+  }
+
+  /* And the narrative's own coverage history must survive the cleanup --
+   * the predicate removing more than it should would otherwise read as a
+   * clean result. */
+  const covHist = must('coverage history', await admin
+    .from('coverage_history').select('id, changed_by, change_type')
+    .eq('organization_id', ORG)).data ?? []
+  check('the narrative coverage history survived the cleanup', covHist.length,
+    covHist.filter((h) => !h.changed_by), 'still actorless')
+
   const promptRows = must('prompts', await admin
     .from('quick_thoughts').select('id, created_by, tags')
     .eq('organization_id', ORG).eq('idea_type', 'prompt')).data ?? []

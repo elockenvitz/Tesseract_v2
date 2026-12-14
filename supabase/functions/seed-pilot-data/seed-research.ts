@@ -55,6 +55,30 @@ import {
 // deno-lint-ignore no-explicit-any
 type Admin = any
 
+/**
+ * When the demo team's coverage began.
+ *
+ * A FIXED date, deliberately. The previous `daysAgoIso(365)` was recomputed
+ * from the clock on every run, so the same seeding operation produced a
+ * different value each calendar day and the coverage audit trail recorded a
+ * date change that nobody made. A seeder's output should depend on its
+ * narrative, not on when it happened to run.
+ */
+const COVERAGE_START_DATE = '2025-12-01'
+
+/** One coverage row as this seeder wants it to exist. */
+export interface CoverageRow {
+  organization_id: string
+  asset_id: string
+  user_id: string
+  analyst_name: string
+  created_by: string
+  notes: string | null
+  is_active: boolean
+  coverage_scope: string
+  start_date: string
+}
+
 export interface SeatIds {
   analyst: string
   pm: string
@@ -118,10 +142,104 @@ export async function deleteResearchRows(
     .eq('organization_id', organizationId).in('created_by', seatIds)
   await admin.from('asset_notes').delete()
     .eq('organization_id', organizationId).in('created_by', seatIds)
-  await admin.from('coverage').delete()
-    .eq('organization_id', organizationId).in('user_id', seatIds)
-  await admin.from('workflows').delete()
+
+  /*
+   * `coverage` is NOT deleted here, and that is the fix.
+   *
+   * Deleting and re-inserting made `coverage` itself idempotent and left
+   * `coverage_history` permanently dirtier for it. Every cycle fires
+   * `log_coverage_change` twice per row -- once `deleted`, once `created` --
+   * and nothing ever deletes history, so the audit trail grew by roughly
+   * 76 rows a run forever. Measured on staging at 3,762 machine rows against
+   * 38 real ones.
+   *
+   * Upserting is not enough either. The UPDATE branch of that trigger ends
+   * in `ELSE v_change_type := 'dates_changed'`, so it writes a history row
+   * for an update that changed NOTHING. There is no quiet path through it.
+   *
+   * So coverage is CONVERGED instead: read what is there, insert only what
+   * is missing, update only what genuinely differs, and leave a row that
+   * already matches completely untouched. A seeder that re-runs should
+   * reach the same state, not re-perform the same history.
+   *
+   * See `seedCoverageConverging` below.
+   */
+
+  /*
+   * The delete's error is CHECKED now. It was discarded, and that is why
+   * twenty-five workflow templates accumulated where five were wanted: once
+   * anything references a workflow -- a stage, a requirement label, a branch
+   * run -- this delete fails on a foreign key, the failure was thrown away,
+   * and the unconditional insert below then added another five. Five seeds,
+   * five copies of each name.
+   */
+  const { error: wfDelErr } = await admin.from('workflows').delete()
     .eq('organization_id', organizationId).in('created_by', seatIds)
+  if (wfDelErr) {
+    throw new Error(
+      `Could not clear the previous run's workflow templates: ${wfDelErr.message}. `
+      + 'Something references them -- a stage, a requirement label or a branch run. '
+      + 'Resolve that rather than inserting another copy beside them.',
+    )
+  }
+}
+
+/**
+ * The coverage rows this seeder wants, reconciled against the rows that are
+ * already there, writing only the difference.
+ *
+ * Returns how many it inserted, updated and left alone, so the caller can
+ * report that a repeat run wrote nothing -- which is the only way to see that
+ * the convergence works rather than to assume it.
+ */
+export async function seedCoverageConverging(
+  admin: Admin,
+  organizationId: string,
+  seatIds: string[],
+  desired: CoverageRow[],
+): Promise<{ inserted: number; updated: number; unchanged: number }> {
+  const { data: existing, error: readErr } = await admin.from('coverage')
+    .select('id, asset_id, user_id, analyst_name, start_date, is_active, notes, coverage_scope')
+    .eq('organization_id', organizationId).in('user_id', seatIds)
+  if (readErr) throw new Error(`Could not read existing coverage: ${readErr.message}`)
+
+  const key = (r: { asset_id: string; user_id: string }) => `${r.asset_id}|${r.user_id}`
+  const byKey = new Map((existing ?? []).map((r) => [key(r), r]))
+
+  const toInsert: CoverageRow[] = []
+  const toUpdate: { id: string; patch: Partial<CoverageRow> }[] = []
+  let unchanged = 0
+
+  for (const row of desired) {
+    const found = byKey.get(key(row))
+    if (!found) {
+      toInsert.push(row)
+      continue
+    }
+    /* Compared field by field. A row that matches is skipped entirely --
+     * not re-written with the same values, because the trigger cannot tell
+     * the difference and would log it as a change. */
+    const patch: Partial<CoverageRow> = {}
+    if (found.analyst_name !== row.analyst_name) patch.analyst_name = row.analyst_name
+    if (found.start_date !== row.start_date) patch.start_date = row.start_date
+    if (found.is_active !== row.is_active) patch.is_active = row.is_active
+    if ((found.notes ?? null) !== (row.notes ?? null)) patch.notes = row.notes
+    if (found.coverage_scope !== row.coverage_scope) patch.coverage_scope = row.coverage_scope
+
+    if (Object.keys(patch).length === 0) unchanged += 1
+    else toUpdate.push({ id: found.id, patch })
+  }
+
+  if (toInsert.length) {
+    const { error } = await admin.from('coverage').insert(toInsert)
+    if (error) throw new Error(`Failed to insert coverage: ${error.message}`)
+  }
+  for (const u of toUpdate) {
+    const { error } = await admin.from('coverage').update(u.patch).eq('id', u.id)
+    if (error) throw new Error(`Failed to update coverage ${u.id}: ${error.message}`)
+  }
+
+  return { inserted: toInsert.length, updated: toUpdate.length, unchanged }
 }
 
 /**
@@ -166,7 +284,7 @@ export async function seedResearch(
   await deleteResearchRows(admin, organizationId, seatIds)
 
   // ── Coverage ────────────────────────────────────────────────────────
-  const coverageRows = COVERAGE
+  const coverageRows: CoverageRow[] = COVERAGE
     .filter(c => assetId.has(c.symbol))
     .map(c => ({
       organization_id: organizationId,
@@ -177,13 +295,23 @@ export async function seedResearch(
       notes: c.note,
       is_active: true,
       coverage_scope: 'org',
-      start_date: daysAgoIso(365).slice(0, 10),
+      /*
+       * A FIXED date, not `daysAgoIso(365)`.
+       *
+       * Relative to today, this value moves every calendar day, so the
+       * convergence below would see a real difference and write a real
+       * `dates_changed` record -- once a day, forever, describing nothing
+       * that happened. "Coverage began on this date" is a fact about the
+       * narrative, so it is written down rather than recomputed.
+       */
+      start_date: COVERAGE_START_DATE,
     }))
 
-  if (coverageRows.length) {
-    const { error } = await admin.from('coverage').insert(coverageRows)
-    if (error) throw new Error(`Failed to seed coverage: ${error.message}`)
-  }
+  const cov = await seedCoverageConverging(admin, organizationId, seatIds, coverageRows)
+  console.log(
+    `coverage: ${cov.inserted} inserted, ${cov.updated} updated, `
+    + `${cov.unchanged} already correct and left alone`,
+  )
 
   // ── Research notes ──────────────────────────────────────────────────
   const noteRows = NOTES
@@ -415,8 +543,33 @@ export async function seedResearch(
     updated_at: daysAgoIso(200),
   }))
 
-  const { error: wfErr } = await admin.from('workflows').insert(workflowRows)
-  if (wfErr) throw new Error(`Failed to seed workflows: ${wfErr.message}`)
+  /*
+   * Insert only the names that are not already there.
+   *
+   * This was an unconditional insert paired with a delete whose error was
+   * discarded, which is how twenty-five templates accumulated where five
+   * were wanted -- five identically named copies of each, twenty of them
+   * empty shells on screen. The delete now reports its failures, and this
+   * no longer adds a second copy of a name that exists.
+   *
+   * Matched on (organization_id, name) rather than on an id, because the
+   * rows are created without one and the name is what a reader sees twice.
+   */
+  const { data: liveWf, error: wfReadErr } = await admin.from('workflows')
+    .select('name').eq('organization_id', organizationId).is('parent_workflow_id', null)
+  if (wfReadErr) throw new Error(`Could not read existing workflows: ${wfReadErr.message}`)
+
+  const haveName = new Set((liveWf ?? []).map((w: { name: string }) => w.name))
+  const missingWf = workflowRows.filter(w => !haveName.has(w.name))
+
+  if (missingWf.length) {
+    const { error: wfErr } = await admin.from('workflows').insert(missingWf)
+    if (wfErr) throw new Error(`Failed to seed workflows: ${wfErr.message}`)
+  }
+  console.log(
+    `workflow templates: ${missingWf.length} inserted, `
+    + `${workflowRows.length - missingWf.length} already present and left alone`,
+  )
 
   return {
     coverage: coverageRows.length,
