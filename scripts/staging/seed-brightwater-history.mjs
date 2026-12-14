@@ -1618,7 +1618,25 @@ LISTS.forEach((l, i) => {
     })
   })
 })
-await put('asset_lists', listRows, { conflict: 'name,created_by' })
+/*
+ * Conflict on the PRIMARY KEY, not on (name, created_by).
+ *
+ * The natural key was chosen because `asset_lists` carries a unique index on
+ * it, and that worked until a list was RENAMED. Renaming "Carrying Basis
+ * Needs Attention" to "Losses We Explained Away" kept the derived id and
+ * changed the name, so the natural-key upsert matched nothing, fell to
+ * INSERT, and collided on the id it already held:
+ *
+ *   asset_lists (as founder): duplicate key value violates unique
+ *   constraint "asset_lists_pkey"
+ *
+ * The derived id is this simulation's own identity for the row and it is
+ * what a rename must be applied THROUGH. Conflicting on it makes the rename
+ * an update of the existing list rather than a second list beside it --
+ * which matters here specifically, because the row being renamed is the one
+ * whose brief told a reader to disregard a real loss.
+ */
+await put('asset_lists', listRows, { conflict: 'id' })
 await putChild('asset_list_items', listItemRows, 'list_id')
 
 /* ── 13. Projects ──────────────────────────────────────────────────────── */
