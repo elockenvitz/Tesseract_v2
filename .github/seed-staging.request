@@ -50,3 +50,6 @@
 # nothing and refused to construct. Correct failure, caught before any
 # write. Fixed in cff90ba5.
 
+# 2026-12-14 run 29: re-run after paging the price history. The 1000-row
+# PostgREST default had truncated the 19,038-row cache to its oldest
+# slice, so the first trade price lookup failed on a covered date.
