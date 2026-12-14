@@ -706,6 +706,23 @@ const VOCAB = {
  * observation, which is exactly how a vacuous gate survives.
  */
 const VOCAB_INJECT = process.env.VOCAB_INJECT === '1'
+
+/*
+ * STORE_INJECT reproduces the exact regression the two case-store gates
+ * exist to catch: cases written to the LEGACY `price_targets` ladder instead
+ * of the canonical `analyst_price_targets`, which is how 66 carefully
+ * written bull/base/bear cases came to be invisible to every surface that
+ * shows a case.
+ *
+ * With it set, the seeder writes the legacy table and skips the legacy
+ * cleanup. Both gates must then fail -- "every researched name has its cases
+ * in the store the product reads" and "the legacy price_targets ladder holds
+ * nothing for this org". If either still passes, that gate is decoration.
+ *
+ * Never set in the workflow. It exists to be run once, deliberately, to
+ * prove the gates can observe their own failure mode.
+ */
+const STORE_INJECT = process.env.STORE_INJECT === '1'
 let injected = false
 
 /**
@@ -1362,8 +1379,23 @@ await put('asset_notes', noteRows)
  * organization_id stays out of the payload even though it names a column of
  * the index: the target is matched AFTER the BEFORE INSERT trigger sets it.
  */
-await put('analyst_price_targets', targetRows,
-  { conflict: 'organization_id,scenario_id,user_id', omitId: true })
+if (STORE_INJECT) {
+  /* The regression, reproduced: write the legacy ladder on its old natural
+   * key, shedding the columns that table does not have. */
+  const legacyShape = targetRows.map(({ scenario_id, user_id, is_official,
+    timeframe_type, probability, ...rest }) => ({
+    ...rest,
+    type: ['bull', 'base', 'bear'].find((t) => rest.id.endsWith(`-${t}`))
+      ?? 'base',
+    timeframe: '12m',
+  }))
+  log('  STORE_INJECT: writing the LEGACY price_targets ladder on purpose')
+  await put('price_targets', legacyShape,
+    { conflict: 'organization_id,asset_id,type', omitId: true })
+} else {
+  await put('analyst_price_targets', targetRows,
+    { conflict: 'organization_id,scenario_id,user_id', omitId: true })
+}
 
 /* ── 11. The decision lifecycle, chain by chain ────────────────────────── */
 
@@ -2134,7 +2166,7 @@ if (!DRY_RUN && !VERIFY_ONLY) {
  * is staging; production is not in scope and this seeder cannot reach it.
  */
 let legacyTargetsRemoved = null
-if (!DRY_RUN && !VERIFY_ONLY) {
+if (!DRY_RUN && !VERIFY_ONLY && !STORE_INJECT) {
   const { count: before, error: countErr } = await admin.from('price_targets')
     .select('*', { count: 'exact', head: true })
     .eq('organization_id', ORG)

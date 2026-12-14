@@ -101,6 +101,36 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: node scripts/staging/seed-brightwater-history.mjs --dry-run
 
+      # Prove the two case-store gates are not decoration.
+      #
+      # These cannot be proven by a dry run, unlike the vocabulary check: they
+      # read what was WRITTEN, so with no write they read the existing correct
+      # state and pass for the wrong reason. The only honest proof is to
+      # commit the regression and watch them catch it.
+      #
+      # STORE_INJECT writes the cases to the LEGACY `price_targets` ladder --
+      # the exact defect that left 66 bull/base/bear cases invisible to every
+      # surface showing a case -- and skips the legacy cleanup, so both
+      # "every researched name has its cases in the store the product reads"
+      # and "the legacy price_targets ladder holds nothing for this org" must
+      # fail. The seeder exits non-zero when any check fails, so a SUCCESS
+      # here means a gate let the regression through.
+      #
+      # Safe to run against staging: the apply step immediately after writes
+      # the canonical store and removes the legacy rows, so the injected state
+      # does not outlive this job. Verified by the normal verification that
+      # follows it.
+      - name: Prove the case-store gates catch cases in the wrong table
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          STORE_INJECT: '1'
+        run: |
+          if node scripts/staging/seed-brightwater-history.mjs --reset; then
+            echo "::error::Cases were written to the legacy ladder and the gates passed. They are vacuous."
+            exit 1
+          fi
+          echo "Both case-store gates refused the regression, as they must."
+
       # --reset removes THIS SIMULATION'S OWN rows before rewriting them,
       # addressed by derived id only. It is needed because authorship can
       # change between versions: a row written by one seat cannot be updated
