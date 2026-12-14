@@ -1563,9 +1563,33 @@ if (!DRY_RUN) {
  * the counts: a Trade Book row with no recommendation behind it is the
  * specific failure that makes a demo misleading rather than thin.
  */
+/**
+ * A failed read must not read as an empty one.
+ *
+ * `q('accepted_trades')` filtered on `organization_id`, a column that table
+ * does not have. PostgREST returned an error, the error was never looked at,
+ * `.count` was null, and the report printed "Trade Book rows 0" while
+ * seventeen rows sat in the table. Worse, four relationship checks were
+ * built on the same broken read, so every one of them reported PASS over an
+ * empty array -- "every Trade Book row has a recommendation behind it" is
+ * trivially true of no rows at all.
+ *
+ * That is the failure this verifier exists to catch, reproduced inside the
+ * verifier. So: every read is checked, and a check with no subjects FAILS
+ * rather than passes.
+ */
+function must(label, res) {
+  if (res.error) fail(`verification read '${label}' failed: ${res.error.message}`)
+  return res
+}
+
 async function verify() {
   const q = (t, f = (x) => x) => f(admin.from(t).select('*', { count: 'exact', head: true })
     .eq('organization_id', ORG))
+
+  /* accepted_trades reaches its tenant through the portfolio, not a column. */
+  const qTrades = (f = (x) => x) => f(admin.from('accepted_trades')
+    .select('*', { count: 'exact', head: true }).eq('portfolio_id', PORTFOLIO))
 
   const [thoughts, prompts, notes, contribs, targets, ideas, asks, trades,
     reviews, lists, projects, themes] = await Promise.all([
@@ -1577,7 +1601,7 @@ async function verify() {
     q('trade_queue_items'),
     admin.from('decision_requests').select('*', { count: 'exact', head: true })
       .eq('portfolio_id', PORTFOLIO),
-    q('accepted_trades'),
+    qTrades(),
     q('decision_reviews'),
     q('asset_lists'),
     q('projects'),
@@ -1592,72 +1616,87 @@ async function verify() {
     'Outcome reviews': reviews.count, 'Lists': lists.count,
     'Projects': projects.count, 'Themes': themes.count,
   }
+  for (const [label, res] of Object.entries({
+    thoughts, prompts, notes, contribs, targets, ideas, asks, trades,
+    reviews, lists, projects, themes,
+  })) must(label, res)
+
   log('Counts, read back from the database:')
   for (const [k, v] of Object.entries(counts)) log(`  ${k.padEnd(26)} ${String(v ?? 0).padStart(4)}`)
 
-  /* Relationship integrity: the four-record chain must hold. */
+  /* Relationship integrity: the four-record chain must hold.
+   *
+   * Every check declares how many rows it examined. A check over zero rows
+   * is reported as EMPTY and counts as a failure, because "no row broke the
+   * rule" and "no row was looked at" are the same sentence otherwise. */
   const checks = []
-  const { data: orphanTrades } = await admin
-    .from('accepted_trades').select('id, decision_request_id').eq('organization_id', ORG)
-  const noAsk = (orphanTrades ?? []).filter((t) => !t.decision_request_id)
-  checks.push(['every Trade Book row has a recommendation behind it', noAsk.length === 0,
-    `${noAsk.length} without one`])
+  const check = (name, subjects, offenders, noun) => checks.push([
+    name, subjects, offenders.length, noun,
+  ])
 
-  const { data: askLinks } = await admin
-    .from('decision_requests').select('id, trade_queue_item_id, accepted_trade_id')
-    .eq('portfolio_id', PORTFOLIO)
-  const noIdea = (askLinks ?? []).filter((a) => !a.trade_queue_item_id)
-  checks.push(['every recommendation points at an idea', noIdea.length === 0,
-    `${noIdea.length} without one`])
+  const tradeRowsDb = must('trades for chain check', await admin
+    .from('accepted_trades')
+    .select('id, created_at, decision_request_id, asset_id, target_weight, '
+      + 'price_at_acceptance, price_basis, price_as_of, execution_status')
+    .eq('portfolio_id', PORTFOLIO)).data ?? []
 
-  const { data: revLinks } = await admin
+  check('every Trade Book row has a recommendation behind it', tradeRowsDb.length,
+    tradeRowsDb.filter((t) => !t.decision_request_id), 'without one')
+
+  const askLinks = must('recommendations', await admin
+    .from('decision_requests').select('id, trade_queue_item_id, accepted_trade_id, created_at')
+    .eq('portfolio_id', PORTFOLIO)).data ?? []
+  check('every recommendation points at an idea', askLinks.length,
+    askLinks.filter((a) => !a.trade_queue_item_id), 'without one')
+
+  const linked = askLinks.filter((a) => a.accepted_trade_id)
+  check('every committed trade is linked back from its recommendation',
+    tradeRowsDb.filter((t) => t.decision_request_id).length,
+    tradeRowsDb.filter((t) => t.decision_request_id
+      && !linked.some((a) => a.accepted_trade_id === t.id)), 'not linked back')
+
+  const revLinks = must('reviews', await admin
     .from('decision_reviews').select('id, decision_id, trade_queue_item_id')
-    .eq('organization_id', ORG)
-  const ideaIds = new Set((await admin.from('trade_queue_items').select('id')
-    .eq('organization_id', ORG)).data?.map((r) => r.id) ?? [])
-  const badRev = (revLinks ?? []).filter((r) => !ideaIds.has(r.decision_id))
-  checks.push(['every outcome review resolves to a real idea', badRev.length === 0,
-    `${badRev.length} orphaned`])
+    .eq('organization_id', ORG)).data ?? []
+  const ideaIds = new Set((must('ideas', await admin.from('trade_queue_items')
+    .select('id').eq('organization_id', ORG)).data ?? []).map((r) => r.id))
+  check('every outcome review resolves to a real idea', revLinks.length,
+    revLinks.filter((r) => !ideaIds.has(r.decision_id)), 'orphaned')
 
   /* Financial reconciliation: an executed trade's target weight against the
    * weight the position actually carries. */
-  const { data: tr } = await admin
-    .from('accepted_trades').select('asset_id, target_weight, price_at_acceptance, price_basis, price_as_of')
-    .eq('organization_id', ORG).eq('execution_status', 'complete')
+  const done = tradeRowsDb.filter((t) => t.execution_status === 'complete')
   const posByAsset = new Map((positions.data ?? []).map((p) => [p.asset_id, p]))
-  const mismatched = (tr ?? []).filter((t) => {
-    const p = posByAsset.get(t.asset_id)
-    return !p || Math.abs(Number(t.target_weight) - Number(p.weight_pct)) > 0.01
-  })
-  checks.push(['executed trades reconcile to the holdings snapshot', mismatched.length === 0,
-    `${mismatched.length} disagree`])
+  check('executed trades reconcile to the holdings snapshot', done.length,
+    done.filter((t) => {
+      const p = posByAsset.get(t.asset_id)
+      return !p || Math.abs(Number(t.target_weight) - Number(p.weight_pct)) > 0.01
+    }), 'disagree')
 
-  const noProv = (tr ?? []).filter((t) => t.price_basis !== 'stored_close' || !t.price_as_of)
-  checks.push(['every trade price is traceable to a dated close', noProv.length === 0,
-    `${noProv.length} without provenance`])
+  check('every trade price is traceable to a dated close', done.length,
+    done.filter((t) => t.price_basis !== 'stored_close' || !t.price_as_of),
+    'without provenance')
 
   /* Chronology, as stored rather than as intended. */
-  const { data: chrono } = await admin
-    .from('accepted_trades').select('id, created_at, decision_request_id')
-    .eq('organization_id', ORG)
-  const askById = new Map((askLinks ?? []).map((a) => [a.id, a]))
-  const { data: askTimes } = await admin
-    .from('decision_requests').select('id, created_at, reviewed_at').eq('portfolio_id', PORTFOLIO)
-  const askTimeById = new Map((askTimes ?? []).map((a) => [a.id, a]))
-  const backwards = (chrono ?? []).filter((t) => {
-    const a = askTimeById.get(t.decision_request_id)
-    return a && new Date(t.created_at) < new Date(a.created_at)
-  })
-  checks.push(['no trade predates the recommendation it came from', backwards.length === 0,
-    `${backwards.length} out of order`])
-  void askById
+  const askTimeById = new Map(askLinks.map((a) => [a.id, a]))
+  const dated = tradeRowsDb.filter((t) => askTimeById.has(t.decision_request_id))
+  check('no trade predates the recommendation it came from', dated.length,
+    dated.filter((t) => new Date(t.created_at)
+      < new Date(askTimeById.get(t.decision_request_id).created_at)), 'out of order')
 
   log('')
   log('Relationship and reconciliation checks:')
   let failed = 0
-  for (const [name, ok, detail] of checks) {
-    log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` — ${detail}`}`)
-    if (!ok) failed += 1
+  for (const [name, subjects, offenders, noun] of checks) {
+    if (subjects === 0) {
+      log(`  EMPTY ${name} — NOTHING WAS CHECKED`)
+      failed += 1
+    } else if (offenders > 0) {
+      log(`  FAIL  ${name} — ${offenders} of ${subjects} ${noun}`)
+      failed += 1
+    } else {
+      log(`  PASS  ${name} (${subjects} checked)`)
+    }
   }
   if (failed) {
     console.error(`\n${failed} integrity check(s) FAILED.`)
