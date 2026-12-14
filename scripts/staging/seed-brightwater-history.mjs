@@ -1142,6 +1142,8 @@ const ideaRows = []
 const thesisRows = []
 const askRows = []
 const tradeRows = []
+/* The second half of the circular link between a request and its trade. */
+const backlinks = []
 const reviewRows = []
 
 for (const c of CASES) {
@@ -1276,8 +1278,22 @@ for (const c of CASES) {
       deferred_trigger: rec.deferred_trigger,
       deferred_until: dateOf(45),
     } : {}),
-    ...(tradeId ? { accepted_trade_id: tradeId } : {}),
+    /* accepted_trade_id is DELIBERATELY NOT SET HERE.
+     *
+     * The link is circular: decision_requests.accepted_trade_id points at
+     * the trade, and accepted_trades.decision_request_id points back at the
+     * request. Whichever goes first, the other's id does not exist yet, and
+     * the FK says so:
+     *
+     *   insert or update on table "decision_requests" violates foreign key
+     *   constraint "decision_requests_accepted_trade_id_fkey"
+     *
+     * The request is written first because the trade genuinely depends on
+     * it -- a committed trade without the ask that authorised it is the
+     * shape this product exists to prevent -- and the back-reference is
+     * filled in once the trade exists. Collected here, applied below. */
   })
+  if (tradeId) backlinks.push({ id: askId, accepted_trade_id: tradeId })
 
   if (!c.trade) continue
 
@@ -1382,6 +1398,18 @@ await put('trade_queue_items', ideaRows)
 await putChild('trade_idea_theses', thesisRows, 'trade_queue_item_id')
 await putChild('decision_requests', askRows, 'trade_queue_item_id')
 await put('accepted_trades', tradeRows, { service: true })
+
+/* Now that the trades exist, close the loop back to the requests that
+ * authorised them. service_role because the FK is the only thing being set
+ * and the row's authorship is already established. */
+if (!DRY_RUN && backlinks.length) {
+  for (const b of backlinks) {
+    const { error } = await admin.from('decision_requests')
+      .update({ accepted_trade_id: b.accepted_trade_id }).eq('id', b.id)
+    if (error) fail(`decision_requests backlink ${b.id}: ${error.message}`)
+  }
+  log(`  linked ${backlinks.length} decision requests to their committed trade`)
+}
 await put('decision_reviews', reviewRows)
 
 /* ── 12. Lists ─────────────────────────────────────────────────────────── */
