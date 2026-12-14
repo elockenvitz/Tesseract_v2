@@ -62,3 +62,6 @@
 # 2026-12-14 run 32: apply now passes --reset. Residue from the earlier
 # service_role runs had the wrong authorship, so RLS refused the upsert
 # UPDATE path for a seat that did not own those rows.
+# 2026-12-14 run 33: adds a column-vocabulary check to the plan, with an
+# injected bad value proving it is not vacuous, plus three real fixes:
+# visibility, thesis direction/conviction and coverage change_type.
