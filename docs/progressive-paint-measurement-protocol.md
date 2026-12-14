@@ -137,3 +137,81 @@ comment gives: "sometimes a preview URL is the point."
 Signing in requires entering a password, which I do not do. **One sign-in by the account holder on the preview URL unblocks every remaining metric**, after which the whole table above can be filled from cold loads on both origins.
 
 The "before" column does not depend on that: `docs/dashboard-load-performance.md` already holds the cold authenticated baseline (FCP = LCP = 10,608 ms, 377 requests, 57 of 170 duplicated).
+
+---
+
+## Results, 2026-12-14 — authenticated, signed in as Emily Thompson
+
+Both origins measured back to back in one browser session, same window, same
+account, desktop 1920x945, warm HTTP cache (119-125 cached resources each).
+Confirmed the builds really differ: `WorkspaceSkeleton.tsx` and
+`attention/pass-cache.ts` are PRESENT on the preview and ABSENT on staging.
+
+### The headline is unflattering: progressive paint bought nothing measurable
+
+| | Staging (before) | Preview (after) |
+|---|---|---|
+| first-paint / FCP | 252 ms | 252 ms |
+| **Header present** | **1,213 ms** | **1,221 ms** |
+| Skeleton elements at peak | **12** | **12** |
+| First real content | 3,655 ms | 4,015 ms |
+| Settled | 4,885 ms | 4,429 ms |
+| LCP | 8,952 ms | 6,568 ms |
+| CLS | 0 | 0.0055 |
+
+**Chrome already painted at ~1.2 s before the change, and it paints at ~1.2 s
+after.** The 12 `.animate-pulse` elements are identical on both sides -- they
+are the dashboard's own pre-existing tile skeletons, not `WorkspaceSkeleton`.
+Counting them was not a test of this change, and for one measurement round it
+looked like a pass. The blocking branch this change short-circuits was not what
+held the chrome back.
+
+The 10,608 ms figure in `dashboard-load-performance.md` was a COLD load. Warm,
+staging already paints at 252 ms. **A warm load cannot test the blank-screen
+problem**, and the HTTP cache cannot be cleared from the tools available here.
+
+### What IS attributable, and proven
+
+`useAttention` is the only code path the preview changed that touches these,
+so the reduction is clean:
+
+| Request path | Staging | Preview |
+|---|---|---|
+| `/rest/v1/project_assignments` | **8x** | **1x** |
+| `/rest/v1/projects` | 6x | 3x |
+| `/rest/v1/quick_thoughts` | 12x | 8x |
+| `/rest/v1/trade_queue_items` | 10x | 8x |
+| `/rest/v1/coverage` | 7x | 5x |
+
+8x -> 1x is the fix doing exactly what it was written to do, in a deployed
+build. Other rows are confounded (staging carries the `useScreenResults`
+repoint the preview lacks) and totals drift with time on page, so only the
+`project_assignments` row is quoted as proof.
+
+### The next bottleneck, now measured precisely
+
+`/.netlify/functions/quote`: **59 calls for 38 distinct symbols.** 17 symbols
+fetched once, **21 fetched exactly twice** -- so 21 wasted calls, each a
+Netlify function invocation hitting Yahoo. The existing coalescer dedupes
+same-tick callers; these are two mount points requesting the same symbols on
+different ticks, which it cannot see. Fixing this needs a short-lived result
+cache keyed by (symbol, range, interval), not a wider in-flight map.
+
+Cold entry bundle, fetched with `cache: 'reload'`: **5,258 KB JS + 361 KB CSS,
+1,379 ms**. So the bundle explains roughly 2 s of a cold load. The rest of the
+~10.6 s is the data waterfall, which is where the remaining work is.
+
+### Not measured -- stated, not estimated
+
+- **Mobile.** `resize_window` returns "Successfully resized" and the viewport
+  stays 1920x945; Chrome refuses a resize while the window is maximized. The
+  success message is a false positive. No mobile number is reported here
+  because none was taken.
+- **Organization switching.** Emily Thompson has exactly ONE active membership
+  (Brightwater Capital), confirmed in the database. There is no second org to
+  switch to, so this account cannot exercise the path at all.
+- **Pilot gating** held in the sense that matters: at 1,221 ms the body held
+  602 characters and 12 skeletons, and the tab labels appear only at 4,015 ms
+  with 21,536 characters. No ungated tab flashed before the gated set resolved.
+  That is consistent with the loading branch passing `tabs={[]}`, but it is one
+  observation of one account, not a gate.
