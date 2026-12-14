@@ -150,6 +150,74 @@ export function ackCovers(ack, fn) {
   return { covers: true, pin: 'standing' }
 }
 
+/**
+ * Does this acknowledgement still cover an A4 undeployed-change finding?
+ *
+ * A4 is the one check whose subject is a RELATIONSHIP between two artifacts --
+ * the committed source and the deployed build -- rather than a property of
+ * one. So it needs its own rule, and the rule is stricter than `ackCovers`:
+ *
+ *   BOTH sides must be pinned, and there is NO standing form.
+ *
+ * Why both. Pin only the deployed bundle and the entry survives any number of
+ * new commits to that function, so acknowledging "calendar-sync is 51 days
+ * behind" would silently also cover a security fix committed tomorrow -- which
+ * is precisely the thing A4 exists to catch, and precisely how the
+ * fetch-url-metadata proxy stayed open for ten months behind an accepted
+ * baseline. Pin only the source commit and a redeploy leaves the entry
+ * claiming a drift that no longer exists, so the backlog stops shrinking on
+ * its own and the ratchet has to be lowered by someone remembering to.
+ *
+ * Why no standing form. "Production is behind" is never true of a function's
+ * nature. An A4 entry with no pin would be a permanent exemption from the
+ * check, which is a suppression list, which is the thing
+ * security-posture-exemptions.json says in its own header it must not become.
+ *
+ * The consequence is the property that makes this safe to use for a deferred
+ * release: deploy the function and the ack expires by itself; commit to the
+ * function and the ack expires by itself. Either way A4 re-arms without
+ * anybody choosing to re-arm it.
+ *
+ * @param {object} ack entry from edge.undeployedChange
+ * @param {object} fn the deployed function from the capture
+ * @param {string | undefined} sourceSha commit that last touched its source
+ */
+export function ackCoversUndeployedChange(ack, fn, sourceSha) {
+  if (!ack) return { covers: false, why: 'no acknowledgement' }
+  if (!fn) return { covers: false, why: 'not deployed' }
+
+  const pinnedBundle = typeof ack.bundle_sha256 === 'string' && ack.bundle_sha256.length > 0
+  const pinnedSource = typeof ack.source_sha === 'string' && ack.source_sha.length > 0
+  if (!pinnedBundle || !pinnedSource) {
+    return {
+      covers: false,
+      why:
+        'an A4 acknowledgement must pin BOTH `bundle_sha256` (the deployed build) and ' +
+        '`source_sha` (the committed source). An entry missing either is not an ' +
+        'acknowledgement of a specific drift, it is a standing exemption from the check.',
+    }
+  }
+  if (ack.bundle_sha256 !== fn.ezbr_sha256) {
+    return {
+      covers: false,
+      why:
+        `the deployed BUNDLE changed (${ack.bundle_sha256.slice(0, 12)} -> ` +
+        `${String(fn.ezbr_sha256).slice(0, 12)}): this function has been redeployed, so the ` +
+        `acknowledgement has expired and the entry should be deleted and the ratchet lowered`,
+    }
+  }
+  if (ack.source_sha !== sourceSha) {
+    return {
+      covers: false,
+      why:
+        `the committed SOURCE changed (${ack.source_sha.slice(0, 12)} -> ` +
+        `${String(sourceSha).slice(0, 12)}): this is a NEW undeployed change, not the one ` +
+        `that was reviewed. Re-review it and repin, or deploy it.`,
+    }
+  }
+  return { covers: true, why: 'both the deployed bundle and the committed source are as reviewed' }
+}
+
 export function evaluatePosture(input) {
   const {
     capture,
@@ -167,6 +235,9 @@ export function evaluatePosture(input) {
     // last touched its source now. Equal means still exactly as recovered.
     recoveryCommit = {},
     sourceCommitSha = {},
+    // slug -> the commit that last touched the function's own source OR any
+    // _shared module it imports: the subject an A4 acknowledgement pins to.
+    driftCommitSha = {},
     // Checks whose INPUT was unusable, so they did not run. They make the
     // result UNVERIFIED, never PASS: "nothing was found" and "nothing could
     // look" must not print the same way.
@@ -292,12 +363,44 @@ export function evaluatePosture(input) {
       )
     } else if (typeof srcMs === 'number' && srcMs - fn.updated_at > UNDEPLOYED_GRACE_MS) {
       const days = Math.floor((srcMs - fn.updated_at) / 86_400_000)
-      findings.push(
+
+      // A4 drift is a PRODUCTION RELEASE item, not a staging defect. Nothing a
+      // staging branch can contain will make it go away: the only remedy is a
+      // deployment. Left unacknowledged it sits permanently red, and a check
+      // that is always red hides the next thing that turns it red -- which is
+      // how an accepted baseline becomes a blind spot rather than a backlog.
+      //
+      // So it is acknowledged the same way every other open item in this file
+      // is: written down, printed in full on every run, counted against a
+      // one-way ratchet, and expiring by itself the moment either artifact
+      // moves. See ackCoversUndeployedChange for why BOTH pins are required.
+      // This is deliberately NOT a scope flag or a severity downgrade; the
+      // finding still exists, is still reported, and still has to be answered
+      // by deploying rather than by editing this file again.
+      const driftSha = driftCommitSha[fn.slug]
+      const acks = bySlug(edgeEx.undeployedChange, fn.slug)
+      const covering = acks.map((e) => [e, ackCoversUndeployedChange(e, fn, driftSha)]).find(([, r]) => r.covers)
+      if (covering) {
+        const [ack] = covering
+        acknowledged.push(
+          `[A4] ${fn.slug}: ~${days} day(s) undeployed — ${ack.status}. ${ack.reason} ` +
+          `(tracked in ${ack.remediation})`,
+        )
+      } else {
+        // An entry that exists but no longer covers is the interesting case:
+        // say WHY, rather than reporting the drift as though nothing had ever
+        // been reviewed. An expired acknowledgement and a never-reviewed
+        // function need different actions from the reader.
+        for (const r of acks.map((e) => ackCoversUndeployedChange(e, fn, driftSha))) {
+          findings.push(`[A4] ${fn.slug}: its acknowledgement does not cover what is live — ${r.why}`)
+        }
+        findings.push(
         `[A4] ${fn.slug}: committed source is NEWER than the deployed build by ~${days} day(s) ` +
         `(source ${new Date(srcMs).toISOString().slice(0, 10)}, deployed v${fn.version} ` +
         `${new Date(fn.updated_at).toISOString().slice(0, 10)}). An UNDEPLOYED change — if any of it is a security fix, ` +
         `production is not running it. This is the exact shape of the 2026-11-29 fetch-url-metadata finding.`,
-      )
+        )
+      }
     }
   }
 
@@ -318,6 +421,7 @@ export function evaluatePosture(input) {
     ['gatewayPublic', edgeEx.gatewayPublic],
     ['deployedNotInRepo', edgeEx.deployedNotInRepo],
     ['cliProvenance', edgeEx.cliProvenance],
+    ['undeployedChange', edgeEx.undeployedChange],
   ]) {
     for (const e of list ?? []) {
       if (isReviewed(e)) continue
@@ -476,6 +580,20 @@ export function evaluatePosture(input) {
     (edgeEx.cliProvenance ?? []).filter((e) => !isReviewed(e)).length
   const nonReviewedFns = (ex.anonCallableDefinerFunctions ?? []).filter((f) => !isReviewed(f)).length
 
+  // Counted SEPARATELY, on its own declared limit, rather than folded into
+  // maxNonReviewedEdgeEntries. Two reasons, and the second is the important
+  // one:
+  //
+  //  - Raising an existing ceiling to fit new entries is how a ratchet stops
+  //    being a ratchet. A new class of acknowledgement gets a new limit
+  //    declared at what was actually measured, and the old limit is untouched.
+  //  - This backlog has a different retirement mechanism from the others. The
+  //    other three shrink when somebody fixes code. This one shrinks when the
+  //    coordinated production release deploys a function, at which point the
+  //    entry's bundle pin expires on its own and A6 says so. Keeping it on its
+  //    own counter means the release's progress is readable as one number.
+  const undeployedChangeEntries = (edgeEx.undeployedChange ?? []).length
+
   const checkRatchet = (label, measured, max) => {
     if (typeof max !== 'number') {
       findings.push(`[RATCHET] ${label}: no limit declared in $ratchet. An undeclared limit is not a ratchet.`)
@@ -486,6 +604,7 @@ export function evaluatePosture(input) {
   checkRatchet('non-reviewed view exemptions', nonReviewedViews, ratchet.maxNonReviewedViewExemptions)
   checkRatchet('non-reviewed edge entries', nonReviewedEdge, ratchet.maxNonReviewedEdgeEntries)
   checkRatchet('non-reviewed anon-callable functions', nonReviewedFns, ratchet.maxNonReviewedAnonCallableFunctions)
+  checkRatchet('undeployed-change acknowledgements', undeployedChangeEntries, ratchet.maxUndeployedChangeEntries)
 
   // ── FRESHNESS ──────────────────────────────────────────────────────────
   const maxAgeDays = ex.maxCaptureAgeDays ?? 10
@@ -523,6 +642,7 @@ export function evaluatePosture(input) {
       nonReviewedViews,
       nonReviewedEdge,
       nonReviewedFns,
+      undeployedChangeEntries,
       deployed: deployed.length,
       views: (capture.views ?? []).length,
       callable: callable.length,
@@ -667,6 +787,18 @@ function main() {
   // report today's date for every path. See isShallowClone().
   const shallow = isShallowClone()
   const sourceCommitMs = {}
+
+  // The commit an A4 acknowledgement is pinned to, over EXACTLY the paths that
+  // make A4 fire -- the function's own directory plus every _shared module it
+  // imports. Not the same thing as `sourceCommitSha` below, which answers the
+  // narrower question "is this still byte-for-byte the recovered source?" and
+  // deliberately looks only at the function's own directory.
+  //
+  // Using the recovery map's narrower paths here would be a real hole: a
+  // security fix landing in _shared/auth.ts raises sourceCommitMs, so A4
+  // fires, while the function's own directory has not moved, so the pin would
+  // still match and the ack would cover a change nobody reviewed.
+  const driftCommitSha = {}
   if (!shallow && existsSync(FUNCTIONS_DIR)) {
     for (const d of readdirSync(FUNCTIONS_DIR, { withFileTypes: true })) {
       if (!d.isDirectory() || d.name === '_shared') continue
@@ -678,6 +810,8 @@ function main() {
       }
       const ms = lastCommitMs(paths)
       if (ms !== null) sourceCommitMs[d.name] = ms
+      const sha = lastCommitSha(paths)
+      if (sha) driftCommitSha[d.name] = sha
     }
   }
 
@@ -746,6 +880,7 @@ function main() {
     recoveredAtMs,
     recoveryCommit,
     sourceCommitSha,
+    driftCommitSha,
     testEvidence,
     nowMs: Date.now(),
     unavailable: [
@@ -814,7 +949,8 @@ function main() {
   console.error(
     `  ratchets: views ${result.counts.nonReviewedViews}/${exemptions.$ratchet?.maxNonReviewedViewExemptions}, ` +
     `edge ${result.counts.nonReviewedEdge}/${exemptions.$ratchet?.maxNonReviewedEdgeEntries}, ` +
-    `functions ${result.counts.nonReviewedFns}/${exemptions.$ratchet?.maxNonReviewedAnonCallableFunctions}`,
+    `functions ${result.counts.nonReviewedFns}/${exemptions.$ratchet?.maxNonReviewedAnonCallableFunctions}, ` +
+    `undeployed ${result.counts.undeployedChangeEntries}/${exemptions.$ratchet?.maxUndeployedChangeEntries}`,
   )
 
   // Printed before the verdict either way: a check that could not run is
