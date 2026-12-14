@@ -109,3 +109,31 @@ enforcement" pattern: the check describes a build that was never published.
 So a measurement run needs `[preview]` in the commit message. That is the
 documented mechanism, used here for exactly the reason the script's own
 comment gives: "sometimes a preview URL is the point."
+
+---
+
+## Status, 2026-12-14: preview live, authenticated measurement blocked
+
+**The preview publishes now** — `https://deploy-preview-585--tesseract-platform-staging.netlify.app/` returns 200. Getting there took three separate pre-existing defects, each masking the next:
+
+1. Previews are opt-in; the commit message needs `[preview]`.
+2. `guard:unit` was red, and the build command chains it.
+3. `netlify/functions/quote.d.mts` was read as a function named `quote.d` and the deploy was refused. `.d.ts` failed identically; the fix was Netlify's directory pattern.
+
+**What is measured so far, and why it is not the answer:**
+
+| | Preview (after) | Staging (before) |
+|---|---|---|
+| Landed on | `/` — public landing page | `/dashboard` |
+| Session | **none** (3 storage keys) | authenticated (17 keys) |
+| FCP | 5,996 ms | 828 ms *(warm cache)* |
+| DOMContentLoaded | 1,867 ms | 1,506 ms |
+| Requests | 12 | 93 |
+
+**These two numbers must not be compared.** They are different pages, different auth states and different cache states. Quoting "FCP 5,996 vs 828" as a regression would be false.
+
+**The blocker.** Supabase keeps its session in `localStorage`, scoped to the origin. `deploy-preview-585--…` is a different origin from `tesseract-platform-staging…`, so the preview has no session and redirects to the public page. The progressive-paint change acts on the **authenticated dashboard** — that is where FCP and LCP were the same 10,608 ms event — so an unauthenticated load measures almost none of it.
+
+Signing in requires entering a password, which I do not do. **One sign-in by the account holder on the preview URL unblocks every remaining metric**, after which the whole table above can be filled from cold loads on both origins.
+
+The "before" column does not depend on that: `docs/dashboard-load-performance.md` already holds the cold authenticated baseline (FCP = LCP = 10,608 ms, 377 requests, 57 of 170 duplicated).
