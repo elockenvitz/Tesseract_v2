@@ -176,6 +176,15 @@ jobs:
               IN_VERSION: String(b.version ?? ""),
               IN_CONFIRM: String(b.confirm_staging_ref ?? ""),
               IN_DRY: String(b.dry_run ?? "true"),
+              // Every version this request expects to be applied. Required,
+              // and with no default: `migration up` applies the whole pending
+              // set, so a request that declares only `version` would silently
+              // authorise whatever else happens to be pending. Accepts an
+              // array or a comma-separated string; normalised to spaces.
+              IN_EXPECT: (Array.isArray(b.expect_versions)
+                ? b.expect_versions
+                : String(b.expect_versions ?? "").split(","))
+                .map((v) => String(v).trim()).filter(Boolean).join(" "),
               IN_POOLER_HOST: String(b.pooler_host ?? "aws-1-us-east-1.pooler.supabase.com"),
               IN_POOLER_PORT: String(b.pooler_port ?? "5432"),
             }
@@ -374,10 +383,70 @@ jobs:
           # pending set before acting on it.
           supabase migration list --db-url="$DB_URL" | tee inventory.txt
 
-          if grep -qE "^[[:space:]]*${IN_VERSION}[[:space:]]+[0-9]{14}" inventory.txt; then
+          # The CLI prints a backtick-quoted, pipe-separated table:
+          #
+          #     `20261212001000` | `20261212001000` | `2026-12-12 00:10:00`
+          #     `20261214000000` | `              ` | `2026-12-14 00:00:00`
+          #
+          # An earlier version of this check matched `<version><space><14
+          # digits>`, which that format never produces -- so the guard could
+          # not fire and was decoration. It was caught by running this step
+          # against a stubbed CLI rather than by reading it.
+          if grep -qE "^[[:space:]]*\`${IN_VERSION}\`[[:space:]]*\|[[:space:]]*\`[0-9]{14}\`" inventory.txt; then
             echo "::error::${IN_VERSION} is ALREADY recorded as applied on staging. Refusing to apply it twice. If the schema and the history disagree, fix the history deliberately rather than re-running DDL."
             exit 1
           fi
+
+          # ── THE PENDING SET, enumerated and compared ─────────────────────
+          #
+          # This exists because the first successful dry run revealed that this
+          # workflow's central promise was false.
+          #
+          # `supabase migration up` has no "apply only this one" mode. It
+          # applies EVERY pending migration. The first dry run found THREE
+          # pending on staging, so a request naming one version would have
+          # applied all three and the verification step -- which checks only
+          # the named version -- would have reported success. The workflow
+          # would have been right about what it checked and wrong about what
+          # it did.
+          #
+          # So the request must declare the whole set it expects, and a
+          # pending set that differs in EITHER direction is refused. An
+          # unexpected extra migration is the dangerous case; a missing one
+          # means the request is stale and was written against a different
+          # database state.
+          #
+          # The parse keys on a blank REMOTE column: the CLI prints
+          # `  `<local>` | `<remote>` | `<time>` ` and leaves the middle field
+          # blank for a migration the database has never recorded.
+          pending=$(
+            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[[:space:]]*`.*/\1/p' inventory.txt \
+            | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+          )
+          expected=$(printf '%s' "$IN_EXPECT" | tr ',' ' ' | tr -s ' ' | sed 's/^ *//;s/ *$//')
+          expected=$(printf '%s\n' $expected | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+          echo "Pending on staging : ${pending:-<none>}"
+          echo "Declared by request: ${expected:-<none>}"
+
+          if [ -z "$expected" ]; then
+            # No backticks in this message: inside double quotes bash treats a
+            # backtick as command substitution, so a quoted code span here
+            # would try to RUN the thing it is naming.
+            echo "::error::expect_versions is empty. The request must declare every version it expects applied, because migration-up applies the whole pending set, not just the one named in the version field."
+            exit 1
+          fi
+          case " $expected " in
+            *" $IN_VERSION "*) ;;
+            *)
+              echo "::error::expect_versions does not contain version ${IN_VERSION}. The request contradicts itself."
+              exit 1
+              ;;
+          esac
+          if [ "$pending" != "$expected" ]; then
+            echo "::error::The pending set on staging is not the set this request declares. Refusing. Pending: [${pending:-<none>}]. Declared: [${expected}]. Applying would run migrations nobody authorised, or the request was written against a different database state."
+            exit 1
+          fi
+          echo "PENDING_SET=$pending" >> "$GITHUB_ENV"
 
       - name: Stop here on a dry run
         if: ${{ env.IN_DRY == 'true' }}
@@ -419,8 +488,31 @@ jobs:
           # the version to be there, so "the step exited 0" is never the whole
           # of the evidence.
           supabase migration list --db-url="$DB_URL" | tee after.txt
-          if ! grep -qE "^[[:space:]]*${IN_VERSION}[[:space:]]+[0-9]{14}" after.txt; then
-            echo "::error::${IN_VERSION} is still not recorded as applied after the run. The apply step reported success but the history does not show it."
+
+          # EVERY declared version, not just the named one. Checking only
+          # IN_VERSION is what would have let a three-migration apply report
+          # success on the strength of one row -- the gap the first successful
+          # dry run exposed.
+          missing=""
+          for v in $PENDING_SET; do
+            if ! grep -qE "^[[:space:]]*\`${v}\`[[:space:]]*\|[[:space:]]*\`[0-9]{14}\`" after.txt; then
+              missing="$missing $v"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::These versions are still NOT recorded as applied:${missing}. The apply step reported success but the history does not show them."
             exit 1
           fi
-          echo "Confirmed: ${IN_VERSION} is recorded as applied on ${STAGING_REF}."
+
+          # And nothing may remain pending: an apply that stopped partway
+          # through would otherwise pass every check above.
+          still_pending=$(
+            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[[:space:]]*`.*/\1/p' after.txt \
+            | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+          )
+          if [ -n "$still_pending" ]; then
+            echo "::error::Migrations are still pending after the apply: ${still_pending}. The run did not complete the set it started."
+            exit 1
+          fi
+          echo "Confirmed applied on ${STAGING_REF}: ${PENDING_SET}"
+          echo "Nothing remains pending."
