@@ -1629,15 +1629,36 @@ await put('projects', PROJECTS.map((p) => ({
  * second "Pre-earnings review" would leave a reviewer looking at two.
  */
 const { data: existingWf, error: wfErr } = await admin
-  .from('workflows').select('id, name, parent_workflow_id')
+  .from('workflows').select('id, name, parent_workflow_id, created_at')
   .eq('organization_id', ORG).is('parent_workflow_id', null)
 if (wfErr) fail(`Could not read workflows: ${wfErr.message}`)
 
+/*
+ * FIVE COPIES OF EVERY TEMPLATE EXISTED.
+ *
+ * The base seeder creates these shells fresh on every run instead of
+ * upserting, so twenty-five "templates" had accumulated over five seeds --
+ * five identically-named copies of each of the five. Resolving by name
+ * picked one of the five and populated it, leaving four empty duplicates of
+ * each beside it on screen. "4-6 process templates" is not delivered by
+ * twenty-five entries where twenty are blank.
+ *
+ * So: the OLDEST copy of each name wins (it is the one any pre-existing
+ * reference points at), it gets the stages, and the empty duplicates are
+ * removed below once we can prove they are empty.
+ */
 const TEMPLATE_ID = new Map()
+const DUPLICATE_TEMPLATES = []
 for (const t of PROCESS_TEMPLATES) {
-  const found = (existingWf ?? []).find((w) => w.name === t.name)
-  TEMPLATE_ID.set(t.key, found ? found.id : sid('wf-template', t.key))
-  if (!found) log(`  note: template "${t.name}" did not exist and will be created`)
+  const matches = (existingWf ?? [])
+    .filter((w) => w.name === t.name)
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
+  TEMPLATE_ID.set(t.key, matches.length ? matches[0].id : sid('wf-template', t.key))
+  if (!matches.length) log(`  note: template "${t.name}" did not exist and will be created`)
+  for (const dup of matches.slice(1)) DUPLICATE_TEMPLATES.push(dup.id)
+}
+if (DUPLICATE_TEMPLATES.length) {
+  log(`  found ${DUPLICATE_TEMPLATES.length} duplicate template shell(s) to retire`)
 }
 
 const stageRows = []
@@ -1834,6 +1855,54 @@ await putChild('asset_workflow_progress', assetProgress, 'workflow_id')
 await putChild('portfolio_workflow_progress', portfolioProgress, 'workflow_id')
 await putChild('asset_checklist_items', assetItems, 'workflow_id')
 await putChild('portfolio_checklist_items', portfolioItems, 'workflow_id')
+
+/* ── 13b-ii. Retire the duplicate template shells ──────────────────────── */
+
+/**
+ * Remove the empty duplicates, but ONLY after proving they are empty.
+ *
+ * Each candidate is checked for stages, requirement labels, branch runs and
+ * requirement records before it is touched. A duplicate that turns out to
+ * hold any of those is KEPT and reported, because at that point it is not a
+ * shell -- somebody or something put work in it, and a seeding script is the
+ * wrong thing to be deciding that work is disposable.
+ *
+ * This is the narrow fix for a defect in the base seeder, which creates
+ * these rows fresh on every run rather than upserting. The underlying cause
+ * is not fixed here: that is a separate change to a separate script.
+ */
+if (!DRY_RUN && !VERIFY_ONLY && DUPLICATE_TEMPLATES.length) {
+  const [dupStages, dupLabels, dupRuns, dupItems] = await Promise.all([
+    admin.from('workflow_stages').select('workflow_id').in('workflow_id', DUPLICATE_TEMPLATES),
+    admin.from('workflow_checklist_templates').select('workflow_id')
+      .in('workflow_id', DUPLICATE_TEMPLATES),
+    admin.from('workflows').select('id, parent_workflow_id')
+      .in('parent_workflow_id', DUPLICATE_TEMPLATES),
+    admin.from('asset_checklist_items').select('workflow_id')
+      .in('workflow_id', DUPLICATE_TEMPLATES),
+  ])
+  for (const [label, r] of Object.entries({ dupStages, dupLabels, dupRuns, dupItems })) {
+    if (r.error) fail(`Could not check duplicate templates (${label}): ${r.error.message}`)
+  }
+
+  const nonEmpty = new Set([
+    ...(dupStages.data ?? []).map((r) => r.workflow_id),
+    ...(dupLabels.data ?? []).map((r) => r.workflow_id),
+    ...(dupRuns.data ?? []).map((r) => r.parent_workflow_id),
+    ...(dupItems.data ?? []).map((r) => r.workflow_id),
+  ])
+  const removable = DUPLICATE_TEMPLATES.filter((id) => !nonEmpty.has(id))
+
+  if (nonEmpty.size) {
+    log(`  KEPT ${nonEmpty.size} duplicate template(s) that are not empty — `
+      + 'they hold stages, labels, runs or requirement records')
+  }
+  if (removable.length) {
+    const { error: dupErr } = await admin.from('workflows').delete().in('id', removable)
+    if (dupErr) fail(`Could not retire duplicate templates: ${dupErr.message}`)
+    log(`  retired ${removable.length} empty duplicate template shell(s)`)
+  }
+}
 
 /* ── 13c. Trade Lab test residue ───────────────────────────────────────── */
 
@@ -2100,6 +2169,17 @@ async function verify() {
   const runIds = new Set(runs.map((r) => r.id))
   check('every process run branches from a real template', runs.length,
     runs.filter((r) => !templateIds.has(r.parent_workflow_id)), 'orphaned')
+
+  /* A template with no stages renders as an empty process. One name
+   * appearing more than once renders as a reviewer wondering which is real. */
+  const stageOwners = new Set((must('stages', await admin
+    .from('workflow_stages').select('workflow_id')).data ?? []).map((s) => s.workflow_id))
+  check('every process template has stages', templates.length,
+    templates.filter((t) => !stageOwners.has(t.id)), 'are empty shells')
+
+  const byName = templates.reduce((m, t) => m.set(t.name, (m.get(t.name) ?? 0) + 1), new Map())
+  check('no process template name appears twice', templates.length,
+    templates.filter((t) => byName.get(t.name) > 1), 'are duplicates')
 
   const tmplRows = must('requirement labels', await admin
     .from('workflow_checklist_templates').select('workflow_id, stage_id, item_id')).data ?? []
