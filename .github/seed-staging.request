@@ -107,3 +107,5 @@
 # without asserting a cause it cannot know.
 # 2026-12-14 run 50: retire duplicate template shells (25 accumulated
 # where 5 were wanted) after proving each is empty.
+# 2026-12-14 run 51: prompt assignee tags written; the base seeders five
+# legacy-stage ideas normalised; checks rescoped to the org.
