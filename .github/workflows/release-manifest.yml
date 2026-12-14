@@ -44,6 +44,13 @@ on:
         options:
           - supabase/release/stabilization-manifest.json
           - supabase/release/demo-split-correction-manifest.json
+          # Expedited single-migration tenant-isolation fix, added 2026-12-14.
+          # A separate manifest rather than a thirteenth entry in the
+          # stabilization one: that manifest was frozen on 2026-12-07 and
+          # approved against its own sha256, so appending to it would
+          # invalidate that approval and drag the whole release back through
+          # authorization -- the opposite of expediting this.
+          - supabase/release/coverage-admin-remediation-manifest.json
       acknowledge_manifest_sha:
         description: >-
           Paste the sha256 of the CHOSEN manifest from the approval request.

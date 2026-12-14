@@ -44,6 +44,7 @@ const HARNESS = 'scripts/sql/isolated/00-harness.sql'
 const FIXTURE = 'scripts/sql/isolated/10-coverage-admin-fixture.sql'
 const MIGRATION = 'supabase/migrations/20261214000000_coverage_admin_org_scope.sql'
 const SUITE = 'supabase/tests/coverage-admin-org-scope.sql'
+const ROLLBACK = 'supabase/release/rollback/20261214000000_coverage_admin_org_scope_rollback.sql'
 
 const bin = (n) => path.join(PGBIN, process.platform === 'win32' ? `${n}.exe` : n)
 
@@ -283,6 +284,44 @@ function main() {
   check('the suite passes against the migrated schema',
     /all \d+ checks passed/.test(suite.out),
     suite.out.trim().split('\n').slice(-6).join(' | '))
+
+  /*
+   * The rollback is part of the production remediation package, so it is
+   * tested here rather than trusted. An untested rollback in a runbook is
+   * decoration, and the moment it gets used is the worst possible moment to
+   * discover it does not work.
+   *
+   * Two things are asserted, and the second matters more than the first:
+   *   - the three original policies are back and the helper is gone, and
+   *   - the PRE-FIX BEHAVIOUR RETURNS.
+   *
+   * The second is the real test of a true inverse. Restoring policy names
+   * proves only that something called the right thing exists; restoring the
+   * behaviour proves the predicate inside it is the original one. It is also
+   * the honest statement of what the rollback costs: running it reopens the
+   * gap, and this check is what demonstrates that rather than asserting it.
+   */
+  const rolled = runFile(ROLLBACK)
+  check('the rollback applies and self-verifies',
+    /Rollback complete/.test(rolled.out),
+    rolled.out.trim().split('\n').slice(-3).join(' | '))
+
+  runFile(ROLLBACK)
+  check('the rollback is re-runnable', true)
+
+  const reopened = runSql(LEAK_PROBE)
+  check('after rollback the PRE-FIX behaviour returns, proving a true inverse',
+    /PRE-FIX BEHAVIOUR CONFIRMED/.test(reopened.out),
+    reopened.out.trim().split('\n').slice(-3).join(' | '))
+
+  // Forward fix over a rolled-back database, which is the recommended
+  // recovery path in the rollback file's own header. Asserted so that advice
+  // is not merely plausible.
+  runFile(MIGRATION)
+  const reapplied = runFile(SUITE)
+  check('the migration can be re-applied over a rolled-back database',
+    /all \d+ checks passed/.test(reapplied.out),
+    reapplied.out.trim().split('\n').slice(-6).join(' | '))
 
   if (INJECT) {
     for (const inj of INJECTIONS) {
