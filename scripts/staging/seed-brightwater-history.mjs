@@ -597,7 +597,49 @@ const VOCAB = {
 const VOCAB_INJECT = process.env.VOCAB_INJECT === '1'
 let injected = false
 
+/**
+ * Columns the database stores as a NUMBER.
+ *
+ * Read from information_schema.columns on staging on 2026-12-14, same caveat
+ * as VOCAB: the database is the authority, this is a mirror, and the point is
+ * catching it in the plan rather than one apply cycle per mistake.
+ *
+ * `trade_queue_items` is the trap. `conviction` is TEXT and `priority` is
+ * INTEGER, which is the opposite of what the words suggest -- writing a
+ * banded label into priority produced
+ *
+ *   invalid input syntax for type integer: "high"
+ *
+ * after the surrounding tables had already been written.
+ */
+const NUMERIC = {
+  accepted_trades: ['delta_shares', 'delta_weight', 'notional_value',
+    'price_at_acceptance', 'sort_order', 'target_shares', 'target_weight'],
+  asset_contributions: ['sort_order'],
+  asset_list_items: ['sort_order'],
+  asset_notes: ['file_size'],
+  decision_requests: ['sizing_shares', 'sizing_weight'],
+  price_targets: ['price'],
+  projects: ['board_position'],
+  trade_queue_items: ['catalyst_clarity', 'priority', 'proposed_shares',
+    'proposed_weight', 'research_depth', 'stop_loss', 'take_profit', 'target_price'],
+}
+
+function checkNumeric(table, rows) {
+  for (const col of NUMERIC[table] ?? []) {
+    for (const r of rows) {
+      const v = r[col]
+      if (v === undefined || v === null) continue
+      if (typeof v !== 'number' || !Number.isFinite(v)) {
+        fail(`${table}.${col} = ${JSON.stringify(v)} but this column is numeric. `
+          + `Row id ${r.id}.`)
+      }
+    }
+  }
+}
+
 function checkVocabulary(table, rows) {
+  checkNumeric(table, rows)
   const spec = VOCAB[table]
   if (!spec) return
   if (VOCAB_INJECT && !injected && rows.length) {
@@ -1047,12 +1089,16 @@ for (const c of CASES) {
     status: c.status,
     rationale: c.rationale,
     thesis_text: c.rationale,
-    conviction: c.conviction,
+    /* The two columns are the opposite way round from what the words
+     * suggest: `conviction` is TEXT and `priority` is INTEGER. The narrative
+     * scores conviction 1-5, so the label goes in conviction and the number
+     * goes in priority. */
+    conviction: c.conviction >= 4 ? 'high' : c.conviction >= 3 ? 'medium' : 'low',
     // The target price the analyst had in view, from the real close on the
     // day the idea was raised -- not from today's price.
     target_price: ideaPx?.price ?? null,
     urgency: rec?.urgency ?? 'low',
-    priority: c.conviction >= 4 ? 'high' : 'medium',
+    priority: c.conviction,
     created_by: author,
     assigned_to: author,
     visibility_tier: 'active',
