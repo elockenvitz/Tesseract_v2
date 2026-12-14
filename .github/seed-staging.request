@@ -131,3 +131,8 @@
 # no split -- an adjusted series cannot answer that -- and a new gate asserts
 # the sound invariant instead: every cost basis is a close from the same
 # series as the mark.
+# 2026-12-14 run 61: prove the two case-store gates are not decoration. A new
+# step writes the cases to the LEGACY ladder on purpose (STORE_INJECT=1) and
+# fails the job if the seeder succeeds. A dry run cannot prove these two --
+# they read what was written, so with no write they pass for the wrong
+# reason. The apply step immediately after heals the injected state.
