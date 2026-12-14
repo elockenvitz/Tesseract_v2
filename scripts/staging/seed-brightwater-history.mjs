@@ -520,7 +520,26 @@ const NO_ORG_COLUMN = new Set(['accepted_trades'])
  * so is already idempotent, and once the list keeps a stable id its items
  * upsert cleanly on theirs. Deleting them bought nothing and broke the run.
  */
-const NO_RESET = new Set(['asset_lists', 'asset_list_items'])
+const NO_RESET = new Set([
+  'asset_lists', 'asset_list_items',
+  /*
+   * `workflows` for the same shape of reason, in the other direction.
+   *
+   * Reset runs per table in WRITE order, and a workflow is written before
+   * the stages, requirement labels, progress rows and requirement records
+   * that point at it. Deleting workflows first therefore always breaks a
+   * foreign key:
+   *
+   *   update or delete on table "workflows" violates foreign key constraint
+   *   "asset_checklist_items_workflow_id_fkey"
+   *
+   * It does not need resetting either: templates are resolved by name and
+   * both templates and runs upsert on id, so re-running supersedes them in
+   * place. The children are still reset by derived id, which happens after
+   * and is what a narrative change actually needs.
+   */
+  'workflows',
+])
 
 const SERVER_STAMPED = new Set([
   'asset_contributions', 'asset_notes', 'theme_notes', 'quick_thoughts',
