@@ -125,9 +125,15 @@ mutations it reaches are callerless, with a tripwire asserting they stay that
 way — *"If a future change wires a button to them, the second ladder becomes
 live again and an asset's targets acquire two incompatible homes."*
 
-Organization-wide: `price_targets` held **66 rows across 22 assets**;
-`analyst_price_targets` held **15 rows across 6 assets** — and those 15 are
-placeholders whose reasoning literally ends "Hypothetical."
+Organization-wide, **before** the fix: `price_targets` held **66 rows across 22
+assets**; `analyst_price_targets` held **15 rows across 6 assets** — and those
+15 were placeholders whose reasoning literally ends "Hypothetical."
+
+**After the fix, verified on staging 2026-12-14:** `analyst_price_targets`
+holds **68 rows across 22 assets** and `price_targets` holds **0** for this
+organization. GOOGL now reads Bull **340** / Base **285** / Bear **190** in the
+canonical store, so at $269.72 it is no longer above every case and the
+misleading card text is gone at the source rather than reworded.
 
 **A correction to my own first report of this.** I initially wrote that
 `price_targets` had "exactly one reader". That was wrong: I grepped
@@ -210,7 +216,8 @@ Restated because the layout below is downstream of them:
      │  "Advertising tier economics are better than the      │
      │   subscription they replace…"            conviction 3 │
      │   Bull 82 · Base 68 · Bear 44 · set 2026-12-14        │
-     │   ⚠ from price_targets, which list rows do not read   │
+     │   from analyst_price_targets — the store list rows    │
+     │   and signal cards actually read                      │
      │                                                      │
      │ IN THIS LIST                                         │
      │  rank 2 · assigned M. Chen · due day 48               │
@@ -260,7 +267,7 @@ this":
 | Column | Source | Why this one |
 |---|---|---|
 | **Coverage** | `coverage` + `analyst_name` | Whether anyone owns the name. An uncovered held position is the most actionable row in the product. |
-| **Case age** | newest `price_targets.created_at` | A thesis nobody has touched in two quarters is the real staleness signal; "last updated" on the asset row measures nothing. |
+| **Case age** | newest `analyst_price_targets.created_at` | A thesis nobody has touched in two quarters is the real staleness signal; "last updated" on the asset row measures nothing. Sourced from the canonical store, not the legacy ladder — the ladder now holds nothing. |
 | **Position** | holdings, market-priced | Whether we own it, at what weight. |
 
 And **one default sort that is an opinion**: held, uncovered, oldest case first.
