@@ -116,7 +116,15 @@ jobs:
       # Pinned as a FORBIDDEN value. This workflow asserts the production ref is
       # absent from the target rather than trusting that it was never typed.
       PROD_REF: wfcebeagznzgeuyysbnt
-      APPROVED_POOLER_HOST: aws-0-us-east-1.pooler.supabase.com
+      # STAGING's pooler, confirmed from the Supabase dashboard on 2026-12-14.
+      # Note the aws-1: that is NOT a typo for the aws-0 that production uses.
+      # The pooler is region-sharded, each shard knows only its own projects,
+      # and a project on the wrong shard is refused as "tenant/user not found"
+      # -- which is indistinguishable from a bad password. The first real run
+      # of this workflow died exactly that way, because this line had been
+      # copied from the production host. Both hosts resolve, so neither a DNS
+      # check nor a guess can tell them apart; only the dashboard can.
+      APPROVED_POOLER_HOST: aws-1-us-east-1.pooler.supabase.com
       # The branch this workflow is allowed to run commits from. Staging only.
     steps:
       - name: Refuse unless this is the staging branch
@@ -168,7 +176,7 @@ jobs:
               IN_VERSION: String(b.version ?? ""),
               IN_CONFIRM: String(b.confirm_staging_ref ?? ""),
               IN_DRY: String(b.dry_run ?? "true"),
-              IN_POOLER_HOST: String(b.pooler_host ?? "aws-0-us-east-1.pooler.supabase.com"),
+              IN_POOLER_HOST: String(b.pooler_host ?? "aws-1-us-east-1.pooler.supabase.com"),
               IN_POOLER_PORT: String(b.pooler_port ?? "5432"),
             }
             const fs = await import("node:fs")

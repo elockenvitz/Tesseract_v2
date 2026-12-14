@@ -29,7 +29,13 @@ const WF = process.env.WF_PATH
 
 const STAGING_REF = 'pdajkwtrrjcqnjsyvyqt'
 const PROD_REF = 'wfcebeagznzgeuyysbnt'
-const APPROVED_HOST = 'aws-0-us-east-1.pooler.supabase.com'
+// STAGING's pooler shard, from the dashboard. aws-1, not the aws-0 that
+// production uses -- see the note on APPROVED_POOLER_HOST in the workflow.
+const APPROVED_HOST = 'aws-1-us-east-1.pooler.supabase.com'
+// Production's shard. Named here so a case can assert that the staging
+// workflow refuses it: the two differ by one character, and the failure mode
+// of getting it wrong looks like an authentication problem, not a routing one.
+const PROD_HOST = 'aws-0-us-east-1.pooler.supabase.com'
 
 const results = []
 const check = (name, pass, detail) => results.push({ name, pass: Boolean(pass), detail })
@@ -237,6 +243,34 @@ try {
   r = runStep(TARGET, { ...GOOD_TARGET, IN_POOLER_HOST: 'evil.example.com' })
   check('REFUSES: an unapproved pooler host',
     r.status !== 0 && /agreed to trust/.test(r.out), `exit=${r.status}`)
+
+  /*
+   * The production pooler shard is refused BY NAME.
+   *
+   * This is not a redundant case. aws-0 and aws-1 differ by one character,
+   * production uses aws-0, and the first real run of this workflow failed
+   * because this value had been copied from production. The pooler refuses a
+   * project that is not on its shard with "tenant/user not found", which reads
+   * as a credentials problem and sends you looking in the wrong place.
+   *
+   * Pointing the STAGING workflow at the PRODUCTION shard is the one wrong
+   * host most likely to be typed here, so it gets its own assertion rather
+   * than relying on "some unapproved host is refused".
+   */
+  r = runStep(TARGET, { ...GOOD_TARGET, IN_POOLER_HOST: PROD_HOST })
+  check("REFUSES: production's pooler shard, which differs by one character",
+    r.status !== 0 && /agreed to trust/.test(r.out), `exit=${r.status}`)
+
+  /*
+   * And the workflow's approved host must be the one this suite tests against.
+   * Without this the suite can pass while testing a host the workflow does not
+   * use -- the gate asserting its own fixture rather than its subject, which
+   * is a named recurring defect class in this repository.
+   */
+  check('the workflow and this suite agree on the approved pooler host',
+    new RegExp(`APPROVED_POOLER_HOST:\\s*${APPROVED_HOST}\\s*$`, 'm')
+      .test(readFileSync(WF, 'utf8')),
+    `suite expects ${APPROVED_HOST}`)
 
   // ── Guard: the DB password must be configured ──────────────────────────
   r = runStep(PASSWORD, { HAS_PW: 'false' })

@@ -45,9 +45,26 @@
 #             request, unchanged: read the pending inventory and the plan, and
 #             change nothing. Only this log differs, which is what makes the
 #             push fire the workflow again.
+#
+#             OUTCOME: the job ran. Nine steps passed, including the DB
+#             password check, every input guard, and the connection-target
+#             build. It failed at the first step that TALKS to the database:
+#               FATAL: (ENOTFOUND) tenant/user postgres.pdajkwtrrjcqnjsyvyqt
+#               not found
+#             The password was fine. The HOST was wrong: the approved host had
+#             been copied from production (aws-0) and staging is on aws-1. The
+#             pooler is region-sharded and refuses a project that is not on its
+#             shard with a message that reads like bad credentials.
+#
+# 2026-12-14  20261214000000  dry_run=true   third attempt, with staging's real
+#             pooler host, confirmed from the Supabase dashboard. Named
+#             explicitly in the request below rather than left to the default,
+#             so the value a run used is visible in the diff that fired it.
 
 {
   "version": "20261214000000",
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
+  "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
+  "pooler_port": "5432",
   "dry_run": true
 }
