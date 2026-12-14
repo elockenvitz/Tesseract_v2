@@ -215,3 +215,37 @@ Cold entry bundle, fetched with `cache: 'reload'`: **5,258 KB JS + 361 KB CSS,
   with 21,536 characters. No ungated tab flashed before the gated set resolved.
   That is consistent with the loading branch passing `tabs={[]}`, but it is one
   observation of one account, not a gate.
+
+### CORRECTION: the quote endpoint is not a bottleneck, and I published that it was
+
+The section above states that 21 duplicate quote calls each cost "a Netlify
+function invocation hitting Yahoo". **That is wrong.** It was committed before
+I checked it, which is the error.
+
+What the response data actually shows, for all 21 pairs:
+
+- Both requests carry identical parameters (`sameShapeBoth: 21`).
+- 15 of 21 second requests start before the first finishes.
+- **One request in every pair has `transferSize: 0`** -- served from Chrome's
+  own cache, never the network. `pairsWhereBothTransferred: 0`.
+- No service worker is registered (`serviceWorkers: 0`), so this is not a
+  worker double-reporting the same fetch.
+
+So the Netlify function was invoked **38 times, not 59**, once per distinct
+symbol. The 21 extra Resource Timing entries are Chrome coalescing identical
+concurrent GETs onto one network fetch. They cost a cache read.
+
+**The in-flight coalescer is working.** 38 symbols, 38 network fetches.
+
+I had a fix half-written for this before checking: caching negative results,
+on the theory that the first call returned null and nothing was cached. That
+theory was also wrong -- every first response was HTTP 200 with a real body
+(`refetched_firstResponseStatuses: {"200": 21}`). Two wrong causes in a row for
+a defect that does not exist.
+
+The lesson for the remaining work: **a duplicate in Resource Timing is not a
+duplicate request.** `transferSize` distinguishes them, and the earlier "57 of
+170 were exact duplicates" baseline in `dashboard-load-performance.md` was
+counted WITHOUT that check, so that figure is an upper bound on waste and not a
+measurement of it. The real remaining cost is the waterfall's depth and the
+~5.6 MB cold bundle, not repeated identical GETs.
