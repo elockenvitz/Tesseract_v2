@@ -85,10 +85,16 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: node scripts/staging/seed-brightwater-history.mjs --dry-run
 
+      # --reset removes THIS SIMULATION'S OWN rows before rewriting them,
+      # addressed by derived id only. It is needed because authorship can
+      # change between versions: a row written by one seat cannot be updated
+      # by another, and RLS refuses the upsert rather than silently
+      # reassigning it. A row a real person created has a random id that no
+      # key maps onto, so it cannot be addressed by this at all.
       - name: Apply the Brightwater 45-day history
         env:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: node scripts/staging/seed-brightwater-history.mjs
+        run: node scripts/staging/seed-brightwater-history.mjs --reset
 
       # The seeder asserts what it wrote. This asserts what the CAMERA will
       # see, which is a different question: prices present for every symbol,

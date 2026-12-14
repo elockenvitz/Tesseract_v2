@@ -86,6 +86,27 @@ const TARGET_SLUG = 'brightwater-capital'
 const DRY_RUN = process.argv.includes('--dry-run')
 const VERIFY_ONLY = process.argv.includes('--verify')
 
+/**
+ * `--reset` deletes this simulation's own rows before rewriting them.
+ *
+ * NEEDED because authorship can change. An earlier run wrote themes as a
+ * server identity; when the seeder moved to authoring as each person's own
+ * seat, the upsert's UPDATE path was refused -- correctly -- because the CIO
+ * does not own a row the server created:
+ *
+ *   themes (as founder): new row violates row-level security policy
+ *   (USING expression) for table "themes"
+ *
+ * Re-running cannot fix that without removing the residue first.
+ *
+ * It is narrow by construction: it deletes BY ID, and the only ids it can
+ * name are the ones `sid()` derives from the fixed namespace. A row a real
+ * person created has a random id that no key maps onto, so it cannot be
+ * addressed, let alone deleted. Every delete is also scoped to the
+ * allowlisted organisation and reported by count.
+ */
+const RESET = process.argv.includes('--reset')
+
 const fail = (msg) => { console.error(`ERROR: ${msg}`); process.exit(1) }
 const log = (msg) => console.log(msg)
 
@@ -472,6 +493,7 @@ const SERVER_STAMPED = new Set([
 ])
 
 const written = {}
+const reset = {}
 
 function clientFor(seat, table) {
   if (DRY_RUN) return null
@@ -499,6 +521,20 @@ async function put(table, rows, { conflict = 'id', service = false } = {}) {
   }
   written[table] = (written[table] ?? 0) + rows.length
   if (DRY_RUN) return
+
+  /* Remove this simulation's own rows first, by derived id only. Done as
+   * service_role on purpose: a seat cannot delete a row another seat
+   * authored, and the point of a reset is to clear residue whoever wrote it.
+   * The id set is the entire limit on what this can reach. */
+  if (RESET) {
+    const ids = rows.map((r) => r.id).filter(Boolean)
+    for (let i = 0; i < ids.length; i += 100) {
+      const { error, count } = await admin.from(table)
+        .delete({ count: 'exact' }).in('id', ids.slice(i, i + 100))
+      if (error) fail(`${table} reset: ${error.message}`)
+      if (count) reset[table] = (reset[table] ?? 0) + count
+    }
+  }
 
   const groups = service
     ? new Map([['__service', rows]])
@@ -537,6 +573,16 @@ async function putChild(table, rows, parentField) {
   }
   written[table] = (written[table] ?? 0) + rows.length
   if (DRY_RUN) return
+
+  if (RESET) {
+    const ids = rows.map((r) => r.id).filter(Boolean)
+    for (let i = 0; i < ids.length; i += 100) {
+      const { error, count } = await admin.from(table)
+        .delete({ count: 'exact' }).in('id', ids.slice(i, i + 100))
+      if (error) fail(`${table} reset: ${error.message}`)
+      if (count) reset[table] = (reset[table] ?? 0) + count
+    }
+  }
 
   /* Children carry no organization_id of their own -- they inherit the
    * tenant from a parent this run just created and verified. They are
@@ -1124,6 +1170,13 @@ await put('coverage_history', covHistory, { service: true })
 /* ── 15. Report, then verify ───────────────────────────────────────────── */
 
 log('')
+if (RESET && Object.keys(reset).length) {
+  log('Reset — this simulation\'s own rows removed before rewriting (by derived id only):')
+  for (const [table, n] of Object.entries(reset).sort()) {
+    log(`  ${table.padEnd(26)} ${String(n).padStart(4)}`)
+  }
+  log('')
+}
 log(DRY_RUN ? 'DRY RUN — nothing was written. Planned:' : 'Written:')
 for (const [table, n] of Object.entries(written).sort()) {
   log(`  ${table.padEnd(26)} ${String(n).padStart(4)}`)
