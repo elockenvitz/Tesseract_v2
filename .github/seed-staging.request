@@ -102,3 +102,6 @@
 # 2026-12-14 run 48: process templates and runs written as service_role.
 # The base seeder owns the template shells, so the CIO could not update
 # them and RLS refused the upserts UPDATE path.
+# 2026-12-14 run 49: look-ahead check compares dates not timestamps; the
+# process checks scope by run id; the cost/mark divergence is reported
+# without asserting a cause it cannot know.
