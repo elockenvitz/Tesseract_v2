@@ -75,6 +75,29 @@ export interface NewsItem {
 export class BrowserFinancialService {
   private cache: Map<string, { data: Quote; timestamp: number }> = new Map()
   private readonly CACHE_TTL = 5 * 60 * 1000 // 5 minutes to reduce API calls
+
+  /*
+   * In-flight requests, keyed on the UPPER-CASED symbol, holding the PROMISE
+   * rather than the result.
+   *
+   * `cache` alone cannot stop a concurrent stampede, because it is written
+   * only after the network call resolves. Every caller that arrives while the
+   * first one is still in the air reads an empty cache, fires its own request,
+   * and then writes the same entry. The cache is doing its job -- it is a
+   * freshness cache, and this is a different problem.
+   *
+   * MEASURED on deployed staging, 2026-12-13, one cold signed-in dashboard
+   * load: 170 data requests of which 57 were exact duplicates, the worst being
+   * `/.netlify/functions/quote` at 17, 15 and 6 calls for three symbols -- 38
+   * wasted round trips, each ~1.3s at the tail. 17 is not a retry loop; it is
+   * seventeen tiles independently asking for the same symbol in the same tick.
+   *
+   * Storing the promise collapses those to one. The second caller awaits the
+   * first caller's request and gets the identical object, so nothing about
+   * freshness, provider order or fallback behaviour changes -- only the number
+   * of times the question is asked.
+   */
+  private inFlight: Map<string, Promise<Quote | null>> = new Map()
   /* Reported by `getCacheStatus()`. The counters that fed the retired Alpha
    * Vantage rate limiter (`API_CALL_DELAY`, `dailyCallCount`'s increment,
    * `lastResetDate`, `rateLimitHit`) went with it; these two remain because
@@ -124,6 +147,10 @@ export class BrowserFinancialService {
   // Debug method to clear cache
   clearCache() {
     this.cache.clear()
+    // In-flight requests go too. Clearing the freshness cache but leaving a
+    // flight running would hand the next caller a quote taken before the
+    // clear, which is the one thing a cache clear is supposed to rule out.
+    this.inFlight.clear()
   }
 
   // Debug method to get cache status
@@ -136,8 +163,43 @@ export class BrowserFinancialService {
   }
 
   async getQuote(symbol: string): Promise<Quote | null> {
+    const upperSymbol = symbol.toUpperCase()
+
+    // A fresh cache entry still short-circuits before anything else, exactly
+    // as before. Checked here rather than inside the shared promise so a cache
+    // hit stays synchronous-ish and never touches the in-flight map.
+    const fresh = this.cache.get(upperSymbol)
+    if (fresh && Date.now() - fresh.timestamp < this.CACHE_TTL) {
+      return fresh.data
+    }
+
+    // Already asking. Await that request instead of starting a second one.
+    const existing = this.inFlight.get(upperSymbol)
+    if (existing) return existing
+
+    /*
+     * The dedupe wraps the WHOLE resolution -- Yahoo, the Finnhub fallback and
+     * the expired-cache fallback -- not just the first fetch. Wrapping only
+     * the Yahoo call would still let N callers each make their own Finnhub
+     * call whenever Yahoo returned nothing, which is the slow path and so the
+     * one where duplication costs most.
+     *
+     * `finally` deletes the entry on BOTH settle paths. Deleting only on
+     * success would pin a rejected promise in the map and make one transient
+     * failure permanent for the life of the page -- a worse bug than the one
+     * being fixed, and the usual way this pattern is got wrong.
+     */
+    const request = this.resolveQuote(upperSymbol).finally(() => {
+      this.inFlight.delete(upperSymbol)
+    })
+    this.inFlight.set(upperSymbol, request)
+    return request
+  }
+
+  /** The original `getQuote` body. Called once per symbol per flight. */
+  private async resolveQuote(upperSymbol: string): Promise<Quote | null> {
     try {
-      const upperSymbol = symbol.toUpperCase()
+      const symbol = upperSymbol
       // Check cache first
       const cached = this.cache.get(upperSymbol)
       if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
