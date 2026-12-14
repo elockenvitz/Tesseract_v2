@@ -65,6 +65,17 @@ const REGISTERED_WRITERS = {
   'supabase/functions/holdings-sftp-sync/index.ts': 'Same as holdings-api.',
   'src/lib/services/holdings-snapshot-write.ts':
     'The frontend writer. Same reasoning as holdings-api.',
+  'scripts/staging/seed-staging.mjs':
+    'The STAGING seeder, and the same reasoning as holdings-api -- with one ' +
+    'extra constraint. It builds the demo book by inserting a snapshot and ' +
+    'its positions directly, so until the migration is applied it has to ' +
+    'state total_market_value and total_positions itself: a snapshot with ' +
+    'null totals renders a book worth nothing, which is exactly the ' +
+    'condition the recording readiness gate exists to catch. It also cannot ' +
+    'rely on the trigger even once that migration IS live, because it runs ' +
+    'as the service role against a project whose migration state is not ' +
+    'guaranteed to match the repo. Staging only; it never touches ' +
+    'production. Removal is gated on the same migration as the other three.',
 }
 
 /** Migrations are history and must not be rewritten; they are not writers. */
