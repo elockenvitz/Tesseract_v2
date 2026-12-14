@@ -81,6 +81,50 @@
       { "slug": "org-deletion-runner", "version": 12, "bundle_sha256": "6a091f5a8bae6d40b865ed7ca925601c241c9f5707172d8eef1666476fd27072", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
       { "slug": "sso-token-exchange", "version": 13, "bundle_sha256": "7a1b7b21c844cc709fe4b678b499fa53f6474ffeb1ae103a944481d148bd44a9", "status": "needs-review", "reason": "Laptop-deployed; not on the allowlist." },
       { "slug": "workflow-automation", "version": 13, "bundle_sha256": "2983bccbe90e03eff08cceed5d1d9e2ad2008504d0ab46a3cc9d65ae2385be15", "status": "needs-review", "reason": "Laptop-deployed; deliberately NOT on the allowlist (scheduler-only, cron-secret)." }
+    ],
+
+    "$undeployedChange_comment": [
+      "A4: committed source that production is not running. These are PRODUCTION",
+      "RELEASE items, and that is the whole reason this section exists.",
+      "",
+      "Every other section of this file acknowledges something a repository change",
+      "could fix. A4 cannot be fixed by any repository change at all -- the only",
+      "remedy is a deployment. Unacknowledged it therefore sits permanently red on",
+      "every staging branch, and a check that is always red hides the NEXT thing",
+      "that turns it red. That is not a hypothetical: the accepted baseline this",
+      "file's header describes hid an unauthenticated fetch proxy for ten months.",
+      "",
+      "THIS IS NOT A SUPPRESSION. The finding is still computed, still printed in",
+      "full on every run, still counted against a one-way ratchet, and still",
+      "answerable only by deploying. What changes is that it is reported as a",
+      "known release item rather than as a fresh defect in whatever branch",
+      "happened to run CI.",
+      "",
+      "Each entry pins BOTH artifacts -- `bundle_sha256` (what production runs)",
+      "and `source_sha` (what is committed, over the function's own directory AND",
+      "every _shared module it imports). Either one moving expires the entry by",
+      "itself. Deploy the function: the bundle pin breaks, A6 reports the",
+      "acknowledgement as expired, delete the entry and lower the ratchet. Commit",
+      "a new change to it: the source pin breaks and A4 fires again, because an",
+      "undeployed change that nobody reviewed is exactly what A4 is for. There is",
+      "no unpinned form; see ackCoversUndeployedChange for why.",
+      "",
+      "Measured 2026-12-13 against the 2026-12-10 capture. Full sequence and",
+      "ordering constraints: docs/production-release-sequence.md. Exploitability",
+      "of each: docs/production-exploitability-triage.md -- read that before",
+      "treating any of these as urgent, because most are not."
+    ],
+    "undeployedChange": [
+      { "slug": "ai-chat", "bundle_sha256": "7465cc471af03b9038bbdf3c8c1ac89bba5651f4d1c4354a2762cda708100169", "source_sha": "40fb63350f3b44e12d8f8c22836d43fbc7bb73b5", "status": "needs-deployment", "reason": "~3 days. The shortest drift in the list and the only one deployed from CI. Imports 12 _shared modules, so its pin is the broadest here and will expire on almost any shared-module change.", "remediation": "docs/production-release-sequence.md Phase 1" },
+      { "slug": "calendar-oauth-callback", "bundle_sha256": "9b906e778aab4df3a771e914e43dc4b765daf643355da73ea37b18afda1a21e9", "source_sha": "533b40174d760f52b9bca0130b1a5eece8837ff8", "status": "needs-capture-refresh", "reason": "NOT undeployed: this function has NO production deployment. A live management-API listing on 2026-12-13 returns 15 functions and does not include it, while the 2026-12-10 capture does, so the deployment was removed in between. A4 is reporting a 319-day drift against an endpoint that no longer exists. It must NOT be redeployed to close its reflected XSS: the fixed source calls consume_calendar_oauth_state, which production does not have because migration 20261210120000 is unapplied, so deploying it would break the function and reopen nothing. The real fix is a fresh capture plus a deployment_removed status in deployed-inventory.json, which that file cannot currently express.", "remediation": "docs/production-exploitability-triage.md, adjacent item 1" },
+      { "slug": "calendar-oauth-start", "bundle_sha256": "5c929c27bc12fbfb86db0d863adbea472315db429db70f136941f36f9e934246", "source_sha": "12c2bdf81aba368bf5750a2af56e2729cddda0af", "status": "needs-deployment", "reason": "~68 days. HARD ORDERING CONSTRAINT: must not be deployed before migration 20261210120000, because the new source writes calendar_oauth_states and that table does not exist on production. Note also that this function is live while its callback is not, so the calendar connect flow is currently broken for every production user -- a functional defect, not a security one.", "remediation": "docs/production-release-sequence.md Phase 1, after the migration" },
+      { "slug": "calendar-sync", "bundle_sha256": "bf4c87e0defd8ff824d283370667cb9e85da4684bccb5956e153203445774ef3", "source_sha": "533b40174d760f52b9bca0130b1a5eece8837ff8", "status": "needs-deployment", "reason": "~51 days.", "remediation": "docs/production-release-sequence.md Phase 1" },
+      { "slug": "fetch-stock-prices", "bundle_sha256": "0880aed52ca0de51cad347800914c49be393fbe11fa42eec795775870ea36199", "source_sha": "533b40174d760f52b9bca0130b1a5eece8837ff8", "status": "needs-deployment", "reason": "~308 days. Returns price 0 on failure, which would be serious except that it is an orphan: the live pricing engine rejects a zero price at assessSizingPrice and assertBookablePrice. Verify it still has no consumer before deciding to deploy rather than delete it.", "remediation": "docs/production-release-sequence.md Phase 1" },
+      { "slug": "market-news", "bundle_sha256": "fbca9aa2cd4f284bcd1196edad18fbf4be210842b022b4893c79ca4e0067b8b7", "source_sha": "d42a994caf8897ff4674c35918e5d2f890324b42", "status": "needs-deployment", "reason": "~10 days. Also the slowest request in the measured dashboard load at 1,666 ms, so the performance work may change this source before the release ships -- in which case the pin expires and it is re-reviewed, which is correct.", "remediation": "docs/production-release-sequence.md Phase 1" },
+      { "slug": "seed-pilot-data", "bundle_sha256": "f95e0ae10374ae611b14573b35c47890569a717107f69ad6ff5af129ad7f7710", "source_sha": "8bb36fcf994d664cc174cf4ec182c44335c1443d", "status": "needs-deployment", "reason": "~14 days, and the source moved again on 2026-12-13 when PR #562 fixed two real Deno type errors in it. Staging seeding only; it has no production consumer, so this is the lowest-urgency entry in the list.", "remediation": "docs/production-release-sequence.md Phase 1" },
+      { "slug": "sso-token-exchange", "bundle_sha256": "7a1b7b21c844cc709fe4b678b499fa53f6474ffeb1ae103a944481d148bd44a9", "source_sha": "cc7563aaf6eab8f15cbaf7f99d801be433c6ce6d", "status": "needs-deployment", "reason": "~289 days. The committed change IS a real fix: the deployed build calls auth.admin.updateUser, which does not exist, so every returning SSO user hits a TypeError. Not exploitable and not even reachable -- organization_identity_providers holds 0 rows -- and it is deliberately held OFF the deploy allowlist because its authorization is still deficient by design (authClass oidc-id-token). Deploying it requires fixing the authorization first, not just shipping the typo fix.", "remediation": "docs/production-release-sequence.md Phase 2" },
+      { "slug": "workflow-automation", "bundle_sha256": "2983bccbe90e03eff08cceed5d1d9e2ad2008504d0ab46a3cc9d65ae2385be15", "source_sha": "533b40174d760f52b9bca0130b1a5eece8837ff8", "status": "needs-deployment", "reason": "~87 days. Deliberately not on the allowlist (scheduler-only, cron-secret), so it has no gated deploy route and needs one before it can ship.", "remediation": "docs/production-release-sequence.md Phase 1" },
+      { "slug": "yahoo-chart-proxy", "bundle_sha256": "b957f15858edc12b01c8c729a65ef4408c8e978429c2b28e94cb92b9b107f9ac", "source_sha": "7ea5b4ec05d4b8439c716414918971ee6a6576c6", "status": "needs-deployment", "reason": "~34 days. Sole writer to the price cache, so a deploy here touches the pricing path; pair it with the conflict-target audit before shipping.", "remediation": "docs/production-release-sequence.md Phase 1" }
     ]
   },
 
@@ -117,6 +161,21 @@
     "$comment": "One-way counters. The guard fails if a measured count EXCEEDS the number here. Lower it when an item is actually closed; never raise it.",
     "maxNonReviewedViewExemptions": 0,
     "maxNonReviewedEdgeEntries": 12,
-    "maxNonReviewedAnonCallableFunctions": 16
+    "maxNonReviewedAnonCallableFunctions": 16,
+    "$maxUndeployedChangeEntries_comment": [
+      "Declared at the MEASURED count on 2026-12-13, which is how a new counter",
+      "is introduced without touching maxNonReviewedEdgeEntries above. Raising an",
+      "existing ceiling to fit a new class of entry is how a ratchet stops being a",
+      "ratchet, so this gets its own number instead.",
+      "",
+      "This counter shrinks differently from the other three. They go down when",
+      "somebody fixes code. This one goes down when the coordinated production",
+      "release actually deploys a function: at that moment the entry's",
+      "bundle_sha256 pin stops matching, A6 reports the acknowledgement as",
+      "expired, and the entry is deleted and this number lowered. So the number",
+      "is a readable measure of how much of the release is still outstanding --",
+      "10 means none of it has shipped."
+    ],
+    "maxUndeployedChangeEntries": 10
   }
 }
