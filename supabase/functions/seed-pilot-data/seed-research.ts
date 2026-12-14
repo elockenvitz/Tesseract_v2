@@ -124,6 +124,25 @@ export async function deleteResearchRows(
   admin: Admin,
   organizationId: string,
   seatIds: string[],
+  /**
+   * Whether to remove the workflow templates too.
+   *
+   * FALSE on a re-seed, TRUE on teardown, and the difference matters.
+   *
+   * Re-seeding does not need it: the insert below skips names that already
+   * exist, which is what idempotence actually requires here. Attempting the
+   * delete makes re-seeding IMPOSSIBLE as soon as a template is in use --
+   * a stage, a requirement label or a branch run holds a foreign key into it,
+   * and that is the normal state of a populated demo, not a fault:
+   *
+   *   update or delete on table "workflows" violates foreign key constraint
+   *   "asset_checklist_items_workflow_id_fkey"
+   *
+   * Teardown is removing the organization's demo content wholesale and does
+   * want them gone, so it passes true and gets a real error if something
+   * still references them.
+   */
+  includeWorkflows = false,
 ): Promise<void> {
   if (seatIds.length === 0) return
 
@@ -173,14 +192,17 @@ export async function deleteResearchRows(
    * and the unconditional insert below then added another five. Five seeds,
    * five copies of each name.
    */
-  const { error: wfDelErr } = await admin.from('workflows').delete()
-    .eq('organization_id', organizationId).in('created_by', seatIds)
-  if (wfDelErr) {
-    throw new Error(
-      `Could not clear the previous run's workflow templates: ${wfDelErr.message}. `
-      + 'Something references them -- a stage, a requirement label or a branch run. '
-      + 'Resolve that rather than inserting another copy beside them.',
-    )
+  if (includeWorkflows) {
+    const { error: wfDelErr } = await admin.from('workflows').delete()
+      .eq('organization_id', organizationId).in('created_by', seatIds)
+    if (wfDelErr) {
+      throw new Error(
+        `Could not clear the demo workflow templates: ${wfDelErr.message}. `
+        + 'Something still references them -- a stage, a requirement label or a '
+        + 'branch run. Remove those first rather than leaving the teardown '
+        + 'half-done.',
+      )
+    }
   }
 }
 

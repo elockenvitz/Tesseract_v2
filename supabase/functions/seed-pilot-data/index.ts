@@ -1492,7 +1492,9 @@ async function handleCleanup(body: Record<string, unknown>, rawAdmin: SupabaseCl
     this line. A non-demo organization therefore has no reachable rows.
   */
   // `rawAdmin`, for the same reason as `seedResearch` above.
-  await deleteResearchRows(rawAdmin, organization_id, demoUserIds)
+  // `true`: this is teardown, so the workflow templates go too. The re-seed
+  // path passes false -- see the parameter's note in `seed-research.ts`.
+  await deleteResearchRows(rawAdmin, organization_id, demoUserIds, true)
 
   /*
    * ── Every one of these used to be unchecked, and then the auth user was
