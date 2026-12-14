@@ -53,3 +53,7 @@
 # 2026-12-14 run 29: re-run after paging the price history. The 1000-row
 # PostgREST default had truncated the 19,038-row cache to its oldest
 # slice, so the first trade price lookup failed on a covered date.
+# 2026-12-14 run 30: the history now writes as each authors own seat.
+# service_role carries no auth.uid(), so every set_*_org_id trigger
+# refused the insert outright. Authenticated sessions mean RLS is
+# enforced rather than bypassed and authorship is server-set.
