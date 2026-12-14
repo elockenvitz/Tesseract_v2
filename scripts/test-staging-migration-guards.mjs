@@ -59,7 +59,7 @@ const WORK = mkdtempSync(path.join(tmpdir(), 'wf-guards-'))
  * and output. The workflow's own job-level env is applied first, so the script
  * sees exactly the variables it would see on a runner.
  */
-function runStep(namePrefix, env, { stubGit = false } = {}) {
+function runStep(namePrefix, env, { stubGit = false, stubSupabase = null } = {}) {
   const script = stepScript(namePrefix)
   const file = path.join(WORK, 'step.sh')
   // GITHUB_ENV is a real file on a runner; several steps append to it.
@@ -68,9 +68,28 @@ function runStep(namePrefix, env, { stubGit = false } = {}) {
   // Stub the two commands that would reach the network, so a guard that is
   // SUPPOSED to refuse before them is proven to refuse before them. If a guard
   // fails to fire, the stub records that the step got further than it should.
-  const prelude = stubGit
+  let prelude = stubGit
     ? 'git() { echo "GIT CALLED: $*"; return 1; }\n'
     : ''
+  /*
+   * Stub the Supabase CLI so the inventory step's REAL comparison logic runs
+   * against a known history. The alternative -- re-implementing the pending-set
+   * parse inside this test -- would pass forever after the workflow changed,
+   * which is the failure mode these suites exist to avoid.
+   *
+   * `supabase migration list` writes to stdout and the step pipes it to tee,
+   * so a shell function is a faithful stand-in.
+   */
+  if (stubSupabase !== null) {
+    const rows = stubSupabase
+      .map(([local, remote]) => `   \`${local}\` | \`${remote || ' '}\` | \`x\` `)
+      .join('\n')
+    prelude += `supabase() { cat <<'INVENTORY_EOF'\n`
+      + `        LOCAL      |     REMOTE     |     TIME (UTC)\n`
+      + `  -----------------|----------------|---------------------\n`
+      + `${rows}\n`
+      + `INVENTORY_EOF\n}\n`
+  }
   writeFileSync(file, prelude + script)
   const r = spawnSync('bash', [file], {
     encoding: 'utf8',
@@ -294,6 +313,146 @@ try {
     new RegExp(`APPROVED_POOLER_HOST:\\s*${APPROVED_HOST}\\s*$`, 'm')
       .test(readFileSync(WF, 'utf8')),
     `suite expects ${APPROVED_HOST}`)
+
+  /*
+   * ── Guard: the pending set must be exactly what the request declares ────
+   *
+   * This is the newest and most important guard, and it exists because the
+   * first SUCCESSFUL dry run proved the workflow's central promise false.
+   *
+   * `supabase migration up` has no "apply only this one" mode. It applies
+   * every pending migration. Staging had THREE pending, so a request naming
+   * one version would have applied all three, and the verify step -- checking
+   * only the named version -- would have reported success. The workflow would
+   * have been right about what it checked and wrong about what it did.
+   *
+   * Each case below runs the REAL inventory step against a stubbed CLI, so
+   * the parse being tested is the parse that ships.
+   */
+  const INV = 'Report the remote migration inventory'
+  const THREE = [
+    ['20261212001000', '20261212001000'],
+    ['20261214000000', ''],
+    ['20261214010000', ''],
+    ['20261214020000', ''],
+  ]
+  const GOOD_INV = {
+    ...GOOD_TARGET,
+    DB_URL: `postgresql://postgres.${STAGING_REF}@${APPROVED_HOST}:5432/postgres`,
+    IN_VERSION: '20261214000000',
+    IN_EXPECT: '20261214000000 20261214010000 20261214020000',
+  }
+
+  r = runStep(INV, GOOD_INV, { stubSupabase: THREE })
+  check('CONTROL: the declared set matching the pending set is ACCEPTED',
+    r.status === 0 && /Pending on staging : 20261214000000 20261214010000 20261214020000/.test(r.out),
+    `exit=${r.status} :: ${r.out.slice(-400)}`)
+
+  // The dangerous direction: staging has a migration the request never named.
+  r = runStep(INV, { ...GOOD_INV, IN_EXPECT: '20261214000000 20261214010000' },
+    { stubSupabase: THREE })
+  check('REFUSES: a pending migration the request did not declare',
+    r.status !== 0 && /not the set this request declares/.test(r.out), `exit=${r.status}`)
+
+  // The stale direction: the request names something not pending, so it was
+  // written against a different database state.
+  r = runStep(INV, { ...GOOD_INV, IN_EXPECT: `${GOOD_INV.IN_EXPECT} 20261299000000` },
+    { stubSupabase: THREE })
+  check('REFUSES: a declared version that is not pending',
+    r.status !== 0 && /not the set this request declares/.test(r.out), `exit=${r.status}`)
+
+  r = runStep(INV, { ...GOOD_INV, IN_EXPECT: '' }, { stubSupabase: THREE })
+  check('REFUSES: an empty expect_versions',
+    r.status !== 0 && /expect_versions is empty/.test(r.out), `exit=${r.status}`)
+
+  r = runStep(INV, { ...GOOD_INV, IN_EXPECT: '20261214010000 20261214020000' },
+    { stubSupabase: THREE })
+  check('REFUSES: expect_versions that omits the named version itself',
+    r.status !== 0 && /contradicts itself/.test(r.out), `exit=${r.status}`)
+
+  // Already applied: the named version carries a REMOTE entry.
+  r = runStep(INV, GOOD_INV, {
+    stubSupabase: [['20261214000000', '20261214000000'], ['20261214010000', '']],
+  })
+  check('REFUSES: a version already recorded as applied on staging',
+    r.status !== 0 && /ALREADY recorded/.test(r.out), `exit=${r.status}`)
+
+  // Nothing pending at all must not read as "the declared set matched".
+  r = runStep(INV, GOOD_INV, { stubSupabase: [['20261212001000', '20261212001000']] })
+  check('REFUSES: nothing pending when the request declares three versions',
+    r.status !== 0 && /not the set this request declares/.test(r.out), `exit=${r.status}`)
+
+  /*
+   * ── The POST-APPLY verification step ────────────────────────────────────
+   *
+   * Added because an injection proved this step had NO coverage: changing it
+   * to verify only the named version instead of the whole applied set left
+   * the suite green. Every other guard was exercised; this one was read and
+   * assumed. "Injecting where the gate looks proves one path" is a recorded
+   * defect class here, and this was an instance of it.
+   *
+   * It matters more than its size suggests: it is the step that decides
+   * whether "the apply exited 0" becomes "the migrations are applied".
+   */
+  const VERIFY = 'Verify the migration is now recorded'
+  const ALL_APPLIED = [
+    ['20261212001000', '20261212001000'],
+    ['20261214000000', '20261214000000'],
+    ['20261214010000', '20261214010000'],
+    ['20261214020000', '20261214020000'],
+  ]
+  const GOOD_VERIFY = {
+    ...GOOD_INV,
+    PENDING_SET: '20261214000000 20261214010000 20261214020000',
+  }
+
+  r = runStep(VERIFY, GOOD_VERIFY, { stubSupabase: ALL_APPLIED })
+  check('CONTROL: verification ACCEPTS a history where the whole set is applied',
+    r.status === 0 && /Nothing remains pending/.test(r.out),
+    `exit=${r.status} :: ${r.out.slice(-300)}`)
+
+  // A partial apply: the first two landed, the third did not. This is the
+  // case that checking only the named version would have passed.
+  r = runStep(VERIFY, GOOD_VERIFY, {
+    stubSupabase: [
+      ['20261212001000', '20261212001000'],
+      ['20261214000000', '20261214000000'],
+      ['20261214010000', '20261214010000'],
+      ['20261214020000', ''],
+    ],
+  })
+  // Asserted on the SPECIFIC message, not on "it failed somehow". The two
+  // guards in this step cover each other, so a loose assertion would let
+  // either be deleted while the suite stayed green -- which is exactly what
+  // happened on the first attempt at this case.
+  check('REFUSES: a PARTIAL apply, naming the version that did not land',
+    r.status !== 0 && /still NOT recorded as applied:\s*20261214020000/.test(r.out),
+    `exit=${r.status} :: ${r.out.slice(-300)}`)
+
+  // The apply reported success and nothing landed at all.
+  r = runStep(VERIFY, GOOD_VERIFY, {
+    stubSupabase: [
+      ['20261212001000', '20261212001000'],
+      ['20261214000000', ''],
+      ['20261214010000', ''],
+      ['20261214020000', ''],
+    ],
+  })
+  check('REFUSES: a history where NOTHING from the set was applied',
+    r.status !== 0 && /still NOT recorded/.test(r.out), `exit=${r.status}`)
+
+  /*
+   * The case that ONLY the still-pending guard can catch: every version the
+   * request declared is applied, but the database still has something pending.
+   * The per-version loop passes cleanly here, so without the second guard this
+   * history would be reported as a clean success.
+   */
+  r = runStep(VERIFY, GOOD_VERIFY, {
+    stubSupabase: [...ALL_APPLIED, ['20261215000000', '']],
+  })
+  check('REFUSES: the declared set applied but something ELSE still pending',
+    r.status !== 0 && /still pending after the apply:\s*20261215000000/.test(r.out),
+    `exit=${r.status} :: ${r.out.slice(-300)}`)
 
   // ── Guard: the DB password must be configured ──────────────────────────
   r = runStep(PASSWORD, { HAS_PW: 'false' })

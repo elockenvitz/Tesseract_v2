@@ -74,9 +74,37 @@
 #
 # 2026-12-14  20261214000000  dry_run=true   fourth attempt, with the password
 #             actually reaching the client. Still changes nothing.
+#
+#             OUTCOME: SUCCEEDED. Connected to staging, printed the history,
+#             stopped without applying. Two things it taught us:
+#
+#             1. Staging's migration history is IN SYNC with this repository
+#                up to 20261212001000. Production's diverged by ~296, which is
+#                why `migration up` is forbidden there. On staging it is safe.
+#             2. THREE migrations are pending, not one: 20261214000000,
+#                20261214010000 and 20261214020000.
+#
+#             (2) exposed a false promise in the workflow itself. `migration
+#             up` has no "apply only this one" mode -- it applies the whole
+#             pending set. A request naming ONE version would have applied all
+#             three, and the verify step, which checked only the named
+#             version, would have reported success. Right about what it
+#             checked, wrong about what it did.
+#
+#             Hence expect_versions below: the request now declares the entire
+#             set, and a pending set differing in EITHER direction is refused.
+#
+# 2026-12-14  20261214000000 + the full set  dry_run=true   fifth attempt,
+#             proving the pending set matches what the request declares before
+#             anything is applied for real.
 
 {
   "version": "20261214000000",
+  "expect_versions": [
+    "20261214000000",
+    "20261214010000",
+    "20261214020000"
+  ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
