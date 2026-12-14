@@ -487,6 +487,24 @@ if (!DRY_RUN && !VERIFY_ONLY) {
  * ignored the value -- the base seeder carries the same note for the same
  * reason. Asserting it first keeps the intent checkable.
  */
+/**
+ * Tables with NO `organization_id` column at all.
+ *
+ * `accepted_trades` reaches its tenant only through `portfolio_id` -- the
+ * same shape as `decision_requests`, which reaches it only through
+ * `trade_queue_item_id`. The guard still requires every row to DECLARE its
+ * tenant, because a row this script cannot place is a row it should not
+ * write; the declaration is checked against the allowlist and then dropped,
+ * since PostgREST rejects a column the table does not have:
+ *
+ *   Could not find the 'organization_id' column of 'accepted_trades'
+ *
+ * Keeping the declaration is not ceremony. The allowlist check is the only
+ * thing standing between a service_role write and the wrong tenant, and
+ * service_role bypasses RLS entirely.
+ */
+const NO_ORG_COLUMN = new Set(['accepted_trades'])
+
 const SERVER_STAMPED = new Set([
   'asset_contributions', 'asset_notes', 'theme_notes', 'quick_thoughts',
   'themes', 'projects', 'asset_lists', 'price_targets', 'trade_queue_items',
@@ -810,7 +828,7 @@ async function put(table, rows, { conflict = 'id', service = false, omitId = fal
     const client = seat === '__service' ? admin : clientFor(seat, table)
     const payload = group.map((r) => {
       const { _as: _ignored, ...rest } = r
-      if (stamped) delete rest.organization_id
+      if (stamped || NO_ORG_COLUMN.has(table)) delete rest.organization_id
       if (omitId) delete rest.id
       return rest
     })
