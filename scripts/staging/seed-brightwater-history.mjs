@@ -1219,6 +1219,20 @@ for (const c of CASES) {
     sharing_visibility: 'public',
     origin_type: 'asset_page',
     origin_entity_type: 'asset',
+    /* The marker belongs on the decision chain above all.
+     *
+     * It was reaching themes, notes, decision_requests.submission_snapshot
+     * and both accepted_trades json columns, but origin_metadata was being
+     * left at {} on all 36 ideas -- the records most likely to be mistaken
+     * for real investment activity were the ones carrying no sign that they
+     * are illustrative. It is also what makes the simulation removable
+     * later: without it there is no way to tell these 31 ideas from the
+     * five that were already here. */
+    origin_metadata: meta({
+      seeded_on: dateOf(c.idea_day),
+      window: `${dateOf(1)} .. ${dateOf(45)}`,
+      illustrative: true,
+    }),
     origin_entity_id: asset.id,
     stage_changed_at: at(c.withdrawn_day ?? rec?.decision_day ?? c.idea_day, `stage-${c.key}`),
     created_at: at(c.idea_day, `idea-${c.key}`),
@@ -1688,6 +1702,22 @@ async function verify() {
     tradeRowsDb.filter((t) => t.decision_request_id).length,
     tradeRowsDb.filter((t) => t.decision_request_id
       && !linked.some((a) => a.accepted_trade_id === t.id)), 'not linked back')
+
+  /* The corpus must say it is illustrative.
+   *
+   * origin_metadata sat at {} on all 36 ideas while the marker was reaching
+   * themes, notes and the trade json columns -- the records most likely to
+   * be mistaken for real investment activity were the only ones carrying no
+   * sign that they are not. This check exists so that cannot recur quietly.
+   * Only this simulation's own ideas are in scope; the five that predate it
+   * are not its to label. */
+  const markable = must('ideas for marker check', await admin
+    .from('trade_queue_items').select('id, origin_metadata')
+    .eq('organization_id', ORG)).data ?? []
+  const mine = markable.filter((i) => ownedIds.has(i.id))
+  check('every seeded idea is marked illustrative', mine.length,
+    mine.filter((i) => i.origin_metadata?.simulation !== SYNTHETIC_MARKER),
+    'unmarked')
 
   const revLinks = must('reviews', await admin
     .from('decision_reviews').select('id, decision_id, trade_queue_item_id')
