@@ -109,3 +109,4 @@
 # where 5 were wanted) after proving each is empty.
 # 2026-12-14 run 51: prompt assignee tags written; the base seeders five
 # legacy-stage ideas normalised; checks rescoped to the org.
+# 2026-12-14 run 52: prompt checks scoped by the derived id.
