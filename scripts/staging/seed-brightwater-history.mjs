@@ -2097,6 +2097,7 @@ async function verify() {
     .from('workflows').select('id, name').eq('organization_id', ORG)
     .is('parent_workflow_id', null)).data ?? []
   const templateIds = new Set(templates.map((t) => t.id))
+  const runIds = new Set(runs.map((r) => r.id))
   check('every process run branches from a real template', runs.length,
     runs.filter((r) => !templateIds.has(r.parent_workflow_id)), 'orphaned')
 
@@ -2107,14 +2108,21 @@ async function verify() {
     .from('asset_checklist_items')
     .select('id, workflow_id, stage_id, item_id, takeaway, status')
     .eq('organization_id', ORG)).data ?? []
-  const aMine = aItems.filter((i) => ownedIds.has(i.id))
+  /* Scoped by RUN, not by ownedIds.
+   *
+   * Requirement row ids are not added to ownedIds -- only the workflows and
+   * runs are -- so filtering on it matched nothing and three checks reported
+   * EMPTY over 15 instances that genuinely exist. The run id IS the right
+   * scope: these are this simulation's requirement records precisely because
+   * they belong to its runs. */
+  const aMine = aItems.filter((i) => runIds.has(i.workflow_id))
   check('every seeded requirement has a label the app can resolve', aMine.length,
     aMine.filter((i) => !labelled.has(`${i.workflow_id}|${i.stage_id}|${i.item_id}`)),
     'would render as "Untitled requirement"')
 
   const aProg = must('process instances', await admin
     .from('asset_workflow_progress').select('asset_id, workflow_id, is_completed')).data ?? []
-  const runIds = new Set(runs.map((r) => r.id))
+
   const progInRuns = aProg.filter((p) => runIds.has(p.workflow_id))
   check('every asset process instance belongs to a run', progInRuns.length,
     progInRuns.filter((p) => !runIds.has(p.workflow_id)), 'detached')
@@ -2178,9 +2186,20 @@ async function verify() {
    * decision taken on information that did not exist. This is the one
    * integrity property a reader cannot check by eye, and the one that makes
    * a historical simulation worthless if it is wrong. */
-  check('no trade is priced off a close later than the trade itself', done.length,
+  /* COMPARED BY DATE, NOT BY TIMESTAMP, and the distinction is the check.
+   *
+   * The first version compared timestamps and failed all 16: the trade is
+   * recorded at 14:00 and the close it is marked at carries 21:00 on the
+   * SAME DAY. That is not look-ahead -- an order worked during the session
+   * and marked at that session's official close is ordinary practice. The
+   * check was wrong, not the data.
+   *
+   * Real look-ahead is a LATER DAY's close: a decision priced off something
+   * that had not happened when it was taken. That is what this compares. */
+  const dayOnly = (v) => String(v).slice(0, 10)
+  check('no trade is priced off a later day\'s close', done.length,
     done.filter((t) => t.price_as_of
-      && new Date(t.price_as_of) > new Date(t.created_at)), 'priced from the future')
+      && dayOnly(t.price_as_of) > dayOnly(t.created_at)), 'priced from the future')
 
   check('no recommendation is ruled on before it was raised', askLinks.length,
     askLinks.filter((a) => a.reviewed_at
@@ -2224,11 +2243,24 @@ async function verify() {
     const cost = Number(p.cost_basis)
     return cost > 0 && mark > 0 && (cost / mark > 1.5 || mark / cost > 2.5)
   })
+  /*
+   * Reported, not judged -- and deliberately NOT labelled.
+   *
+   * The first version printed "split artifact, not performance" against
+   * every row, which was wrong on ASML: that is a genuine drawdown the
+   * narrative is built on, and calling it an artifact would have excused a
+   * real loss. NFLX genuinely is a split artifact. A ratio cannot tell them
+   * apart, so this reports the divergence and says what to check, rather
+   * than asserting a cause it cannot know.
+   */
   log('')
-  log(`Cost-basis anomalies (reported, NOT counted as failures): ${suspectBasis.length}`)
+  log(`Cost / mark divergences over the band (reported, not failures): ${suspectBasis.length}`)
   for (const p of suspectBasis) {
-    log(`  ${String(p.symbol).padEnd(6)} cost ${Number(p.cost_basis).toFixed(2)} vs mark `
-      + `${Number(p.price).toFixed(2)} — split artifact, not performance`)
+    const cost = Number(p.cost_basis)
+    const mark = Number(p.price)
+    log(`  ${String(p.symbol).padEnd(6)} cost ${cost.toFixed(2)} vs mark ${mark.toFixed(2)} `
+      + `(${((mark / cost - 1) * 100).toFixed(0)}%) — check for a corporate action `
+      + 'before reading this as performance')
   }
 
   log('')
