@@ -1,0 +1,41 @@
+# Request for apply-migration-staging.yml. One JSON object; comments ignored.
+#
+# A push to `staging` that CHANGES this file runs the workflow. An ordinary
+# push to staging does nothing, and every run is a reviewable diff of this
+# file.
+#
+# Fields:
+#   version              14-digit migration timestamp prefix. Exactly one
+#                        migration per run; there is no "apply everything"
+#                        mode, because the failure being prevented is a batch
+#                        nobody inspected.
+#   confirm_staging_ref  must equal the staging project ref. The workflow
+#                        refuses the production ref explicitly, and refuses it
+#                        again if it appears in the resolved connection URL.
+#   dry_run              true prints the pending inventory and the plan and
+#                        changes nothing. ALWAYS run true first and read that
+#                        output before flipping it.
+#   pooler_host          optional; defaults to the one approved host.
+#   pooler_port          optional; defaults to 5432. 6543 is transaction mode
+#                        and breaks DDL advisory locks, and is refused.
+#
+# ── Run log ─────────────────────────────────────────────────────────────────
+#
+# Keep one line per run, newest last, so this file is the history of what was
+# applied to staging and in what order.
+#
+# 2026-12-14  20261214000000  dry_run=true   first run of this workflow.
+#             Two purposes: prove the trigger fires at all (the previous
+#             workflow_dispatch version could not be invoked -- GitHub
+#             registers a dispatchable workflow only from the DEFAULT branch,
+#             and this file lives on staging), and read the pending inventory
+#             before anything is applied. The migration itself is the
+#             coverage_admin organization scope, already merged to staging and
+#             green on a disposable PostgreSQL 17 cluster, but never yet run
+#             against a real Postgres.
+
+{
+  "version": "20261214000000",
+  "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
+  "dry_run": true
+}
