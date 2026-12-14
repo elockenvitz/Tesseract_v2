@@ -90,3 +90,22 @@ waterfall: the duplicate groups still outstanding are `market-events` ×4,
 
 **Progressive paint alone is insufficient.** Treating a faster first paint as
 the fix would make the product feel attended to while the wait is unchanged.
+
+---
+
+## Why the first two preview builds did not publish
+
+Not a Netlify fault and not a configuration change. `netlify.toml` sets
+`ignore = "node scripts/netlify-should-build.mjs"`, which **skips the build
+unless the branch is `main` or the commit message contains `[preview]`** —
+previews are opt-in here because each one runs two guards and a Vite build of
+an 8 MB bundle with a 7 GB heap.
+
+Netlify reports that skip as *"Canceled build due to no content change"* with
+`state: error`, and — worth knowing — **the GitHub check still reports
+SUCCESS**. A green check next to a preview URL that 404s is the "a label is not
+enforcement" pattern: the check describes a build that was never published.
+
+So a measurement run needs `[preview]` in the commit message. That is the
+documented mechanism, used here for exactly the reason the script's own
+comment gives: "sometimes a preview URL is the point."
