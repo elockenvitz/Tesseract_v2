@@ -53,6 +53,7 @@
     "test:migration-security-master": "node scripts/test-security-master-migration.mjs",
     "test:migration-calendar-oauth": "node scripts/test-calendar-oauth-state.mjs",
     "test:migration-coverage-admin-scope": "node scripts/test-coverage-admin-org-scope.mjs",
+    "test:migration-holdings-write-authority": "node scripts/test-holdings-write-authority.mjs",
     "test:manual-roku-avb-lifecycle": "node scripts/test-roku-avb-lifecycle.mjs",
     "test:restore-guards": "node scripts/staging/test-restore-guards.mjs",
     "audit:trade-prices": "node scripts/audit-trade-price-contamination.mjs",
