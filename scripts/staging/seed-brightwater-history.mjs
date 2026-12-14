@@ -1653,11 +1653,29 @@ async function verify() {
   const tradeRowsDb = must('trades for chain check', await admin
     .from('accepted_trades')
     .select('id, created_at, decision_request_id, asset_id, target_weight, '
-      + 'price_at_acceptance, price_basis, price_as_of, execution_status')
+      + 'price_at_acceptance, price_basis, price_as_of, execution_status, '
+      + 'source, trade_queue_item_id, lab_variant_id')
     .eq('portfolio_id', PORTFOLIO)).data ?? []
 
-  check('every Trade Book row has a recommendation behind it', tradeRowsDb.length,
-    tradeRowsDb.filter((t) => !t.decision_request_id), 'without one')
+  /* A committed trade must have an AUTHORISING RECORD -- but there are two
+   * legitimate kinds, and the first version of this check only knew one.
+   *
+   * It flagged a real row: MSFT, source 'simulation', lab_variant_id set,
+   * trade_queue_item_id set, decision_request_id null. That is a Trade Lab
+   * promotion, where the variant and the idea are the authority and no
+   * separate decision request is raised. Not a defect -- a second path.
+   *
+   * What WOULD be a defect is a trade with neither: no request, no idea, no
+   * variant. That is a trade nobody asked for, which is the shape this
+   * product exists to prevent, so that is what this now checks. */
+  check('every Trade Book row has an authorising record behind it', tradeRowsDb.length,
+    tradeRowsDb.filter((t) => !t.decision_request_id
+      && !t.trade_queue_item_id && !t.lab_variant_id), 'with no authority at all')
+
+  check('every committed trade from the decision inbox has its recommendation',
+    tradeRowsDb.filter((t) => t.source === 'inbox').length,
+    tradeRowsDb.filter((t) => t.source === 'inbox' && !t.decision_request_id),
+    'without one')
 
   const askLinks = must('recommendations', await admin
     .from('decision_requests').select('id, trade_queue_item_id, accepted_trade_id, created_at')
