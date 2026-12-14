@@ -105,3 +105,5 @@
 # 2026-12-14 run 49: look-ahead check compares dates not timestamps; the
 # process checks scope by run id; the cost/mark divergence is reported
 # without asserting a cause it cannot know.
+# 2026-12-14 run 50: retire duplicate template shells (25 accumulated
+# where 5 were wanted) after proving each is empty.
