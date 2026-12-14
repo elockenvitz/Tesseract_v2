@@ -26,13 +26,17 @@ describe('where the price sits, relative to the whole ladder', () => {
     // first, which is an accident of insertion order.
     const s = deriveScenarioState(350.75, GOOGL)!
     expect(s.position).toBe('below_all')
-    expect(scenarioLanguage(350.75, s, 'GOOGL').headline)
+    // `mine` is passed explicitly now. The possessive is correct only when
+    // the cases ARE the reader's, and the default no longer assumes that --
+    // see case-authorship-language.test.ts. The behaviour under test here is
+    // which case gets named, which is unchanged.
+    expect(scenarioLanguage(350.75, s, 'GOOGL', { kind: 'mine' }).headline)
       .toBe('GOOGL is trading below every case you modelled')
   })
 
   it('compares the hero figure to the LOWEST case, not to a case named Base', () => {
     const s = deriveScenarioState(350.75, GOOGL)!
-    const lang = scenarioLanguage(350.75, s, 'GOOGL')
+    const lang = scenarioLanguage(350.75, s, 'GOOGL', { kind: 'mine' })
     expect(lang.metricLabel).toBe('Below your lowest case of $800')
     // 350.75 → 800 is 56% below 800.
     expect(lang.metricValue).toBe('56%')
@@ -41,7 +45,7 @@ describe('where the price sits, relative to the whole ladder', () => {
   it('uses the inverse language above every case', () => {
     const s = deriveScenarioState(2000, GOOGL)!
     expect(s.position).toBe('above_all')
-    const lang = scenarioLanguage(2000, s, 'GOOGL')
+    const lang = scenarioLanguage(2000, s, 'GOOGL', { kind: 'mine' })
     expect(lang.headline).toBe('GOOGL is trading above every case you modelled')
     expect(lang.metricLabel).toBe('Above your highest case of $1605')
     expect(lang.direction).toBe('good')

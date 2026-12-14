@@ -118,8 +118,8 @@ describe('unheld is not a capital issue, and is not reframed', () => {
     const held = unwrap(card(150, [...filler('p1', 4), holding('p1', 'aapl', 500)]))
     const unheld = unwrap(card(150, filler('p1', 5)))
 
-    expect(unheld.headline).toBe('AAPL is trading below every case you modelled')
-    expect(unheld.metric!.label).toBe('Below your lowest case of $200')
+    expect(unheld.headline).toBe('AAPL is trading below every recorded case')
+    expect(unheld.metric!.label).toBe('Below the lowest case of $200')
     expect(unheld.headline).not.toBe(held.headline)
     expect(unheld.metric!.label).not.toMatch(/%\sof/)
     // And no book is named anywhere on it.
