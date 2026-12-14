@@ -142,16 +142,33 @@
 #             Authorised for staging. Production is explicitly NOT authorised
 #             and is a different workflow (release-manifest.yml) with its own
 #             frozen manifest and required reviewers.
+#
+#             OUTCOME: SUCCEEDED. Run 49339721932, all 13 steps green. Verified
+#             independently afterwards: the three ledger rows exist, both new
+#             functions exist, zero unscoped coverage_admin policies survive,
+#             accepted_trades carries 4 policies and its trigger, and anon
+#             cannot SELECT team_access_requests.
+#
+# 2026-12-14  20261214030000  dry_run=true   the org-scoped coverage-admin
+#             authority migration, which corrects 20261214000000. That one
+#             scoped three policies to the caller and the SUBJECT sharing an
+#             organization; authority now resolves against the organization
+#             that OWNS the requested target.
+#
+#             Merged to staging in #584 and green on a disposable PostgreSQL 17
+#             cluster: 35 assertions, twelve weakenings each required to turn
+#             the suite red, and the rollback tested as a true inverse. Never
+#             yet run against a real Postgres, hence a dry run first.
+#
+#             ONE version this time, not three, and the set declares only it.
 
 {
-  "version": "20261214000000",
+  "version": "20261214030000",
   "expect_versions": [
-    "20261214000000",
-    "20261214010000",
-    "20261214020000"
+    "20261214030000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }
