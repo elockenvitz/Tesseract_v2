@@ -505,6 +505,22 @@ if (!DRY_RUN && !VERIFY_ONLY) {
  */
 const NO_ORG_COLUMN = new Set(['accepted_trades'])
 
+/**
+ * Tables `--reset` must NOT delete from.
+ *
+ * Deleting an `asset_lists` row cascades to its `asset_list_items`, whose
+ * DELETE trigger logs the removal into `asset_list_activity` referencing the
+ * list that is in the middle of being deleted:
+ *
+ *   insert or update on table "asset_list_activity" violates foreign key
+ *   constraint "asset_list_activity_list_id_fkey"
+ *
+ * Neither needs resetting. `asset_lists` upserts on (name, created_by) and
+ * so is already idempotent, and once the list keeps a stable id its items
+ * upsert cleanly on theirs. Deleting them bought nothing and broke the run.
+ */
+const NO_RESET = new Set(['asset_lists', 'asset_list_items'])
+
 const SERVER_STAMPED = new Set([
   'asset_contributions', 'asset_notes', 'theme_notes', 'quick_thoughts',
   'themes', 'projects', 'asset_lists', 'price_targets', 'trade_queue_items',
@@ -806,7 +822,7 @@ async function put(table, rows, { conflict = 'id', service = false, omitId = fal
    * service_role on purpose: a seat cannot delete a row another seat
    * authored, and the point of a reset is to clear residue whoever wrote it.
    * The id set is the entire limit on what this can reach. */
-  if (RESET) {
+  if (RESET && !NO_RESET.has(table)) {
     const ids = rows.map((r) => r.id).filter(Boolean)
     for (let i = 0; i < ids.length; i += 100) {
       const { error, count } = await admin.from(table)
@@ -856,7 +872,7 @@ async function putChild(table, rows, parentField) {
   written[table] = (written[table] ?? 0) + rows.length
   if (DRY_RUN) return
 
-  if (RESET) {
+  if (RESET && !NO_RESET.has(table)) {
     const ids = rows.map((r) => r.id).filter(Boolean)
     for (let i = 0; i < ids.length; i += 100) {
       const { error, count } = await admin.from(table)
