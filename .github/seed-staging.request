@@ -122,3 +122,4 @@
 # and is replaced by the checked conclusion; a gate now fails any seeded
 # corporate-action claim the price series does not support.
 # 2026-12-14 run 58: completed_day on the closed split-hypothesis project.
+# 2026-12-14 run 59: asset_lists upserts on the primary key.
