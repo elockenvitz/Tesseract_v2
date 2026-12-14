@@ -62,6 +62,18 @@ interface LayoutProps {
   onSearchResult?: (result: any) => void
   onFocusSearch?: () => void
   hideNewTab?: boolean
+  /**
+   * The pilot decision is still outstanding, so the tab bar and the tab
+   * content cannot paint yet -- but the chrome around them never depended on
+   * it. Header, rails, background and theme paint immediately; the bar and
+   * the content hold their space.
+   *
+   * See `DashboardPage`'s boot handoff for the invariant this preserves: no
+   * pilot-gated tab may paint before the decision is known. Nothing real is
+   * rendered under this flag, so there is nothing for the route guard to
+   * swap away.
+   */
+  chromeLoading?: boolean
 }
 
 /*
@@ -102,6 +114,7 @@ export function Layout({
   onSearchResult,
   onFocusSearch,
   hideNewTab,
+  chromeLoading,
 }: LayoutProps) {
   const {
     isCommPaneOpen,
@@ -695,6 +708,7 @@ export function Layout({
           onTabsReorder={onTabsReorder}
           onFocusSearch={onFocusSearch}
           hideNewTab={hideNewTab}
+          loading={chromeLoading}
         />
       )}
       <main className="flex-1 min-h-0 overflow-hidden">

@@ -50,6 +50,24 @@ interface TabManagerProps {
   onNewTab: () => void
   onFocusSearch: () => void
   hideNewTab?: boolean
+  /**
+   * Draw a placeholder bar instead of the real tabs.
+   *
+   * `visibleTabs` is filtered by the pilot decision, so the tab bar genuinely
+   * cannot paint before that decision is known -- painting it early shows
+   * tabs that then vanish, which is a navigation reflow rather than a slow
+   * page. The chrome around it has never depended on that decision, so it no
+   * longer waits: the bar holds its own space while the rest of the
+   * application appears.
+   *
+   * The skeleton lives HERE rather than in the caller on purpose. It reuses
+   * this component's own container and chip padding, so its height matches
+   * the real bar by construction instead of by a pixel constant somebody has
+   * to keep in step. A skeleton of the wrong height turns a blank screen
+   * into a blank screen followed by a layout shift, which measures better and
+   * feels worse.
+   */
+  loading?: boolean
 }
 
 // Types that should NOT be grouped (singleton types)
@@ -476,7 +494,43 @@ function SortableTab({ tab, isActive, onTabChange, onTabClose, getTabIcon }: Sor
   )
 }
 
-export function TabManager({ tabs, onTabReorder, onTabsReorder, onTabChange, onTabClose, onCloseTabs, onNewTab, onFocusSearch, hideNewTab }: TabManagerProps) {
+/**
+ * The placeholder bar, drawn while the pilot decision is outstanding.
+ *
+ * Deliberately NOT a separate styling of its own: the outer container classes
+ * are copied from the real bar below and the chips carry the same
+ * `pl-3 pr-8 py-2.5 border-b-2` as a real tab, so the two are the same height.
+ * `border-b-transparent` keeps the chip's 2px bottom border in the box model
+ * without drawing the active-tab indicator on something that is not a tab.
+ *
+ * `aria-hidden` with a live region beside it: a screen reader should hear
+ * that the workspace is loading, not read out four empty tabs.
+ */
+function TabBarSkeleton() {
+  return (
+    <div className="bg-white border-b border-gray-200 px-2 sticky top-16 z-30 relative dark:border-gray-700 dark:bg-gray-800">
+      <div className="flex items-center" aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <div
+            key={i}
+            className="relative flex items-center gap-2 pl-3 pr-8 py-2.5 border-b-2 border-b-transparent flex-shrink-0"
+          >
+            <div className="h-4 w-4 rounded bg-gray-200 animate-pulse dark:bg-gray-700" />
+            <div
+              className="h-3.5 rounded bg-gray-200 animate-pulse dark:bg-gray-700"
+              /* Varied widths: four identical bars read as a progress
+                 indicator rather than as tabs waiting to resolve. */
+              style={{ width: [72, 56, 84, 48][i] }}
+            />
+          </div>
+        ))}
+      </div>
+      <span className="sr-only" role="status">Loading your workspace</span>
+    </div>
+  )
+}
+
+export function TabManager({ tabs, onTabReorder, onTabsReorder, onTabChange, onTabClose, onCloseTabs, onNewTab, onFocusSearch, hideNewTab, loading }: TabManagerProps) {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [showLeftArrow, setShowLeftArrow] = useState(false)
   const [showRightArrow, setShowRightArrow] = useState(false)
@@ -837,6 +891,18 @@ export function TabManager({ tabs, onTabReorder, onTabsReorder, onTabChange, onT
   }
 
   const dragOverlayTab = getDragOverlayTab()
+
+  /*
+   * AFTER every hook, deliberately.
+   *
+   * Returning the skeleton at the top of the component would be the obvious
+   * place for it and would break the rules of hooks: this component runs
+   * state, effects and sensor hooks above, and skipping them on the loading
+   * render then running them on the next one changes the hook order. Placing
+   * the branch here costs one wasted render of hooks that have no tabs to act
+   * on, which is cheaper than the class of bug it avoids.
+   */
+  if (loading) return <TabBarSkeleton />
 
   return (
     <div className="bg-white border-b border-gray-200 px-2 sticky top-16 z-30 relative dark:border-gray-700 dark:bg-gray-800">
