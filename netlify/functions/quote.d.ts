@@ -25,6 +25,27 @@
  * runtime presence; the `.mjs` remains the single source of truth for the
  * behaviour, and if its exported shape changes this file stops matching and
  * the test stops compiling, which is the correct failure.
+ *
+ * ── The extension is `.d.ts`, and it has to be ────────────────────────────
+ *
+ * It was `.d.mts`, and that silently broke EVERY Netlify deploy preview:
+ *
+ *   Incorrect function names. Name should consist of only alphanumeric
+ *   characters, hyphen & underscores
+ *
+ * Netlify treats every file in its functions directory as a function, and
+ * `.mts` is a function extension, so this file was read as a function named
+ * `quote.d` -- illegal because of the dot. The build SUCCEEDED and the deploy
+ * failed afterwards, which is why it looked like an infrastructure problem
+ * rather than a filename. Netlify skips `*.d.ts` declarations; it does not
+ * skip `*.d.mts`.
+ *
+ * TypeScript resolves this for `./quote.mjs` under this repo's resolution
+ * settings -- verified: `provider-symbol.test.ts` compiles and its 28 tests
+ * pass with `.d.ts`. If a future `moduleResolution` change breaks that, the
+ * fix is NOT to rename this back to `.d.mts`; it is to move the declaration
+ * out of the functions directory entirely, because Netlify's rule will not
+ * change.
  */
 
 /**
