@@ -73,3 +73,6 @@
 # 2026-12-14 run 36: numeric-column checking added to the plan.
 # trade_queue_items.conviction is TEXT and .priority is INTEGER; the
 # banded label had been going into the integer column.
+# 2026-12-14 run 37: sharing_visibility is private|team|public, and a
+# withdrawal no longer records an outcome; the stage constraint says a
+# withdrawn idea has no ruling to report.
