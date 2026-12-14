@@ -65,3 +65,6 @@
 # 2026-12-14 run 33: adds a column-vocabulary check to the plan, with an
 # injected bad value proving it is not vacuous, plus three real fixes:
 # visibility, thesis direction/conviction and coverage change_type.
+# 2026-12-14 run 34: three tables now upsert on their natural key. The
+# base seeder had already written rows satisfying those unique indexes
+# under different ids, so conflicting on id was refused.
