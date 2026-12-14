@@ -78,3 +78,5 @@
 # withdrawn idea has no ruling to report.
 # 2026-12-14 run 38: the request-to-trade back-reference is now written
 # after the trades exist. The FK is circular in both directions.
+# 2026-12-14 run 39: accepted_trades has no organization_id column; the
+# tenant declaration is checked against the allowlist then dropped.
