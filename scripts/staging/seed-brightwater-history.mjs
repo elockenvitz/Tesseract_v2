@@ -180,7 +180,7 @@ log(`  tenant: ${orgRow.name} (${ORG})`)
 
 /* ── 4. Read the base the simulation attaches to ───────────────────────── */
 
-const [portfolios, members, assetRows, positions, prices] = await Promise.all([
+const [portfolios, members, assetRows, positions] = await Promise.all([
   admin.from('portfolios').select('id, name').eq('organization_id', ORG),
   admin.from('organization_memberships')
     .select('user_id, is_org_admin, status').eq('organization_id', ORG),
@@ -188,11 +188,49 @@ const [portfolios, members, assetRows, positions, prices] = await Promise.all([
   admin.from('portfolio_holdings_positions')
     .select('asset_id, symbol, shares, price, cost_basis, weight_pct')
     .eq('organization_id', ORG),
-  admin.from('price_history_cache').select('symbol, date, close'),
 ])
-for (const [name, r] of Object.entries({ portfolios, members, assetRows, positions, prices })) {
+for (const [name, r] of Object.entries({ portfolios, members, assetRows, positions })) {
   if (r.error) fail(`Could not read ${name}: ${r.error.message}`)
 }
+
+/**
+ * The price history, PAGED.
+ *
+ * PostgREST caps a response at 1000 rows by default and says nothing about
+ * it. A single select against a 19,038-row table therefore returned 1000
+ * rows that looked like a complete answer, the index silently held only the
+ * oldest slice, and the first trade lookup failed with "no close available
+ * for ASML on 2026-12-08" -- a date the cache certainly covers. The run
+ * before this one got that far and no further.
+ *
+ * Paged explicitly, and the page size is asserted afterwards: a short page
+ * means the end, a full page means fetch again. Narrowed to the window with
+ * a 10-day lead so an as-of lookup on day 1 can still reach back to the
+ * previous close.
+ */
+const WINDOW_START = (() => {
+  const d = new Date(WORKING_DAYS[0])
+  d.setUTCDate(d.getUTCDate() - 10)
+  return d.toISOString().slice(0, 10)
+})()
+
+const priceRows = []
+{
+  const PAGE = 1000
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await admin
+      .from('price_history_cache')
+      .select('symbol, date, close')
+      .gte('date', WINDOW_START)
+      .order('symbol', { ascending: true })
+      .order('date', { ascending: true })
+      .range(from, from + PAGE - 1)
+    if (error) fail(`Could not read price_history_cache: ${error.message}`)
+    priceRows.push(...(data ?? []))
+    if ((data?.length ?? 0) < PAGE) break
+  }
+}
+const prices = { data: priceRows }
 if (!portfolios.data?.length) {
   fail('Brightwater has no portfolio. Run seed-staging.mjs first.')
 }
@@ -305,6 +343,22 @@ for (const [symbol, cases] of tradedBySymbol) {
   if (implied < 0) {
     problems.push(`${symbol}: deltas sum to ${totalDelta} against a live weight of `
       + `${live}, which implies a negative starting weight`)
+  }
+}
+
+/* Price coverage, checked UP FRONT.
+ *
+ * The previous run discovered a truncated price index halfway through
+ * building the trade rows, which is the worst place to find it: the earlier
+ * phases had already been planned against data that looked complete. Every
+ * symbol a trade touches must have a close on or before that trade's date,
+ * and that is cheap to establish before anything is written. */
+for (const c of CASES) {
+  if (!c.trade) continue
+  const px = closeAsOf(c.symbol, dateOf(c.trade.day))
+  if (!px) {
+    problems.push(`${c.key}: no close for ${c.symbol} on or before `
+      + `${dateOf(c.trade.day)} -- the price index does not cover the window`)
   }
 }
 
