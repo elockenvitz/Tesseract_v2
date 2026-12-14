@@ -115,3 +115,6 @@
 # not take: it asserts the base seed wrote zero actorless coverage rows.
 # 2026-12-14 run 54: against the redeployed converging seed-pilot-data.
 # 2026-12-14 run 55: against the redeployed converging seed-pilot-data.
+# 2026-12-14 run 56: the convergence proof. Run 55 wrote 38 dates_changed
+# rows because start_date moved off the clock ONCE. If the fix holds, this
+# run writes zero and the churn gate passes.
