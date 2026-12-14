@@ -44,4 +44,9 @@
 # against the live holdings snapshot, then the apply. The base seed is
 # unchanged; the history attaches to the people and the portfolio it
 # creates rather than creating its own.
+# 2026-12-14 run 28: re-run after the first attempt failed in the dry run.
+# makeOrgGuard takes {id, slug} objects because it re-checks the slug
+# against the frozen allowlist itself; it was handed a bare id, resolved
+# nothing and refused to construct. Correct failure, caught before any
+# write. Fixed in cff90ba5.
 
