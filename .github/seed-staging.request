@@ -96,3 +96,4 @@
 # 2026-12-14 run 45: processes populated (13 stages, 36 requirements, 19
 # instances), research expanded to 22 names, legacy pipeline stages mapped
 # to the canonical four, Trade Lab residue removed.
+# 2026-12-14 run 46: takeaway_updated_at moved to the asset-only branch.
