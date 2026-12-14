@@ -97,3 +97,5 @@
 # instances), research expanded to 22 names, legacy pipeline stages mapped
 # to the canonical four, Trade Lab residue removed.
 # 2026-12-14 run 46: takeaway_updated_at moved to the asset-only branch.
+# 2026-12-14 run 47: workflows excluded from --reset; its children hold
+# foreign keys into it and reset runs in write order.
