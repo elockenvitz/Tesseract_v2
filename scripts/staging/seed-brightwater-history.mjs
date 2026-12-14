@@ -1032,6 +1032,7 @@ LISTS.forEach((l, i) => {
   listRows.push({
     id: listId,
     organization_id: ORG,
+    _as: l.owner,
     name: l.name,
     description: l.description,
     brief: l.brief ?? null,
