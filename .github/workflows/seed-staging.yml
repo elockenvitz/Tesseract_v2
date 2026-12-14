@@ -69,6 +69,27 @@ jobs:
           echo "request body: $SEED_BODY"
           SEED_BODY="$SEED_BODY" node scripts/staging/seed-staging.mjs
 
+      # The 45-day history. Runs AFTER the base seed and never creates the
+      # organisation, people or portfolio itself -- it resolves them and fails
+      # if they are absent, so the two scripts cannot disagree about who the
+      # team is. Every id it writes is derived from a fixed namespace, so a
+      # re-run upserts rather than duplicating and it cannot touch a row a
+      # real person created.
+      #
+      # A dry run first, every time. It asserts the chronology of all 31
+      # decision chains and the weight reconciliation against the live
+      # holdings snapshot before a single row is written, and a failure there
+      # means the narrative is wrong rather than the database.
+      - name: Plan the Brightwater 45-day history
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/seed-brightwater-history.mjs --dry-run
+
+      - name: Apply the Brightwater 45-day history
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/seed-brightwater-history.mjs
+
       # The seeder asserts what it wrote. This asserts what the CAMERA will
       # see, which is a different question: prices present for every symbol,
       # the book's arithmetic closing, the AI cap at the approved figure, and

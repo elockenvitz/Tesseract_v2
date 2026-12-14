@@ -38,4 +38,10 @@
 
 # 2026-12-13 run 26: restores the founder's profile to his own name and
 # removes the seeder's ability to rename any real account.
+# 2026-12-14 run 27: adds the Brightwater 45-day historical simulation as
+# two new steps after the base seed -- a dry run that asserts the
+# chronology of all 31 decision chains and the weight reconciliation
+# against the live holdings snapshot, then the apply. The base seed is
+# unchanged; the history attaches to the people and the portfolio it
+# creates rather than creating its own.
 

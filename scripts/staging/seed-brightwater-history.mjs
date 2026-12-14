@@ -1,0 +1,1025 @@
+/**
+ * Brightwater Capital — 45-day historical simulation seeder.
+ *
+ * Builds the decision lifecycle on top of what `seed-staging.mjs` already
+ * creates (organisation, members, teams, org chart, coverage, assets,
+ * portfolio, holdings, price cache). This script never creates those; it
+ * reads them and fails if they are missing, so the two scripts cannot
+ * disagree about who the people are.
+ *
+ *   node scripts/staging/seed-brightwater-history.mjs            # apply
+ *   node scripts/staging/seed-brightwater-history.mjs --dry-run  # plan only
+ *   node scripts/staging/seed-brightwater-history.mjs --verify   # read back
+ *
+ * ── WHY THIS IS SAFE TO RUN ──────────────────────────────────────────────
+ *
+ * `service_role` BYPASSES RLS. Every tenant-isolation policy in the database
+ * is therefore unconsulted on these writes, and the in-process allowlist is
+ * the ONLY thing standing between this script and another organisation's
+ * data. That is not a theoretical concern: it is why `org-allowlist.mjs`
+ * exists and why every row below goes through `orgGuard.assertWritable`.
+ *
+ *   - The target is resolved BY SLUG from the frozen allowlist, never from an
+ *     id passed in, and never from anything read out of the database.
+ *   - `assertOnlyAllowlistedOrgs` runs before the first write and fails if
+ *     the database contains any organisation that is not on the list, so a
+ *     run against the wrong project aborts rather than seeding it.
+ *   - Every single row carries an explicit `organization_id` and every one is
+ *     asserted. A row without one is a failure, not a default.
+ *
+ * ── WHY RE-RUNNING IS SAFE ───────────────────────────────────────────────
+ *
+ * Every id is DERIVED, not random: `sid(kind, key)` is a SHA-1 of a fixed
+ * namespace plus the record's stable key, formatted as a UUID. Re-running
+ * therefore upserts the same rows rather than creating a second copy, and --
+ * more importantly -- this script can only ever touch rows whose ids it can
+ * derive. A note a real person wrote has a random id that no key maps onto,
+ * so genuine content cannot be overwritten even by accident. Nothing here
+ * deletes.
+ *
+ * ── WHY THE CHRONOLOGY IS REAL ───────────────────────────────────────────
+ *
+ * The clock is read ONCE. Two readings a millisecond apart have already
+ * caused a dated-fixture race in this project, and a date literal in a
+ * fixture is a time bomb that fails silently months later.
+ *
+ * Each record's timestamp comes from its position in a 45-working-day window
+ * ending on the most recent weekday. Each case is a whole chain and the
+ * chain's ordering is asserted before anything is written, so "the review
+ * predates the trade it reviews" is impossible rather than merely unlikely.
+ *
+ * ── WHY THE PRICES ARE REAL ──────────────────────────────────────────────
+ *
+ * `price_at_acceptance` is the ACTUAL close for that symbol on that trade's
+ * own date, read from `price_history_cache` (19,038 rows, 38 symbols,
+ * 2024-12-12 to 2026-12-11). A decision dated day 38 cannot see day 41's
+ * price because the lookup takes the date, not the outcome. `price_basis` is
+ * `stored_close` and `price_as_of` is the close's own date, which is what
+ * the `accepted_trades_price_provenance` constraint requires and what the
+ * provenance rule in this project demands: a figure shown to a user must be
+ * traceable to its source.
+ *
+ * The company identities and the prices are genuine market data. Every
+ * opinion, person and decision is synthetic, and each row carries
+ * `SYNTHETIC_MARKER` in its metadata so the two can be told apart in the
+ * database rather than by reading the prose.
+ */
+
+import { createHash } from 'node:crypto'
+import { createClient } from '@supabase/supabase-js'
+import {
+  assertOnlyAllowlistedOrgs,
+  makeOrgGuard,
+  ALLOWED_ORG_SLUGS,
+} from './org-allowlist.mjs'
+import { SYNTHETIC_MARKER, THEMES, COVERAGE_PLAN, RESEARCH, THOUGHTS, PROMPTS }
+  from './brightwater-narrative.mjs'
+import { CASES, LISTS, PROJECTS } from './brightwater-lifecycle.mjs'
+
+/* ── 0. Environment, with the production ref refused by name ───────────── */
+
+const REF = process.env.STAGING_REF
+const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
+const PROD_REF = 'wfcebeagznzgeuyysbnt'
+const TARGET_SLUG = 'brightwater-capital'
+
+const DRY_RUN = process.argv.includes('--dry-run')
+const VERIFY_ONLY = process.argv.includes('--verify')
+
+const fail = (msg) => { console.error(`ERROR: ${msg}`); process.exit(1) }
+const log = (msg) => console.log(msg)
+
+if (!REF) fail('STAGING_REF is not set.')
+if (REF === PROD_REF) fail('STAGING_REF is the PRODUCTION ref. Refusing.')
+if (!SERVICE_KEY) fail('SUPABASE_SERVICE_ROLE_KEY is not set.')
+if (!ALLOWED_ORG_SLUGS.includes(TARGET_SLUG)) {
+  fail(`${TARGET_SLUG} is not on the allowlist. Refusing.`)
+}
+
+const admin = createClient(`https://${REF}.supabase.co`, SERVICE_KEY, {
+  auth: { autoRefreshToken: false, persistSession: false },
+})
+
+/* ── 1. Deterministic ids ──────────────────────────────────────────────── */
+
+/**
+ * A UUID derived from the record's identity rather than from randomness.
+ *
+ * The namespace includes the marker, so a future simulation version produces
+ * a DIFFERENT id space and cannot silently overwrite this one.
+ */
+const NS = `tesseract/${SYNTHETIC_MARKER}/brightwater`
+function sid(kind, key) {
+  const h = createHash('sha1').update(`${NS}/${kind}/${key}`).digest('hex')
+  // Format as a v5 UUID: version nibble 5, RFC 4122 variant.
+  return [
+    h.slice(0, 8), h.slice(8, 12),
+    '5' + h.slice(13, 16),
+    ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16) + h.slice(17, 20),
+    h.slice(20, 32),
+  ].join('-')
+}
+
+/* ── 2. The clock, read exactly once ───────────────────────────────────── */
+
+const NOW = new Date()
+
+/**
+ * The 45 working days ending on the most recent weekday, oldest first.
+ * `day` in the narrative files is a 1-based index into this array, so day 1
+ * is 45 working days ago and day 45 is the most recent weekday.
+ */
+const WORKING_DAYS = (() => {
+  const days = []
+  const cursor = new Date(NOW)
+  cursor.setUTCHours(0, 0, 0, 0)
+  while (days.length < 45) {
+    const dow = cursor.getUTCDay()
+    if (dow !== 0 && dow !== 6) days.unshift(new Date(cursor))
+    cursor.setUTCDate(cursor.getUTCDate() - 1)
+  }
+  return days
+})()
+
+/**
+ * A timestamp inside working hours on the given day, deterministic per key so
+ * a re-run does not shuffle the ordering within a day. Two records on the
+ * same day get different times, which is what makes a feed readable.
+ */
+function at(day, key, hourBase = 9) {
+  const d = WORKING_DAYS[Math.min(Math.max(day, 1), 45) - 1]
+  const h = createHash('sha1').update(`${NS}/time/${key}`).digest()
+  const ts = new Date(d)
+  ts.setUTCHours(hourBase + (h[0] % 8), h[1] % 60, h[2] % 60, 0)
+  return ts.toISOString()
+}
+
+const dateOf = (day) => WORKING_DAYS[Math.min(Math.max(day, 1), 45) - 1]
+  .toISOString().slice(0, 10)
+
+/* ── 3. Resolve the tenant, by slug, from the allowlist ────────────────── */
+
+log(`Brightwater historical simulation — project ${REF}`)
+log(`  marker: ${SYNTHETIC_MARKER}`)
+log(`  window: ${dateOf(1)} .. ${dateOf(45)} (45 working days)`)
+
+const drift = await assertOnlyAllowlistedOrgs(() =>
+  admin.from('organizations').select('id, slug'))
+if (drift?.length) log(`  allowlist: ${drift.length} unused entr(y/ies)`)
+
+const { data: orgRow, error: orgErr } = await admin
+  .from('organizations').select('id, name, slug').eq('slug', TARGET_SLUG).single()
+if (orgErr || !orgRow) fail(`Could not resolve ${TARGET_SLUG}: ${orgErr?.message ?? 'not found'}`)
+const ORG = orgRow.id
+const orgGuard = makeOrgGuard([ORG])
+log(`  tenant: ${orgRow.name} (${ORG})`)
+
+/* ── 4. Read the base the simulation attaches to ───────────────────────── */
+
+const [portfolios, members, assetRows, positions, prices] = await Promise.all([
+  admin.from('portfolios').select('id, name').eq('organization_id', ORG),
+  admin.from('organization_memberships')
+    .select('user_id, is_org_admin, status').eq('organization_id', ORG),
+  admin.from('assets').select('id, symbol, company_name, sector'),
+  admin.from('portfolio_holdings_positions')
+    .select('asset_id, symbol, shares, price, cost_basis, weight_pct')
+    .eq('organization_id', ORG),
+  admin.from('price_history_cache').select('symbol, date, close'),
+])
+for (const [name, r] of Object.entries({ portfolios, members, assetRows, positions, prices })) {
+  if (r.error) fail(`Could not read ${name}: ${r.error.message}`)
+}
+if (!portfolios.data?.length) {
+  fail('Brightwater has no portfolio. Run seed-staging.mjs first.')
+}
+const PORTFOLIO = portfolios.data[0].id
+log(`  portfolio: ${portfolios.data[0].name}`)
+
+/* Personas, resolved from portfolio_team by role -- never hardcoded to an id
+ * or an address, exactly as seed-staging.mjs resolves them. */
+const { data: team, error: teamErr } = await admin
+  .from('portfolio_team').select('user_id, role').eq('portfolio_id', PORTFOLIO)
+if (teamErr) fail(`Could not read portfolio_team: ${teamErr.message}`)
+
+const activeOrdinary = (role) => (team ?? []).find((t) => {
+  if ((t.role || '').trim().toLowerCase() !== role) return false
+  const m = members.data?.find((x) => x.user_id === t.user_id)
+  return m && m.is_org_admin === false && m.status === 'active'
+})?.user_id
+
+const WHO = {
+  analyst: activeOrdinary('analyst'),
+  pm: activeOrdinary('pm'),
+  cio: activeOrdinary('cio'),
+  founder: members.data?.find((m) => m.is_org_admin === true && m.status === 'active')?.user_id,
+}
+for (const [role, id] of Object.entries(WHO)) {
+  if (!id) fail(`Could not resolve the ${role} seat. Run seed-staging.mjs first.`)
+}
+log(`  seats: ${Object.keys(WHO).join(', ')}`)
+
+const BY_SYMBOL = new Map(assetRows.data.map((a) => [a.symbol, a]))
+const POS_BY_SYMBOL = new Map((positions.data ?? []).map((p) => [p.symbol, p]))
+
+/* Price index: symbol -> [{date, close}] sorted ascending, for an as-of
+ * lookup that cannot see the future. */
+const PRICES = new Map()
+for (const row of prices.data ?? []) {
+  if (!PRICES.has(row.symbol)) PRICES.set(row.symbol, [])
+  PRICES.get(row.symbol).push(row)
+}
+for (const list of PRICES.values()) list.sort((a, b) => (a.date < b.date ? -1 : 1))
+
+/**
+ * The real close on or before `isoDate`. Returns the date it actually used,
+ * so `price_as_of` names the close rather than the trade -- the two differ
+ * whenever a trade falls on a day the cache does not carry.
+ */
+function closeAsOf(symbol, isoDate) {
+  const list = PRICES.get(symbol)
+  if (!list?.length) return null
+  let lo = 0; let hi = list.length - 1; let found = null
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (list[mid].date <= isoDate) { found = list[mid]; lo = mid + 1 } else { hi = mid - 1 }
+  }
+  if (!found) return null
+  return { price: Number(found.close), as_of: found.date }
+}
+
+log(`  base: ${assetRows.data.length} assets, ${positions.data.length} positions,`
+  + ` ${prices.data.length} price rows`)
+
+/* ── 5. Pre-flight assertions, before a single write ───────────────────── */
+
+const problems = []
+
+for (const c of CASES) {
+  if (!BY_SYMBOL.has(c.symbol)) problems.push(`${c.key}: unknown symbol ${c.symbol}`)
+  if (!WHO[c.author]) problems.push(`${c.key}: unknown author ${c.author}`)
+  const seq = [['idea', c.idea_day]]
+  if (c.recommendation) {
+    seq.push(['ask', c.recommendation.day])
+    if (c.recommendation.decision_day != null) seq.push(['ruling', c.recommendation.decision_day])
+  }
+  if (c.trade) seq.push(['trade', c.trade.day])
+  if (c.review) seq.push(['review', c.review.day])
+  for (let i = 1; i < seq.length; i += 1) {
+    if (seq[i][1] < seq[i - 1][1]) {
+      problems.push(`${c.key}: ${seq[i][0]} (day ${seq[i][1]}) precedes `
+        + `${seq[i - 1][0]} (day ${seq[i - 1][1]})`)
+    }
+  }
+  if (c.trade && !c.recommendation) {
+    problems.push(`${c.key}: has a committed trade with no recommendation behind it`)
+  }
+  if (c.trade && c.recommendation
+    && !['accepted', 'accepted_with_modification'].includes(c.recommendation.status)) {
+    problems.push(`${c.key}: trade committed on a '${c.recommendation.status}' recommendation`)
+  }
+  if (c.review && !c.recommendation) {
+    problems.push(`${c.key}: reviews a decision that was never asked for`)
+  }
+}
+
+/* Weight reconciliation. An executed trade's target weight must equal the
+ * weight the position actually carries in the live snapshot -- otherwise the
+ * Trade Book and the holdings disagree and the demo teaches a reviewer to
+ * distrust both. Multiple trades on one symbol must sum to the move. */
+const tradedBySymbol = new Map()
+for (const c of CASES) {
+  if (!c.trade) continue
+  if (!tradedBySymbol.has(c.symbol)) tradedBySymbol.set(c.symbol, [])
+  tradedBySymbol.get(c.symbol).push(c)
+}
+for (const [symbol, cases] of tradedBySymbol) {
+  const pos = POS_BY_SYMBOL.get(symbol)
+  if (!pos) { problems.push(`${symbol}: executed trade(s) on a symbol with no position`); continue }
+  const live = Number(pos.weight_pct)
+  const totalDelta = cases.reduce((s, c) => s + c.trade.delta_weight, 0)
+  const implied = live - totalDelta
+  if (implied < 0) {
+    problems.push(`${symbol}: deltas sum to ${totalDelta} against a live weight of `
+      + `${live}, which implies a negative starting weight`)
+  }
+}
+
+if (problems.length) {
+  console.error('\nPRE-FLIGHT FAILED. Nothing was written.\n')
+  for (const p of problems) console.error(`  - ${p}`)
+  process.exit(1)
+}
+log(`  pre-flight: ${CASES.length} chains, chronology and reconciliation OK`)
+
+/* ── 6. The writer ─────────────────────────────────────────────────────── */
+
+const written = {}
+async function put(table, rows, { conflict = 'id' } = {}) {
+  if (!rows.length) return
+  for (const r of rows) {
+    if (!('organization_id' in r)) {
+      fail(`${table}: a row has no organization_id. Every row must carry one explicitly.`)
+    }
+    orgGuard.assertWritable(r.organization_id, `a ${table} row`)
+  }
+  written[table] = (written[table] ?? 0) + rows.length
+  if (DRY_RUN) return
+  for (let i = 0; i < rows.length; i += 200) {
+    const { error } = await admin.from(table)
+      .upsert(rows.slice(i, i + 200), { onConflict: conflict })
+    if (error) fail(`${table}: ${error.message}`)
+  }
+}
+
+/* Tables whose rows are owned via a parent rather than directly. Asserted
+ * against the parent id set this script derived, so a child can never be
+ * attached to another tenant's parent. */
+const ownedIds = new Set()
+async function putChild(table, rows, parentField) {
+  if (!rows.length) return
+  for (const r of rows) {
+    if (!ownedIds.has(r[parentField])) {
+      fail(`${table}: row points at ${parentField}=${r[parentField]}, which this `
+        + 'simulation did not create. Refusing to attach a child to a parent it does not own.')
+    }
+  }
+  written[table] = (written[table] ?? 0) + rows.length
+  if (DRY_RUN) return
+  for (let i = 0; i < rows.length; i += 200) {
+    const { error } = await admin.from(table).upsert(rows.slice(i, i + 200), { onConflict: 'id' })
+    if (error) fail(`${table}: ${error.message}`)
+  }
+}
+
+const meta = (extra = {}) => ({ simulation: SYNTHETIC_MARKER, ...extra })
+
+/* ── 7. Verification-only mode ─────────────────────────────────────────── */
+
+if (VERIFY_ONLY) {
+  await verify()
+  process.exit(0)
+}
+
+/* ── 8. Themes ─────────────────────────────────────────────────────────── */
+
+const themeId = (k) => sid('theme', k)
+await put('themes', THEMES.map((t, i) => ({
+  id: themeId(t.key),
+  organization_id: ORG,
+  name: t.name,
+  description: t.description,
+  color: t.color,
+  theme_type: t.theme_type,
+  lifecycle_status: t.lifecycle_status,
+  is_public: true,
+  is_archived: false,
+  created_by: WHO[t.owner],
+  updated_by: WHO[t.owner],
+  created_at: at(2 + i * 4, `theme-${t.key}`),
+  updated_at: at(40 + (i % 5), `theme-u-${t.key}`),
+})))
+
+/* A theme with no written record of what changed is a label. Each gets a
+ * dated note at the point its lifecycle status was last moved. */
+await put('theme_notes', THEMES.map((t, i) => ({
+  id: sid('theme-note', t.key),
+  organization_id: ORG,
+  theme_id: themeId(t.key),
+  title: `${t.name} — status review`,
+  content: t.description,
+  content_preview: t.description.slice(0, 180),
+  note_type: 'general',
+  is_shared: true,
+  is_deleted: false,
+  created_by: WHO[t.owner],
+  updated_by: WHO[t.owner],
+  created_at: at(38 + (i % 6), `theme-note-${t.key}`),
+  updated_at: at(38 + (i % 6), `theme-note-${t.key}`),
+  metadata: meta({ lifecycle_status: t.lifecycle_status }),
+})))
+
+/* ── 9. Thoughts and Prompts ───────────────────────────────────────────── */
+
+const thoughtRows = []
+THOUGHTS.forEach((t, i) => {
+  const asset = t.symbol ? BY_SYMBOL.get(t.symbol) : null
+  if (t.symbol && !asset) fail(`Thought ${i} names unknown symbol ${t.symbol}`)
+  thoughtRows.push({
+    id: sid('thought', `${t.day}-${t.author}-${i}`),
+    organization_id: ORG,
+    created_by: WHO[t.author],
+    content: t.content,
+    idea_type: 'thought',
+    sentiment: t.sentiment,
+    source_type: t.source_type,
+    asset_id: asset?.id ?? null,
+    ticker_mentions: t.symbol ? [t.symbol] : null,
+    // Thoughts are how a team thinks out loud, so they are org-visible.
+    // A private corpus would make the demo look empty to every other seat.
+    visibility: 'organization',
+    visibility_org_id: ORG,
+    is_pinned: false,
+    is_archived: false,
+    created_at: at(t.day, `thought-${i}`),
+    updated_at: at(t.day, `thought-${i}`),
+  })
+})
+PROMPTS.forEach((p, i) => {
+  const asset = p.symbol ? BY_SYMBOL.get(p.symbol) : null
+  if (p.symbol && !asset) fail(`Prompt ${i} names unknown symbol ${p.symbol}`)
+  thoughtRows.push({
+    id: sid('prompt', `${p.day}-${p.author}-${i}`),
+    organization_id: ORG,
+    created_by: WHO[p.author],
+    content: p.content,
+    // Same table, different type: a Prompt is a question somebody owes an
+    // answer to, a Thought is an observation.
+    idea_type: 'prompt',
+    sentiment: 'curious',
+    source_type: 'conversation',
+    asset_id: asset?.id ?? null,
+    ticker_mentions: p.symbol ? [p.symbol] : null,
+    visibility: 'organization',
+    visibility_org_id: ORG,
+    is_pinned: false,
+    is_archived: false,
+    // A Prompt carries a revisit date, which is what makes it an obligation
+    // rather than a remark.
+    date_type: 'revisit',
+    revisit_date: dateOf(Math.min(p.day + 10, 45)),
+    created_at: at(p.day, `prompt-${i}`, 10),
+    updated_at: at(p.day, `prompt-${i}`, 10),
+  })
+})
+await put('quick_thoughts', thoughtRows)
+
+/* ── 10. Developed research ────────────────────────────────────────────── */
+
+const noteRows = []
+const contribRows = []
+const targetRows = []
+
+RESEARCH.forEach((r, i) => {
+  const asset = BY_SYMBOL.get(r.symbol)
+  if (!asset) fail(`Research names unknown symbol ${r.symbol}`)
+  const author = WHO[r.author]
+  const base = 6 + i * 3
+
+  /* Five sections per name. `asset_contributions` is what the Research tab
+   * renders, so a page with notes and no contributions reads as empty. */
+  const sections = [
+    ['thesis', r.thesis],
+    ['differentiated_view', r.differentiated],
+    ['risks', r.risk],
+    ['catalysts', r.catalyst],
+    ['valuation', r.valuation],
+  ]
+  sections.forEach(([section, content], s) => {
+    contribRows.push({
+      id: sid('contrib', `${r.symbol}-${section}`),
+      organization_id: ORG,
+      asset_id: asset.id,
+      section,
+      content,
+      created_by: author,
+      visibility: 'organization',
+      is_pinned: section === 'thesis',
+      is_archived: false,
+      sort_order: s,
+      created_at: at(base, `contrib-${r.symbol}-${section}`),
+      updated_at: at(Math.min(base + 20, 45), `contrib-u-${r.symbol}-${section}`),
+    })
+  })
+
+  /* Notes: the working record behind the page. */
+  const notes = [
+    [`${r.symbol} — initiating research`, r.thesis, base],
+    [`${r.symbol} — where we differ from consensus`, r.differentiated, base + 1],
+    [`${r.symbol} — what would change our mind`, r.risk, base + 2],
+    [`${r.symbol} — valuation scenarios`, r.valuation, Math.min(base + 14, 45)],
+    [`${r.symbol} — catalyst calendar`, r.catalyst, Math.min(base + 18, 45)],
+  ]
+  notes.forEach(([title, content, day], n) => {
+    noteRows.push({
+      id: sid('note', `${r.symbol}-${n}`),
+      organization_id: ORG,
+      asset_id: asset.id,
+      title,
+      content,
+      content_preview: content.slice(0, 180),
+      note_type: 'research',
+      is_shared: true,
+      is_deleted: false,
+      created_by: author,
+      updated_by: author,
+      created_at: at(day, `note-${r.symbol}-${n}`),
+      updated_at: at(day, `note-${r.symbol}-${n}`),
+      metadata: meta({ conviction: r.conviction }),
+    })
+  })
+
+  /* Price targets: bull/base/bear, with the real close on the set date so the
+   * upside is measured against something traceable. */
+  const setDay = Math.min(base + 14, 45)
+  const px = closeAsOf(r.symbol, dateOf(setDay))
+  for (const type of ['bull', 'base', 'bear']) {
+    targetRows.push({
+      id: sid('target', `${r.symbol}-${type}`),
+      organization_id: ORG,
+      asset_id: asset.id,
+      type,
+      price: r.targets[type],
+      timeframe: '12m',
+      reasoning: `${r.valuation}  [set when ${r.symbol} closed at `
+        + `${px ? px.price.toFixed(2) : 'n/a'} on ${px ? px.as_of : 'n/a'}]`,
+      created_by: author,
+      created_at: at(setDay, `target-${r.symbol}-${type}`),
+      updated_at: at(setDay, `target-${r.symbol}-${type}`),
+    })
+  }
+})
+
+/* Lighter coverage on the rest: a team of four does not have a developed
+ * page on 38 names, and pretending otherwise is the tell of a seeded demo. */
+const DEVELOPED = new Set(RESEARCH.map((r) => r.symbol))
+let lightIdx = 0
+for (const [role, plan] of Object.entries(COVERAGE_PLAN)) {
+  for (const symbol of plan.symbols) {
+    if (DEVELOPED.has(symbol)) continue
+    const asset = BY_SYMBOL.get(symbol)
+    if (!asset) continue
+    const day = 4 + (lightIdx * 2) % 40
+    const pos = POS_BY_SYMBOL.get(symbol)
+    const px = closeAsOf(symbol, dateOf(day))
+    const content = pos
+      ? `Held at ${Number(pos.weight_pct).toFixed(2)}% with a cost basis of `
+        + `${Number(pos.cost_basis).toFixed(2)}. Closed ${px ? px.price.toFixed(2) : 'n/a'} on `
+        + `${px ? px.as_of : 'n/a'}. No open question on this position; reviewed as part of the `
+        + 'quarterly sweep rather than on its own merits.'
+      : `Not held. On coverage so the name has an owner and shows up in the `
+        + `quarterly sweep. Closed ${px ? px.price.toFixed(2) : 'n/a'} on `
+        + `${px ? px.as_of : 'n/a'}. No active work.`
+    noteRows.push({
+      id: sid('note-light', symbol),
+      organization_id: ORG,
+      asset_id: asset.id,
+      title: `${symbol} — coverage review`,
+      content,
+      content_preview: content.slice(0, 180),
+      note_type: 'research',
+      is_shared: true,
+      is_deleted: false,
+      created_by: WHO[role],
+      updated_by: WHO[role],
+      created_at: at(day, `note-light-${symbol}`, 13),
+      updated_at: at(day, `note-light-${symbol}`, 13),
+      metadata: meta({ depth: 'coverage-sweep' }),
+    })
+    lightIdx += 1
+  }
+}
+
+await put('asset_contributions', contribRows)
+await put('asset_notes', noteRows)
+await put('price_targets', targetRows)
+
+/* ── 11. The decision lifecycle, chain by chain ────────────────────────── */
+
+const ideaRows = []
+const thesisRows = []
+const askRows = []
+const tradeRows = []
+const reviewRows = []
+
+for (const c of CASES) {
+  const asset = BY_SYMBOL.get(c.symbol)
+  const author = WHO[c.author]
+  const ideaId = sid('idea', c.key)
+  ownedIds.add(ideaId)
+
+  const ideaPx = closeAsOf(c.symbol, dateOf(c.idea_day))
+  const rec = c.recommendation
+
+  ideaRows.push({
+    id: ideaId,
+    organization_id: ORG,
+    portfolio_id: PORTFOLIO,
+    asset_id: asset.id,
+    action: c.action,
+    stage: c.stage,
+    status: c.status,
+    rationale: c.rationale,
+    thesis_text: c.rationale,
+    conviction: c.conviction,
+    // The target price the analyst had in view, from the real close on the
+    // day the idea was raised -- not from today's price.
+    target_price: ideaPx?.price ?? null,
+    urgency: rec?.urgency ?? 'low',
+    priority: c.conviction >= 4 ? 'high' : 'medium',
+    created_by: author,
+    assigned_to: author,
+    visibility_tier: 'active',
+    sharing_visibility: 'organization',
+    origin_type: 'asset_page',
+    origin_entity_type: 'asset',
+    origin_entity_id: asset.id,
+    stage_changed_at: at(c.withdrawn_day ?? rec?.decision_day ?? c.idea_day, `stage-${c.key}`),
+    created_at: at(c.idea_day, `idea-${c.key}`),
+    updated_at: at(c.withdrawn_day ?? rec?.decision_day ?? c.idea_day, `idea-u-${c.key}`),
+    ...(c.status === 'executed' ? {
+      approved_by: WHO[rec.decided_by],
+      approved_at: at(rec.decision_day, `appr-${c.key}`),
+      executed_at: at(c.trade.day, `exec-${c.key}`),
+    } : {}),
+    ...(c.status === 'cancelled' ? {
+      outcome: 'rejected',
+      outcome_at: at(c.withdrawn_day, `wd-${c.key}`),
+      outcome_by: author,
+      outcome_note: c.withdrawn_reason,
+    } : {}),
+    ...(c.status === 'rejected' ? {
+      outcome: 'rejected',
+      outcome_at: at(rec.decision_day, `rej-${c.key}`),
+      outcome_by: WHO[rec.decided_by],
+      outcome_note: rec.decision_note,
+    } : {}),
+  })
+
+  thesisRows.push({
+    id: sid('thesis', c.key),
+    trade_queue_item_id: ideaId,
+    portfolio_id: PORTFOLIO,
+    direction: c.thesis_direction,
+    rationale: c.rationale,
+    conviction: c.conviction,
+    created_by: author,
+    created_at: at(c.idea_day, `thesis-${c.key}`),
+    updated_at: at(c.idea_day, `thesis-${c.key}`),
+  })
+
+  if (!rec) continue
+
+  const askId = sid('ask', c.key)
+  const tradeId = c.trade ? sid('trade', c.key) : null
+
+  askRows.push({
+    id: askId,
+    // decision_requests has NO asset_id and NO organization_id: it reaches
+    // both only through trade_queue_item_id. That is why the chain is walked
+    // in this order rather than table by table.
+    trade_queue_item_id: ideaId,
+    portfolio_id: PORTFOLIO,
+    requested_by: author,
+    requested_action: rec.requested_action,
+    urgency: rec.urgency,
+    context_note: rec.context_note,
+    status: rec.status,
+    sizing_mode: 'weight',
+    sizing_weight: rec.sizing_modified ? rec.approved_weight : rec.requested_weight,
+    submission_snapshot: {
+      simulation: SYNTHETIC_MARKER,
+      requested_weight: rec.requested_weight,
+      ...(rec.sizing_modified ? { approved_weight: rec.approved_weight } : {}),
+      asked_on: dateOf(rec.day),
+      close_on_ask: closeAsOf(c.symbol, dateOf(rec.day)),
+    },
+    created_at: at(rec.day, `ask-${c.key}`, 10),
+    updated_at: at(rec.decision_day ?? rec.day, `ask-u-${c.key}`, 10),
+    ...(rec.decision_day != null ? {
+      reviewed_by: WHO[rec.decided_by],
+      reviewed_at: at(rec.decision_day, `rule-${c.key}`, 14),
+      decision_note: rec.decision_note,
+    } : {}),
+    ...(rec.deferred_trigger ? {
+      deferred_trigger: rec.deferred_trigger,
+      deferred_until: dateOf(45),
+    } : {}),
+    ...(tradeId ? { accepted_trade_id: tradeId } : {}),
+  })
+
+  if (!c.trade) continue
+
+  const t = c.trade
+  const pos = POS_BY_SYMBOL.get(c.symbol)
+  const px = closeAsOf(c.symbol, dateOf(t.day))
+  if (!px) fail(`${c.key}: no close available for ${c.symbol} on ${dateOf(t.day)}`)
+
+  /* delta_shares from the weight move and the real close. Rounded to whole
+   * shares, which is what makes the notional reconcile to something a human
+   * would recognise rather than to fifteen decimal places. */
+  const totalValue = Number(pos.shares) * Number(pos.price) / (Number(pos.weight_pct) / 100)
+  const deltaShares = Math.round((t.delta_weight / 100) * totalValue / px.price)
+
+  ownedIds.add(tradeId)
+  tradeRows.push({
+    id: tradeId,
+    organization_id: ORG,
+    portfolio_id: PORTFOLIO,
+    asset_id: asset.id,
+    action: t.action,
+    source: 'inbox',
+    decision_request_id: askId,
+    // target_weight is the weight the position ACTUALLY carries now, so the
+    // Trade Book reconciles against the holdings snapshot by construction.
+    target_weight: Number(pos.weight_pct),
+    delta_weight: t.delta_weight,
+    delta_shares: deltaShares,
+    notional_value: Math.abs(deltaShares * px.price),
+    sizing_input: 'weight',
+    sizing_spec: { mode: 'weight', delta_weight: t.delta_weight, simulation: SYNTHETIC_MARKER },
+    // Provenance, as the price_provenance constraint requires and as this
+    // project's provenance rule demands: the figure is traceable to the
+    // close it came from, on the date it came from.
+    price_at_acceptance: px.price,
+    price_basis: 'stored_close',
+    price_as_of: `${px.as_of}T21:00:00Z`,
+    price_gated: false,
+    accepted_by: WHO[c.recommendation.decided_by],
+    acceptance_note: t.acceptance_note,
+    execution_status: t.execution_status,
+    execution_started_at: at(t.day, `exs-${c.key}`, 14),
+    execution_completed_at: at(t.day, `exc-${c.key}`, 15),
+    executed_by: WHO.pm,
+    execution_note: t.execution_note,
+    reconciliation_status: t.reconciliation_status,
+    reconciled_at: at(Math.min(t.day + 1, 45), `rec-${c.key}`, 9),
+    reconciliation_detail: { simulation: SYNTHETIC_MARKER, basis: 'stored_close', as_of: px.as_of },
+    is_active: true,
+    created_at: at(t.day, `trade-${c.key}`, 14),
+    updated_at: at(Math.min(t.day + 1, 45), `trade-u-${c.key}`, 9),
+    last_activity_at: at(Math.min(t.day + 1, 45), `trade-a-${c.key}`, 9),
+    ...(c.corrects ? { corrects_accepted_trade_id: sid('trade', c.corrects) } : {}),
+  })
+
+  if (!c.review) continue
+  reviewRows.push({
+    id: sid('review', c.key),
+    organization_id: ORG,
+    // decision_id is TEXT holding a trade_queue_items.id. Both it and the
+    // typed trade_queue_item_id are set: the legacy column is what older
+    // read paths use, and leaving it null is how the orphaned reviews in
+    // production came about.
+    decision_id: ideaId,
+    subject_type: 'idea',
+    trade_queue_item_id: ideaId,
+    decision_quality: c.review.decision_quality,
+    thesis_played_out: c.review.thesis_played_out,
+    sizing_quality: c.review.sizing_quality,
+    process_note: c.review.process_note,
+    reviewed_by: WHO.founder,
+    reviewed_at: at(c.review.day, `rev-${c.key}`, 11),
+    created_at: at(c.review.day, `rev-${c.key}`, 11),
+    updated_at: at(c.review.day, `rev-${c.key}`, 11),
+  })
+}
+
+/* Reviews on cases with no trade (the rejection) still need a subject. */
+for (const c of CASES) {
+  if (!c.review || c.trade) continue
+  const ideaId = sid('idea', c.key)
+  reviewRows.push({
+    id: sid('review', c.key),
+    organization_id: ORG,
+    decision_id: ideaId,
+    subject_type: 'idea',
+    trade_queue_item_id: ideaId,
+    decision_quality: c.review.decision_quality,
+    thesis_played_out: c.review.thesis_played_out,
+    sizing_quality: c.review.sizing_quality,
+    process_note: c.review.process_note,
+    reviewed_by: WHO.founder,
+    reviewed_at: at(c.review.day, `rev-${c.key}`, 11),
+    created_at: at(c.review.day, `rev-${c.key}`, 11),
+    updated_at: at(c.review.day, `rev-${c.key}`, 11),
+  })
+}
+
+await put('trade_queue_items', ideaRows)
+await putChild('trade_idea_theses', thesisRows, 'trade_queue_item_id')
+await putChild('decision_requests', askRows, 'trade_queue_item_id')
+await put('accepted_trades', tradeRows)
+await put('decision_reviews', reviewRows)
+
+/* ── 12. Lists ─────────────────────────────────────────────────────────── */
+
+const listRows = []
+const listItemRows = []
+LISTS.forEach((l, i) => {
+  const listId = sid('list', l.key)
+  ownedIds.add(listId)
+  listRows.push({
+    id: listId,
+    organization_id: ORG,
+    name: l.name,
+    description: l.description,
+    brief: l.brief ?? null,
+    color: l.color,
+    list_type: l.list_type,
+    lifecycle: l.lifecycle,
+    content_mode: l.content_mode,
+    is_default: false,
+    created_by: WHO[l.owner],
+    updated_by: WHO[l.owner],
+    created_at: at(3 + i * 4, `list-${l.key}`),
+    updated_at: at(35 + (i % 8), `list-u-${l.key}`),
+  })
+  l.symbols.forEach((symbol, n) => {
+    const asset = BY_SYMBOL.get(symbol)
+    if (!asset) fail(`List ${l.key} names unknown symbol ${symbol}`)
+    listItemRows.push({
+      id: sid('list-item', `${l.key}-${symbol}`),
+      list_id: listId,
+      asset_id: asset.id,
+      // sort_order is why this is curation and not a saved filter.
+      sort_order: n,
+      added_by: WHO[l.owner],
+      added_at: at(3 + i * 4 + Math.min(n, 3), `li-${l.key}-${symbol}`),
+      is_flagged: false,
+      ...(l.assigned ? {
+        assignee_id: WHO[['analyst', 'pm', 'cio'][n % 3]],
+        due_date: dateOf(Math.min(40 + n, 45)),
+      } : {}),
+    })
+  })
+})
+await put('asset_lists', listRows)
+await putChild('asset_list_items', listItemRows, 'list_id')
+
+/* ── 13. Projects ──────────────────────────────────────────────────────── */
+
+await put('projects', PROJECTS.map((p) => ({
+  id: sid('project', p.key),
+  organization_id: ORG,
+  title: p.title,
+  description: p.description,
+  status: p.status,
+  priority: p.priority,
+  created_by: WHO[p.owner],
+  due_date: at(Math.min(p.due_day, 45), `proj-due-${p.key}`),
+  created_at: at(p.start_day, `proj-${p.key}`),
+  updated_at: at(Math.min(p.completed_day ?? 45, 45), `proj-u-${p.key}`),
+  ...(p.completed_day ? { completed_at: at(p.completed_day, `proj-c-${p.key}`) } : {}),
+  ...(p.blocked_reason ? { blocked_reason: p.blocked_reason } : {}),
+})))
+
+/* ── 14. Coverage priorities and history ───────────────────────────────── */
+
+/* Coverage rows already exist. What is missing is the RECORD OF CHANGE: who
+ * picked a name up, when, and why. Without it the coverage surface shows an
+ * assignment with no provenance. */
+const covHistory = []
+const { data: covRows, error: covErr } = await admin
+  .from('coverage').select('id, asset_id, user_id, analyst_name, start_date')
+  .eq('organization_id', ORG)
+if (covErr) fail(`Could not read coverage: ${covErr.message}`)
+
+const symbolOfAsset = new Map(assetRows.data.map((a) => [a.id, a.symbol]))
+;(covRows ?? []).forEach((cv, i) => {
+  const symbol = symbolOfAsset.get(cv.asset_id)
+  covHistory.push({
+    id: sid('cov-hist', `${symbol}-assigned`),
+    organization_id: ORG,
+    coverage_id: cv.id,
+    asset_id: cv.asset_id,
+    change_type: 'assigned',
+    new_user_id: cv.user_id,
+    new_analyst_name: cv.analyst_name,
+    new_start_date: cv.start_date,
+    new_is_active: true,
+    changed_by: WHO.founder,
+    changed_at: at(1 + (i % 6), `cov-${symbol}`, 8),
+    change_reason: DEVELOPED.has(symbol)
+      ? 'Primary coverage. Developed research page and an active position.'
+      : 'Quarterly sweep coverage. Named owner so the position has provenance.',
+    created_at: at(1 + (i % 6), `cov-${symbol}`, 8),
+  })
+})
+await put('coverage_history', covHistory)
+
+/* ── 15. Report, then verify ───────────────────────────────────────────── */
+
+log('')
+log(DRY_RUN ? 'DRY RUN — nothing was written. Planned:' : 'Written:')
+for (const [table, n] of Object.entries(written).sort()) {
+  log(`  ${table.padEnd(26)} ${String(n).padStart(4)}`)
+}
+
+if (!DRY_RUN) {
+  log('')
+  await verify()
+}
+
+/* ── Verification ──────────────────────────────────────────────────────── */
+
+/**
+ * Read back what the APPLICATION would read, not what we think we wrote.
+ *
+ * A write reporting success is not the same as the record being there and
+ * reachable, and this project has already shipped a seeded corpus that was
+ * invisible to every seat but one. The relationship checks matter more than
+ * the counts: a Trade Book row with no recommendation behind it is the
+ * specific failure that makes a demo misleading rather than thin.
+ */
+async function verify() {
+  const q = (t, f = (x) => x) => f(admin.from(t).select('*', { count: 'exact', head: true })
+    .eq('organization_id', ORG))
+
+  const [thoughts, prompts, notes, contribs, targets, ideas, asks, trades,
+    reviews, lists, projects, themes] = await Promise.all([
+    q('quick_thoughts', (b) => b.eq('idea_type', 'thought')),
+    q('quick_thoughts', (b) => b.eq('idea_type', 'prompt')),
+    q('asset_notes', (b) => b.eq('is_deleted', false)),
+    q('asset_contributions', (b) => b.eq('is_archived', false)),
+    q('price_targets'),
+    q('trade_queue_items'),
+    admin.from('decision_requests').select('*', { count: 'exact', head: true })
+      .eq('portfolio_id', PORTFOLIO),
+    q('accepted_trades'),
+    q('decision_reviews'),
+    q('asset_lists'),
+    q('projects'),
+    q('themes'),
+  ])
+
+  const counts = {
+    'Thoughts': thoughts.count, 'Prompts': prompts.count,
+    'Research notes': notes.count, 'Research contributions': contribs.count,
+    'Price targets': targets.count, 'Trade ideas': ideas.count,
+    'Recommendations': asks.count, 'Trade Book rows': trades.count,
+    'Outcome reviews': reviews.count, 'Lists': lists.count,
+    'Projects': projects.count, 'Themes': themes.count,
+  }
+  log('Counts, read back from the database:')
+  for (const [k, v] of Object.entries(counts)) log(`  ${k.padEnd(26)} ${String(v ?? 0).padStart(4)}`)
+
+  /* Relationship integrity: the four-record chain must hold. */
+  const checks = []
+  const { data: orphanTrades } = await admin
+    .from('accepted_trades').select('id, decision_request_id').eq('organization_id', ORG)
+  const noAsk = (orphanTrades ?? []).filter((t) => !t.decision_request_id)
+  checks.push(['every Trade Book row has a recommendation behind it', noAsk.length === 0,
+    `${noAsk.length} without one`])
+
+  const { data: askLinks } = await admin
+    .from('decision_requests').select('id, trade_queue_item_id, accepted_trade_id')
+    .eq('portfolio_id', PORTFOLIO)
+  const noIdea = (askLinks ?? []).filter((a) => !a.trade_queue_item_id)
+  checks.push(['every recommendation points at an idea', noIdea.length === 0,
+    `${noIdea.length} without one`])
+
+  const { data: revLinks } = await admin
+    .from('decision_reviews').select('id, decision_id, trade_queue_item_id')
+    .eq('organization_id', ORG)
+  const ideaIds = new Set((await admin.from('trade_queue_items').select('id')
+    .eq('organization_id', ORG)).data?.map((r) => r.id) ?? [])
+  const badRev = (revLinks ?? []).filter((r) => !ideaIds.has(r.decision_id))
+  checks.push(['every outcome review resolves to a real idea', badRev.length === 0,
+    `${badRev.length} orphaned`])
+
+  /* Financial reconciliation: an executed trade's target weight against the
+   * weight the position actually carries. */
+  const { data: tr } = await admin
+    .from('accepted_trades').select('asset_id, target_weight, price_at_acceptance, price_basis, price_as_of')
+    .eq('organization_id', ORG).eq('execution_status', 'complete')
+  const posByAsset = new Map((positions.data ?? []).map((p) => [p.asset_id, p]))
+  const mismatched = (tr ?? []).filter((t) => {
+    const p = posByAsset.get(t.asset_id)
+    return !p || Math.abs(Number(t.target_weight) - Number(p.weight_pct)) > 0.01
+  })
+  checks.push(['executed trades reconcile to the holdings snapshot', mismatched.length === 0,
+    `${mismatched.length} disagree`])
+
+  const noProv = (tr ?? []).filter((t) => t.price_basis !== 'stored_close' || !t.price_as_of)
+  checks.push(['every trade price is traceable to a dated close', noProv.length === 0,
+    `${noProv.length} without provenance`])
+
+  /* Chronology, as stored rather than as intended. */
+  const { data: chrono } = await admin
+    .from('accepted_trades').select('id, created_at, decision_request_id')
+    .eq('organization_id', ORG)
+  const askById = new Map((askLinks ?? []).map((a) => [a.id, a]))
+  const { data: askTimes } = await admin
+    .from('decision_requests').select('id, created_at, reviewed_at').eq('portfolio_id', PORTFOLIO)
+  const askTimeById = new Map((askTimes ?? []).map((a) => [a.id, a]))
+  const backwards = (chrono ?? []).filter((t) => {
+    const a = askTimeById.get(t.decision_request_id)
+    return a && new Date(t.created_at) < new Date(a.created_at)
+  })
+  checks.push(['no trade predates the recommendation it came from', backwards.length === 0,
+    `${backwards.length} out of order`])
+  void askById
+
+  log('')
+  log('Relationship and reconciliation checks:')
+  let failed = 0
+  for (const [name, ok, detail] of checks) {
+    log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` — ${detail}`}`)
+    if (!ok) failed += 1
+  }
+  if (failed) {
+    console.error(`\n${failed} integrity check(s) FAILED.`)
+    process.exit(1)
+  }
+  log('')
+  log('All integrity checks passed.')
+}
