@@ -1,2 +1,2 @@
 seed-pilot-data
-# redeploy: re-seed must not delete referenced templates
+# redeploy: re-seed cleanup must not delete referenced templates
