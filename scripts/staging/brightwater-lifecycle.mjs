@@ -1171,6 +1171,10 @@ export const PROJECTS = [
      * which is what actually happened once somebody checked the series. */
     key: 'screen-hygiene', title: 'Loss screen — the split hypothesis, closed',
     status: 'completed', priority: 'medium', owner: 'founder', start_day: 8, due_day: 48,
+    /* Required: valid_completed_at refuses a completed project with no date,
+     * and the cross-field gate caught this change missing it. Day 24 is when
+     * the analyst pulled the NOW series and settled it. */
+    completed_day: 24,
     description:
       'We believed NFLX and NOW topped the loss screen on a pre-split '
       + 'carrying basis and spent three weeks trying to get an adjusted '
