@@ -32,6 +32,11 @@
  */
 import { readFile } from 'node:fs/promises'
 import { createClient } from '@supabase/supabase-js'
+import {
+  assertAllowlistCoversDemoOrgs,
+  assertOnlyAllowlistedOrgs,
+  makeOrgGuard,
+} from './org-allowlist.mjs'
 
 const REF = process.env.STAGING_REF
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -255,11 +260,44 @@ const DEMO_ORGS = [
   },
 ]
 
-const { data: existingOrgs, error: orgReadErr } = await admin
-  .from('organizations')
-  .select('id, name, slug')
-if (orgReadErr) fail(`Could not read organizations: ${orgReadErr.message}`)
+/*
+ * ── The demo-organization allowlist, checked BEFORE anything is written ────
+ *
+ * This process holds the service-role key, and service_role BYPASSES RLS. Every
+ * tenant-isolation policy this project ships -- the ones each feature lands
+ * with a cross-org regression test for -- is simply not consulted on any write
+ * made here. The usual protection is absent exactly at this point, so an
+ * explicit check in this process is the only thing keeping demo seeding inside
+ * the demo tenants.
+ *
+ * Naming two organizations in DEMO_ORGS is not that property: creating only
+ * two says nothing about which organization the hundreds of subsequent row
+ * writes land in.
+ *
+ * The check refuses if ANY organization on the database is not on the
+ * allowlist, which is stronger than comparing row counts afterwards -- it
+ * stops before the first write rather than detecting damage after it. If
+ * staging legitimately gains a third tenant this refuses, and someone decides
+ * deliberately whether it belongs. The failure mode of an allowlist should be
+ * a stopped run, never a widened one.
+ */
+const demoDrift = assertAllowlistCoversDemoOrgs(DEMO_ORGS.map((o) => o.slug))
+if (demoDrift.unused.length > 0) {
+  console.log(`note: allowlisted but not provisioned this run: ${demoDrift.unused.join(', ')}`)
+}
 
+let allowlistState
+try {
+  allowlistState = await assertOnlyAllowlistedOrgs(() =>
+    admin.from('organizations').select('id, name, slug'))
+} catch (e) {
+  fail(e.message)
+}
+console.log(
+  `org allowlist: ${allowlistState.checked} organization(s) on this database, all allowlisted`,
+)
+
+const existingOrgs = allowlistState.orgs
 const orgsBySlug = new Map((existingOrgs ?? []).map((o) => [o.slug, o]))
 console.log(`organizations before: ${existingOrgs?.length ?? 0}`)
 
@@ -281,11 +319,30 @@ for (const spec of DEMO_ORGS) {
   console.log(`  ${spec.slug}: provisioned${newId ? ` (${newId})` : ''}`)
 }
 
-const { data: orgsAfter, error: orgErr2 } = await admin
-  .from('organizations')
-  .select('id, name, slug')
-if (orgErr2) fail(`Could not re-read organizations: ${orgErr2.message}`)
+/*
+ * Re-checked after provisioning, not just before. `provision_client_org`
+ * creates a whole tenant, so this is the one step in the run that can add an
+ * organization -- and therefore the one place a new non-allowlisted tenant
+ * could appear mid-run.
+ */
+let orgsAfter
+try {
+  const after = await assertOnlyAllowlistedOrgs(() =>
+    admin.from('organizations').select('id, name, slug'))
+  orgsAfter = after.orgs
+} catch (e) {
+  fail(e.message)
+}
 console.log(`organizations after: ${orgsAfter?.length ?? 0}`)
+
+/*
+ * The per-write half. `assertOnlyAllowlistedOrgs` establishes that the
+ * database holds nothing it should not; this establishes that a given
+ * organization_id is one the seeder may write to, and is used below wherever
+ * the run resolves a tenant to write into.
+ */
+const orgGuard = makeOrgGuard(orgsAfter)
+console.log(`org allowlist: ${orgGuard.allowedIds.size} writable organization id(s)`)
 
 const primarySpec = DEMO_ORGS.find((o) => o.primary)
 const primaryOrg = (orgsAfter ?? []).find((o) => o.slug === primarySpec.slug)
@@ -1921,6 +1978,22 @@ const body = process.env.SEED_BODY ? JSON.parse(process.env.SEED_BODY) : {}
 // The seeder requires both ids. Supply the provisioned ones unless the
 // request file named specific values.
 if (!body.organization_id) body.organization_id = primaryOrg.id
+/*
+ * THE WRITE TARGET IS CALLER-SUPPLIED, so it is checked.
+ *
+ * `body` comes from SEED_BODY, which comes from the request file. Without this
+ * the request file could name ANY organization_id and the seeder -- holding
+ * service_role, with RLS bypassed -- would seed into it. Defaulting to
+ * primaryOrg is not protection: it only applies when the field is absent.
+ *
+ * This is the single most important line in the allowlist work. Everything
+ * else establishes which tenants exist; this decides which one gets written.
+ */
+try {
+  orgGuard.assertWritable(body.organization_id, 'the seed request')
+} catch (e) {
+  fail(e.message)
+}
 if (!body.portfolio_id) body.portfolio_id = portfolioByOrg.get(body.organization_id)
 if (body.include_research === undefined) body.include_research = true
 if (!body.portfolio_id) fail('No portfolio id resolved for the target organization.')

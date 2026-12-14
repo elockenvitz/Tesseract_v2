@@ -98,7 +98,16 @@ const NODE_TESTS = collectTests(SRC)
  * never collected -- a test the runner ignores is decoration, which is the
  * exact defect class this repo's standing rules name.
  */
-const TOOLING_TESTS = ['scripts/__tests__/**/*.test.mjs'];
+const TOOLING_TESTS = [
+  'scripts/__tests__/**/*.test.mjs',
+  /* Staging tooling keeps its tests beside the scripts they cover, so this
+     needs its own entry: the pattern above is anchored at `scripts/__tests__`
+     and does not reach `scripts/staging/__tests__`. Added when
+     org-allowlist.test.mjs reported "No test files found" -- the guard it
+     covers bypasses RLS, so a suite the runner ignores would have been the
+     worst possible place for this defect class to recur. */
+  'scripts/staging/__tests__/**/*.test.mjs',
+];
 
 // More info at: https://storybook.js.org/docs/next/writing-tests/integrations/vitest-addon
 export default defineConfig({
