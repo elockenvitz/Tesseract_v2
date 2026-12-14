@@ -1736,6 +1736,68 @@ async function verify() {
     console.error(`\n${failed} integrity check(s) FAILED.`)
     process.exit(1)
   }
+  /* ── What a real seat can actually SEE ──────────────────────────────────
+   *
+   * Everything above was read with service_role, which BYPASSES RLS. It
+   * proves the rows exist. It proves nothing whatsoever about whether the
+   * application can show them, and this project has already shipped a
+   * seeded corpus that was invisible to every seat but one.
+   *
+   * accepted_trades is the sharpest case: its policy adds
+   * user_is_portfolio_member(portfolio_id) OR is_active_org_admin_of_
+   * current_org() on top of org scope, so a Trade Book that reads empty to
+   * a real analyst looks exactly like a Trade Book with nothing in it.
+   *
+   * So each seat re-reads the corpus through its own session and the counts
+   * are reported side by side. A seat seeing zero of something the database
+   * holds is the finding; the service_role number alone would have hidden it.
+   */
+  if (Object.keys(SEAT_CLIENT).length) {
+    log('')
+    log('What each seat can see through its own session (RLS enforced):')
+    const SURFACES = [
+      ['Thoughts & Prompts', (c) => c.from('quick_thoughts')
+        .select('*', { count: 'exact', head: true })],
+      ['Research notes', (c) => c.from('asset_notes')
+        .select('*', { count: 'exact', head: true }).eq('is_deleted', false)],
+      ['Research contributions', (c) => c.from('asset_contributions')
+        .select('*', { count: 'exact', head: true }).eq('is_archived', false)],
+      ['Trade ideas', (c) => c.from('trade_queue_items')
+        .select('*', { count: 'exact', head: true })],
+      ['Recommendations', (c) => c.from('decision_requests')
+        .select('*', { count: 'exact', head: true }).eq('portfolio_id', PORTFOLIO)],
+      ['Trade Book', (c) => c.from('accepted_trades')
+        .select('*', { count: 'exact', head: true }).eq('portfolio_id', PORTFOLIO)],
+      ['Outcome reviews', (c) => c.from('decision_reviews')
+        .select('*', { count: 'exact', head: true })],
+      ['Lists', (c) => c.from('asset_lists')
+        .select('*', { count: 'exact', head: true })],
+      ['Themes', (c) => c.from('themes')
+        .select('*', { count: 'exact', head: true })],
+      ['Projects', (c) => c.from('projects')
+        .select('*', { count: 'exact', head: true })],
+    ]
+    const seats = ['analyst', 'pm', 'cio']
+    log(`  ${'surface'.padEnd(24)}${seats.map((s) => s.padStart(9)).join('')}`)
+    let blind = 0
+    for (const [label, build] of SURFACES) {
+      const got = []
+      for (const seat of seats) {
+        const res = await build(SEAT_CLIENT[seat])
+        if (res.error) fail(`${seat} could not read ${label}: ${res.error.message}`)
+        got.push(res.count ?? 0)
+      }
+      const flag = got.some((n) => n === 0) ? '  <-- A SEAT SEES NOTHING' : ''
+      if (flag) blind += 1
+      log(`  ${label.padEnd(24)}${got.map((n) => String(n).padStart(9)).join('')}${flag}`)
+    }
+    if (blind) {
+      console.error(`\n${blind} surface(s) are invisible to at least one seat. `
+        + 'The rows exist; the application cannot show them to that person.')
+      process.exit(1)
+    }
+  }
+
   log('')
-  log('All integrity checks passed.')
+  log('All integrity checks passed, and every surface is visible to every seat.')
 }
