@@ -2505,24 +2505,108 @@ async function verify() {
     return cost > 0 && mark > 0 && (cost / mark > 1.5 || mark / cost > 2.5)
   })
   /*
-   * Reported, not judged -- and deliberately NOT labelled.
+   * ── Divergences, and whether a corporate action can explain any of them ──
    *
-   * The first version printed "split artifact, not performance" against
-   * every row, which was wrong on ASML: that is a genuine drawdown the
-   * narrative is built on, and calling it an artifact would have excused a
-   * real loss. NFLX genuinely is a split artifact. A ratio cannot tell them
-   * apart, so this reports the divergence and says what to check, rather
-   * than asserting a cause it cannot know.
+   * This went wrong twice and the second version was still wrong.
+   *
+   * v1 printed "split artifact, not performance" on every row. v2 said
+   * "check for a corporate action before reading this as performance",
+   * which asserts less but still points the reader at the comfortable
+   * answer. Both were written without looking at the price series.
+   *
+   * The series settles it. A split leaves a DISCONTINUITY: one day's close
+   * to the next moves by roughly the ratio. Measured across every symbol in
+   * the cache, the largest single-day move anywhere is 1.31x -- an NVDA
+   * earnings move -- so no held position has a split in the data the
+   * product prices against. Every divergence in this book is performance.
+   *
+   * So this now computes the discontinuity rather than guessing at it, and
+   * says which it is.
    */
+  /* PRICES is already symbol -> rows sorted ascending by date, which is
+   * exactly what a discontinuity scan needs. */
+  const jumpBySymbol = new Map()
+  for (const [sym, series] of PRICES) {
+    let worst = 1
+    for (let i = 1; i < series.length; i += 1) {
+      const prev = Number(series[i - 1].close)
+      const cur = Number(series[i].close)
+      if (!(prev > 0) || !(cur > 0)) continue
+      worst = Math.max(worst, cur / prev, prev / cur)
+    }
+    jumpBySymbol.set(sym, worst)
+  }
+
+  /* 1.6x: comfortably above the largest genuine single-day move observed
+   * (1.31x) and comfortably below the smallest split ratio that matters
+   * (2:1). Nothing real sits between them. */
+  const SPLIT_THRESHOLD = 1.6
+
   log('')
-  log(`Cost / mark divergences over the band (reported, not failures): ${suspectBasis.length}`)
+  log(`Cost / mark divergences over the band: ${suspectBasis.length}`)
   for (const p of suspectBasis) {
     const cost = Number(p.cost_basis)
     const mark = Number(p.price)
+    const jump = jumpBySymbol.get(p.symbol) ?? 0
+    const explained = jump > SPLIT_THRESHOLD
     log(`  ${String(p.symbol).padEnd(6)} cost ${cost.toFixed(2)} vs mark ${mark.toFixed(2)} `
-      + `(${((mark / cost - 1) * 100).toFixed(0)}%) — check for a corporate action `
-      + 'before reading this as performance')
+      + `(${((mark / cost - 1) * 100).toFixed(0)}%), biggest 1-day move ${jump.toFixed(2)}x — `
+      + (explained
+        ? 'a corporate action IS present in the series'
+        : 'no discontinuity in the series: this is REAL performance'))
   }
+
+  /*
+   * ── The gate that would have caught the NFLX error ──────────────────
+   *
+   * The corpus asserted a split for NFLX and NOW in a theme, a trade idea, a
+   * list brief, a project and three separate notes. Every one of those
+   * rendered, and the list brief read "These are NOT losses. Do not act on a
+   * screen that says they are." It was a written instruction to disregard a
+   * real 38% loss, and no amount of relationship checking would have found
+   * it, because the rows were perfectly consistent with each other and
+   * wrong about the world.
+   *
+   * This fails the run if any seeded text claims a corporate action for a
+   * symbol whose own price series contains no discontinuity. It reads the
+   * narrative modules rather than the database, because the claim is made in
+   * the source and the database only carries it.
+   */
+  /*
+   * Narrow on purpose. A first version matched the bare word "split" and
+   * flagged three names for "the High-NA split", "the price/mix versus
+   * volume split" and "the organic split" -- a product line, a growth
+   * decomposition and a segment breakdown. "Split" is ordinary financial
+   * vocabulary, so the pattern has to match the CORPORATE ACTION sense:
+   * a split paired with a basis, or an explicit adjustment claim.
+   */
+  const CORPORATE_ACTION_WORDS = new RegExp(
+    [
+      'pre-split',
+      'post-split',
+      'split-adjusted',
+      'unadjusted basis',
+      'corporate action',
+      'shares were split',
+      'basis (that )?predates',
+      'split,? not a (loss|drawdown)',
+      '\\bstock split\\b',
+    ].join('|'),
+    'i',
+  )
+  const claimed = []
+  for (const r of RESEARCH) {
+    const text = [r.thesis, r.differentiated, r.risk, r.valuation, r.catalyst]
+      .filter(Boolean).join(' ')
+    if (!CORPORATE_ACTION_WORDS.test(text)) continue
+    /* A claim is only a problem if it says the action EXPLAINS the number.
+     * Saying "no split in the series" is the correction, not the defect. */
+    if (/no (discontinuity|split)|is real|ARE losses|not a split/i.test(text)) continue
+    const jump = jumpBySymbol.get(r.symbol) ?? 0
+    if (jump <= SPLIT_THRESHOLD) claimed.push(`${r.symbol} (biggest move ${jump.toFixed(2)}x)`)
+  }
+  check('no research claims a corporate action the price series does not show',
+    RESEARCH.length, claimed, 'assert a split that is not in the data')
 
   log('')
   log('Relationship and reconciliation checks:')

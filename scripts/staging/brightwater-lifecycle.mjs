@@ -825,14 +825,34 @@ export const CASES = [
     },
   },
   {
-    key: 'nflx-no-action-split-hygiene',
+    /*
+     * This idea used to assert that NFLX's loss was a split artifact and
+     * that nothing was wrong with the position. It was WRONG, and because it
+     * rendered on the ideas feed it was telling a reader in writing not to
+     * treat a real 38% loss as a loss.
+     *
+     * Checked against the price series the product actually uses: 502 daily
+     * closes, range 56.73 to 133.91, largest single-day move 1.14x. A split
+     * leaves a discontinuity near the ratio and there is none, so the series
+     * is adjusted throughout and a 96.15 basis is an ordinary price within
+     * it. The position is down 38.5% because the stock fell.
+     *
+     * The idea is kept rather than deleted, inverted to what the record
+     * should show: a hypothesis raised, checked against the evidence, and
+     * refused. That is a better demonstration of the product than a
+     * comfortable wrong answer.
+     */
+    key: 'nflx-basis-check-concluded',
     symbol: 'NFLX', author: 'founder', action: 'add', stage: 'aware',
     status: 'idea', conviction: 2, idea_day: 8,
     rationale:
-      'No action proposed. This exists so the record shows why NFLX keeps '
-      + 'appearing at the top of the loss screen: the carrying basis '
-      + 'predates a real split. It is not a loss, nothing is wrong with the '
-      + 'position, and the screen is what needs fixing.',
+      'No action proposed. This records a hypothesis we checked and refused. '
+      + 'NFLX tops the loss screen and the assumption in the room was a '
+      + 'pre-split carrying basis. It is not: 502 closes, no discontinuity '
+      + 'anywhere in the series, largest single day 1.14x. The basis is an '
+      + 'ordinary adjusted price and the position is down 38.5% because the '
+      + 'stock fell. The screen is right and the thesis is what needs '
+      + 'revisiting.',
     thesis_direction: 'long', recommendation: null, trade: null, review: null,
   },
   {
@@ -1078,11 +1098,22 @@ export const LISTS = [
     symbols: ['LLY', 'UNH', 'ABBV', 'DHR', 'TMO'],
   },
   {
-    key: 'split-basis-hygiene', name: 'Carrying Basis Needs Attention',
+    /*
+     * The brief here read "These are NOT losses. Do not act on a screen that
+     * says they are." That is the single most damaging sentence that was in
+     * this corpus: a written instruction, on a list a portfolio manager
+     * opens, to disregard a real 38% loss. It was based on a corporate action
+     * that the price series shows never happened.
+     *
+     * Rewritten to the conclusion the evidence supports. The list keeps its
+     * two names because the names are still the ones worth looking at -- for
+     * the opposite reason.
+     */
+    key: 'split-basis-hygiene', name: 'Losses We Explained Away',
     list_type: 'mutual', lifecycle: 'active', content_mode: 'manual',
     owner: 'founder', color: '#64748b',
-    description: 'Names whose cost basis predates a corporate action, so price-to-cost screens mis-rank them. Operational, not investment.',
-    brief: 'These are NOT losses. Do not act on a screen that says they are.',
+    description: 'Positions we attributed to a corporate action until somebody checked the price series. Both are adjusted end to end, with no discontinuity near a split ratio, so the bases are ordinary prices and the drawdowns are real.',
+    brief: 'These ARE losses. We spent three weeks believing otherwise, and the screen was right before we were.',
     symbols: ['NFLX', 'NOW'],
   },
 ]
@@ -1135,14 +1166,18 @@ export const PROJECTS = [
       + 'books are forecastable from capex already announced.',
   },
   {
-    key: 'screen-hygiene', title: 'Loss screen — exclude pre-split cost basis',
-    status: 'blocked', priority: 'medium', owner: 'founder', start_day: 8, due_day: 48,
-    blocked_reason:
-      'Needs a corporate-action-adjusted basis field that the holdings feed '
-      + 'does not currently carry. Raised with the data provider.',
+    /* Was "exclude pre-split cost basis", blocked on a data-provider field,
+     * premised on an artifact that does not exist. Closed as not-a-defect,
+     * which is what actually happened once somebody checked the series. */
+    key: 'screen-hygiene', title: 'Loss screen — the split hypothesis, closed',
+    status: 'completed', priority: 'medium', owner: 'founder', start_day: 8, due_day: 48,
     description:
-      'NFLX and NOW top the loss screen every week on a split artifact. '
-      + 'Until the screen can tell a split from a drawdown it is actively '
-      + 'misleading, and two people have already had to correct it by hand.',
+      'We believed NFLX and NOW topped the loss screen on a pre-split '
+      + 'carrying basis and spent three weeks trying to get an adjusted '
+      + 'basis field out of the provider. The premise was wrong. Both series '
+      + 'are adjusted end to end, with no discontinuity anywhere near a '
+      + 'split ratio, so the carrying bases are ordinary prices and the '
+      + 'losses are real. The screen was correct the whole time. Closing '
+      + 'this: the work that remains is on the theses, not the tooling.',
   },
 ]

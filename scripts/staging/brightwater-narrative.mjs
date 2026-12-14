@@ -149,16 +149,19 @@ export const THEMES = [
   },
   {
     key: 'post-split-optics',
-    name: 'Post-split cost basis hygiene',
+    name: 'The basis hypothesis we got wrong',
     theme_type: 'general',
     lifecycle_status: 'active',
     color: '#475569',
     description:
-      'Operational, not an investment theme. NFLX and NOW both show a cost '
-      + 'basis that predates a real split, so every screen that ranks by '
-      + 'price-to-cost puts them at the top of the loss list. They are not '
-      + 'losses. This theme tracks the names where carrying optics and '
-      + 'economics disagree, so nobody acts on the wrong one.',
+      'We spent three weeks treating two large drawdowns as a carrying-basis '
+      + 'artifact. NFLX and NOW top every price-to-cost screen and the '
+      + 'assumption was a cost basis predating a split. Checked against the '
+      + 'closes the product itself uses: both series are adjusted end to '
+      + 'end, with no discontinuity anywhere near a split ratio, so the '
+      + 'bases are ordinary prices and the losses are real. This theme now '
+      + 'tracks what that cost us -- a comfortable explanation held long '
+      + 'enough that nobody re-underwrote the thesis.',
     owner: 'founder',
     symbols: ['NFLX', 'NOW'],
   },
@@ -677,13 +680,15 @@ export const RESEARCH = [
       + 'The content budget is now flat against growing revenue, which is '
       + 'the first time that has been true.',
     differentiated:
-      'READ THE BASIS BEFORE THE PERFORMANCE. The position shows a 96.15 '
-      + 'cost against a 59.11 close, which looks like a 38% loss and is '
-      + 'not: this is a SPLIT-ADJUSTED price against an unadjusted basis. '
-      + 'The shares were split and the cost basis in the book was never '
-      + 'restated. There is no thesis failure here and nothing to review. '
-      + 'The work to do is a basis correction in operations, not an '
-      + 'investment decision. See the carrying-mark note.',
+      'THE LOSS IS REAL AND WE SAID IT WAS NOT. The position shows a 96.15 '
+      + 'cost against a 59.11 close and for three weeks this note asserted '
+      + 'that was a split-adjusted price against an unadjusted basis. It is '
+      + 'not. The series the product prices against runs 502 closes from '
+      + '56.73 to 133.91 with a largest single-day move of 1.14x; a split '
+      + 'leaves a discontinuity at the ratio and there is none. The basis is '
+      + 'an ordinary adjusted price. This is a 38.5% drawdown on a thesis '
+      + 'that has not been re-underwritten since, because the basis story '
+      + 'made re-underwriting feel unnecessary. That is the actual finding.',
     risk:
       'Ad tier ARPU is still below the subscription it replaces in every '
       + 'market except the US. If fill rates plateau before ARPU crosses '
@@ -801,7 +806,7 @@ export const THOUGHTS = [
   { day: 7, author: 'pm', symbol: 'DE', sentiment: 'curious', source_type: 'price_move',
     content: 'If the CAT reshoring read is right we should own DE too, and we own none of it. Either the theme is wrong or the book is.' },
   { day: 8, author: 'founder', symbol: 'NFLX', sentiment: 'neutral', source_type: 'general',
-    content: 'NFLX shows up top of the loss screen again. It is a split, not a loss. We need the screen to know the difference.' },
+    content: 'NFLX tops the loss screen again and I keep saying it is a split, not a loss. Somebody should actually check that rather than repeat it.' },
   { day: 9, author: 'analyst', symbol: 'TSM', sentiment: 'bullish', source_type: 'research',
     content: 'Pricing power went UP over the period the stock fell a third. Worth writing that down plainly.' },
   { day: 10, author: 'cio', symbol: 'JPM', sentiment: 'neutral', source_type: 'earnings',
@@ -833,7 +838,7 @@ export const THOUGHTS = [
   { day: 23, author: 'pm', symbol: 'CAT', sentiment: 'neutral', source_type: 'general',
     content: 'Up 37%. The business is fine and the position size is the thing I am actually worried about.' },
   { day: 24, author: 'analyst', symbol: 'NOW', sentiment: 'neutral', source_type: 'general',
-    content: 'Second name where the carrying basis predates a split. Same hygiene problem as NFLX, same wrong conclusion if you screen on it.' },
+    content: 'Pulled the NOW series to confirm the basis story and there is no split in it either. Largest single day is 1.37x, nothing near a ratio. Both names are just down.' },
   { day: 25, author: 'analyst', symbol: 'CRM', sentiment: 'bearish', source_type: 'earnings',
     content: 'Seat growth decelerating while AI pricing is per-seat. The pricing model and the growth model are in tension.' },
   { day: 26, author: 'cio', symbol: 'V', sentiment: 'concerned', source_type: 'news_article',
@@ -894,7 +899,7 @@ export const PROMPTS = [
   { day: 6, author: 'cio', assignee: 'cio', symbol: 'UNH',
     content: 'Write the current thesis in three sentences without referring to the original one. If that cannot be done, that is the answer.' },
   { day: 8, author: 'analyst', assignee: 'founder', symbol: 'NFLX',
-    content: 'Can the loss screen exclude names whose basis predates a split? It is surfacing the wrong five names every week.' },
+    content: 'Before we ask the provider for an adjusted basis field: pull the raw series for NFLX and NOW and show me the split. If there is no discontinuity in it, the screen is right and we are wrong.' },
   { day: 9, author: 'pm', assignee: 'pm', symbol: 'PG',
     content: 'Decompose the last twelve quarters of organic growth into price, mix and volume. I want to see the point where price stops contributing.' },
   { day: 11, author: 'cio', assignee: 'analyst', symbol: 'MSFT',
