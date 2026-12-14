@@ -253,12 +253,24 @@ const WHO = {
   analyst: activeOrdinary('analyst'),
   pm: activeOrdinary('pm'),
   cio: activeOrdinary('cio'),
-  founder: members.data?.find((m) => m.is_org_admin === true && m.status === 'active')?.user_id,
 }
 for (const [role, id] of Object.entries(WHO)) {
   if (!id) fail(`Could not resolve the ${role} seat. Run seed-staging.mjs first.`)
 }
-log(`  seats: ${Object.keys(WHO).join(', ')}`)
+
+/*
+ * THE FOUNDER'S SEAT IS DELIBERATELY NOT USED AS AN AUTHOR.
+ *
+ * The organisation admin is the user's own real account. Authoring rows as
+ * that seat means minting a magic-link session against a real person's real
+ * address, and this seeder has previously damaged a real profile -- the base
+ * seeder carries an explicit note about having its ability to rename a real
+ * account removed. The narrative's founder voice (the process observations)
+ * is therefore written by the CIO seat instead. It costs a little realism and
+ * removes the entire class of problem.
+ */
+WHO.founder = WHO.cio
+log(`  seats: analyst, pm, cio (founder content is authored by the CIO seat)`)
 
 const BY_SYMBOL = new Map(assetRows.data.map((a) => [a.symbol, a]))
 const POS_BY_SYMBOL = new Map((positions.data ?? []).map((p) => [p.symbol, p]))
@@ -369,23 +381,145 @@ if (problems.length) {
 }
 log(`  pre-flight: ${CASES.length} chains, chronology and reconciliation OK`)
 
+/* ── 5b. One authenticated client per seat ─────────────────────────────── */
+
+/**
+ * WHY THIS SEEDS THROUGH THE REAL AUTHORIZATION PATH.
+ *
+ * Nearly every table here carries a BEFORE INSERT trigger that sets
+ * `organization_id` from `public.current_org_id()` and raises if it is null:
+ * `asset_contributions_set_organization_id`, `set_note_org_id_from_caller`,
+ * `set_quick_thoughts_org_id`, `set_asset_lists_org_id`,
+ * `set_price_target_org_id`, `set_trade_queue_items_org_id`,
+ * `stamp_organization_id`. A trigger -- unlike RLS -- is NOT bypassed by
+ * `service_role`, and `service_role` carries no `auth.uid()`, so
+ * `current_org_id()` is null and the insert is refused outright. The first
+ * apply failed on exactly that:
+ *
+ *   ERROR: asset_contributions: caller has no active organization
+ *
+ * The fix is not to work around the trigger. It is to stop writing as a
+ * server identity and write as the person the row is attributed to. That is
+ * strictly better than bypassing RLS:
+ *
+ *   - `created_by`, `organization_id` and visibility are set by the server
+ *     from the session, so authorship is real rather than asserted.
+ *   - RLS is ENFORCED on these writes rather than bypassed, so a row this
+ *     script manages to write is a row that seat was genuinely entitled to
+ *     write -- which is the property the demo is supposed to demonstrate.
+ *   - It exercises the same path the application uses, so a seeded corpus
+ *     that is invisible to a real seat fails here instead of on camera.
+ *
+ * `apikey` admits to the project; `Authorization` decides authority. The
+ * allowlist still guards the target: each seat's resolved organisation is
+ * checked against it before the seat is used.
+ */
+const SEAT_CLIENT = {}
+if (!DRY_RUN && !VERIFY_ONLY) {
+  const emailById = new Map()
+  const { data: authUsers, error: auErr } = await admin.auth.admin.listUsers({ perPage: 200 })
+  if (auErr) fail(`Could not list auth users: ${auErr.message}`)
+  for (const u of authUsers?.users ?? []) emailById.set(u.id, u.email)
+
+  for (const seat of ['analyst', 'pm', 'cio']) {
+    const email = emailById.get(WHO[seat])
+    if (!email) fail(`No auth record for the ${seat} seat.`)
+    const { data: link, error: linkErr } = await admin.auth.admin
+      .generateLink({ type: 'magiclink', email })
+    if (linkErr) fail(`Could not mint a ${seat} session: ${linkErr.message}`)
+
+    // verifyOtp stores the session on whichever client performs it, so it
+    // runs on a throwaway rather than on `admin`.
+    const otp = createClient(`https://${REF}.supabase.co`, SERVICE_KEY, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    })
+    const { data: sess, error: otpErr } = await otp.auth
+      .verifyOtp({ token_hash: link.properties.hashed_token, type: 'email' })
+    if (otpErr) fail(`Could not verify the ${seat} session: ${otpErr.message}`)
+    const token = sess?.session?.access_token
+    if (!token) fail(`No access token for the ${seat} seat.`)
+
+    SEAT_CLIENT[seat] = createClient(`https://${REF}.supabase.co`, SERVICE_KEY, {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { autoRefreshToken: false, persistSession: false },
+    })
+
+    /* The seat must resolve to the allowlisted tenant. If current_org_id()
+     * disagrees with the organisation this script targets, every stamped row
+     * would land in the wrong tenant and the triggers would do it silently. */
+    const { data: seatOrg, error: soErr } = await SEAT_CLIENT[seat]
+      .rpc('current_org_id')
+    if (soErr) fail(`Could not confirm the ${seat} seat's organisation: ${soErr.message}`)
+    orgGuard.assertWritable(seatOrg, `the ${seat} seat's active organisation`)
+  }
+  SEAT_CLIENT.founder = SEAT_CLIENT.cio
+  log('  sessions: analyst, pm, cio — each confirmed to resolve to the allowlisted tenant')
+}
+
 /* ── 6. The writer ─────────────────────────────────────────────────────── */
 
+/**
+ * Tables whose `organization_id` is set by a trigger from the session.
+ *
+ * For these the column is asserted and then REMOVED before sending. Sending
+ * it would make the row look client-owned in a diff while the server quietly
+ * ignored the value -- the base seeder carries the same note for the same
+ * reason. Asserting it first keeps the intent checkable.
+ */
+const SERVER_STAMPED = new Set([
+  'asset_contributions', 'asset_notes', 'theme_notes', 'quick_thoughts',
+  'themes', 'projects', 'asset_lists', 'price_targets', 'trade_queue_items',
+])
+
 const written = {}
-async function put(table, rows, { conflict = 'id' } = {}) {
+
+function clientFor(seat, table) {
+  if (DRY_RUN) return null
+  const c = SEAT_CLIENT[seat]
+  if (!c) fail(`${table}: no session for seat '${seat}'.`)
+  return c
+}
+
+/**
+ * Write `rows`, grouped by the seat named in each row's `_as`.
+ *
+ * Grouping rather than one call per row: a 50-row insert as one seat is one
+ * request, and the seat is a property of the author rather than of the table.
+ */
+async function put(table, rows, { conflict = 'id', service = false } = {}) {
   if (!rows.length) return
+  const stamped = SERVER_STAMPED.has(table)
   for (const r of rows) {
     if (!('organization_id' in r)) {
-      fail(`${table}: a row has no organization_id. Every row must carry one explicitly.`)
+      fail(`${table}: a row has no organization_id. Every row must declare its `
+        + 'tenant explicitly, even where a trigger will set it.')
     }
     orgGuard.assertWritable(r.organization_id, `a ${table} row`)
+    if (!service && !r._as) fail(`${table}: a row does not name an authoring seat.`)
   }
   written[table] = (written[table] ?? 0) + rows.length
   if (DRY_RUN) return
-  for (let i = 0; i < rows.length; i += 200) {
-    const { error } = await admin.from(table)
-      .upsert(rows.slice(i, i + 200), { onConflict: conflict })
-    if (error) fail(`${table}: ${error.message}`)
+
+  const groups = service
+    ? new Map([['__service', rows]])
+    : rows.reduce((m, r) => {
+      if (!m.has(r._as)) m.set(r._as, [])
+      m.get(r._as).push(r)
+      return m
+    }, new Map())
+
+  for (const [seat, group] of groups) {
+    const client = seat === '__service' ? admin : clientFor(seat, table)
+    const payload = group.map((r) => {
+      const { _as: _ignored, ...rest } = r
+      if (stamped) delete rest.organization_id
+      return rest
+    })
+    for (let i = 0; i < payload.length; i += 200) {
+      const { error } = await client.from(table)
+        .upsert(payload.slice(i, i + 200), { onConflict: conflict })
+      if (error) fail(`${table} (as ${seat}): ${error.message}`)
+    }
   }
 }
 
@@ -403,9 +537,26 @@ async function putChild(table, rows, parentField) {
   }
   written[table] = (written[table] ?? 0) + rows.length
   if (DRY_RUN) return
-  for (let i = 0; i < rows.length; i += 200) {
-    const { error } = await admin.from(table).upsert(rows.slice(i, i + 200), { onConflict: 'id' })
-    if (error) fail(`${table}: ${error.message}`)
+
+  /* Children carry no organization_id of their own -- they inherit the
+   * tenant from a parent this run just created and verified. They are
+   * written as the authoring seat where one is named, so RLS on the child
+   * is exercised rather than bypassed. */
+  const groups = rows.reduce((m, r) => {
+    const seat = r._as ?? '__service'
+    if (!m.has(seat)) m.set(seat, [])
+    m.get(seat).push(r)
+    return m
+  }, new Map())
+
+  for (const [seat, group] of groups) {
+    const client = seat === '__service' ? admin : clientFor(seat, table)
+    const payload = group.map(({ _as: _ignored, ...rest }) => rest)
+    for (let i = 0; i < payload.length; i += 200) {
+      const { error } = await client.from(table)
+        .upsert(payload.slice(i, i + 200), { onConflict: 'id' })
+      if (error) fail(`${table} (as ${seat}): ${error.message}`)
+    }
   }
 }
 
@@ -424,6 +575,7 @@ const themeId = (k) => sid('theme', k)
 await put('themes', THEMES.map((t, i) => ({
   id: themeId(t.key),
   organization_id: ORG,
+  _as: t.owner,
   name: t.name,
   description: t.description,
   color: t.color,
@@ -442,6 +594,7 @@ await put('themes', THEMES.map((t, i) => ({
 await put('theme_notes', THEMES.map((t, i) => ({
   id: sid('theme-note', t.key),
   organization_id: ORG,
+  _as: t.owner,
   theme_id: themeId(t.key),
   title: `${t.name} — status review`,
   content: t.description,
@@ -465,6 +618,7 @@ THOUGHTS.forEach((t, i) => {
   thoughtRows.push({
     id: sid('thought', `${t.day}-${t.author}-${i}`),
     organization_id: ORG,
+    _as: t.author,
     created_by: WHO[t.author],
     content: t.content,
     idea_type: 'thought',
@@ -488,6 +642,7 @@ PROMPTS.forEach((p, i) => {
   thoughtRows.push({
     id: sid('prompt', `${p.day}-${p.author}-${i}`),
     organization_id: ORG,
+    _as: p.author,
     created_by: WHO[p.author],
     content: p.content,
     // Same table, different type: a Prompt is a question somebody owes an
@@ -536,6 +691,7 @@ RESEARCH.forEach((r, i) => {
     contribRows.push({
       id: sid('contrib', `${r.symbol}-${section}`),
       organization_id: ORG,
+      _as: r.author,
       asset_id: asset.id,
       section,
       content,
@@ -561,6 +717,7 @@ RESEARCH.forEach((r, i) => {
     noteRows.push({
       id: sid('note', `${r.symbol}-${n}`),
       organization_id: ORG,
+      _as: r.author,
       asset_id: asset.id,
       title,
       content,
@@ -584,6 +741,7 @@ RESEARCH.forEach((r, i) => {
     targetRows.push({
       id: sid('target', `${r.symbol}-${type}`),
       organization_id: ORG,
+      _as: r.author,
       asset_id: asset.id,
       type,
       price: r.targets[type],
@@ -620,6 +778,7 @@ for (const [role, plan] of Object.entries(COVERAGE_PLAN)) {
     noteRows.push({
       id: sid('note-light', symbol),
       organization_id: ORG,
+      _as: role,
       asset_id: asset.id,
       title: `${symbol} — coverage review`,
       content,
@@ -661,6 +820,7 @@ for (const c of CASES) {
   ideaRows.push({
     id: ideaId,
     organization_id: ORG,
+    _as: c.author,
     portfolio_id: PORTFOLIO,
     asset_id: asset.id,
     action: c.action,
@@ -705,6 +865,7 @@ for (const c of CASES) {
 
   thesisRows.push({
     id: sid('thesis', c.key),
+    _as: c.author,
     trade_queue_item_id: ideaId,
     portfolio_id: PORTFOLIO,
     direction: c.thesis_direction,
@@ -722,6 +883,7 @@ for (const c of CASES) {
 
   askRows.push({
     id: askId,
+    _as: c.author,
     // decision_requests has NO asset_id and NO organization_id: it reaches
     // both only through trade_queue_item_id. That is why the chain is walked
     // in this order rather than table by table.
@@ -811,6 +973,7 @@ for (const c of CASES) {
 
   if (!c.review) continue
   reviewRows.push({
+    _as: 'founder',
     id: sid('review', c.key),
     organization_id: ORG,
     // decision_id is TEXT holding a trade_queue_items.id. Both it and the
@@ -837,6 +1000,7 @@ for (const c of CASES) {
   const ideaId = sid('idea', c.key)
   reviewRows.push({
     id: sid('review', c.key),
+    _as: 'founder',
     organization_id: ORG,
     decision_id: ideaId,
     subject_type: 'idea',
@@ -855,7 +1019,7 @@ for (const c of CASES) {
 await put('trade_queue_items', ideaRows)
 await putChild('trade_idea_theses', thesisRows, 'trade_queue_item_id')
 await putChild('decision_requests', askRows, 'trade_queue_item_id')
-await put('accepted_trades', tradeRows)
+await put('accepted_trades', tradeRows, { service: true })
 await put('decision_reviews', reviewRows)
 
 /* ── 12. Lists ─────────────────────────────────────────────────────────── */
@@ -886,6 +1050,7 @@ LISTS.forEach((l, i) => {
     if (!asset) fail(`List ${l.key} names unknown symbol ${symbol}`)
     listItemRows.push({
       id: sid('list-item', `${l.key}-${symbol}`),
+      _as: l.owner,
       list_id: listId,
       asset_id: asset.id,
       // sort_order is why this is curation and not a saved filter.
@@ -908,6 +1073,7 @@ await putChild('asset_list_items', listItemRows, 'list_id')
 await put('projects', PROJECTS.map((p) => ({
   id: sid('project', p.key),
   organization_id: ORG,
+  _as: p.owner,
   title: p.title,
   description: p.description,
   status: p.status,
@@ -952,7 +1118,7 @@ const symbolOfAsset = new Map(assetRows.data.map((a) => [a.id, a.symbol]))
     created_at: at(1 + (i % 6), `cov-${symbol}`, 8),
   })
 })
-await put('coverage_history', covHistory)
+await put('coverage_history', covHistory, { service: true })
 
 /* ── 15. Report, then verify ───────────────────────────────────────────── */
 
