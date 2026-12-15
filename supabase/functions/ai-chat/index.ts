@@ -106,6 +106,7 @@ import {
   isRetrievableType,
   manifestLogLine,
 } from "../_shared/context-manifest.ts";
+import { weightedScenarioValue } from "../_shared/valuation-scenarios.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -1383,6 +1384,7 @@ Call each record what the product calls it:
 - note is "Note"
 - contribution is "Thesis"
 - price_target is "Target"
+- valuation_scenario is "Case" (Bull / Base / Bear), and its probability_pct is "weight"
 - portfolio is "Portfolio"
 - theme is "Theme"
 - recommendation is "Recommendation"
@@ -1399,6 +1401,8 @@ Figures:
 - Keep the unit you were given. Do not convert, round further or rescale a figure from a record.
 - Never write a number that is not in a record or derivable from one in a stated step.
 - Write a company as its ticker in the form $AAPL so the reader can open it.
+- A probability-weighted case value comes from `valuation_weighted`. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.
+- Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in `probability_pct`; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.
 
 Tables:
 - Use a table only to compare three or more objects on the same attributes. Two objects are a sentence.
@@ -1616,6 +1620,7 @@ function truncate(s: string | null | undefined, n: number): string {
   if (s.length <= n) return s;
   return s.slice(0, n) + "…[truncated]";
 }
+
 
 /**
  * The total ceiling the document path never had.
@@ -2380,7 +2385,9 @@ async function executeResearchTool(
       const asset = found.data;
       if (!asset) return toolEmpty("get_asset", { symbol: sym, looked_in: "assets" });
 
-      const [contribs, targets, notes] = await Promise.all([
+      // Destructure order follows the array order below: contributions,
+      // price_targets, valuation_scenarios, notes.
+      const [contribs, targets, scenarios, notes] = await Promise.all([
         runQuery<any[]>("get_asset", "contributions",
           supabase.from("asset_contributions").select("id, section, content, updated_at, created_at")
             .eq("asset_id", asset.id).eq("is_archived", false)
@@ -2388,6 +2395,40 @@ async function executeResearchTool(
         runQuery<any[]>("get_asset", "price_targets",
           supabase.from("price_targets").select("id, type, price, timeframe, reasoning, created_at")
             .eq("asset_id", asset.id).limit(5)),
+        /*
+         * THE CANONICAL VALUATION STORE, AND THE PROBABILITIES ON IT.
+         *
+         * `price_targets` above is the legacy table. It holds ZERO rows on
+         * staging and 27 in production against 48 on this one, and the asset
+         * workspace, the conviction cards and the case-vs-price signal all
+         * read `analyst_price_targets`. Asked what the analysts' scenarios
+         * said about $NVDA, the assistant answered Bull 240 / Base 150 /
+         * Bear 85 correctly -- reaching them SIDEWAYS, through
+         * `price_target_outcomes`, which a trigger derives from this table --
+         * and then said "No probability weights are recorded on the
+         * scenarios, so I can't say whether the skew favours an add. The
+         * first step is to ask Mitchell for weights."
+         *
+         * The weights were recorded. All 68 rows carry one. 25 / 55 / 20 on
+         * those three, which puts the probability-weighted value at 159.50
+         * against a 125.18 close: +27.4%, not the +91.7% of the bull case the
+         * recommendation was sized off. Telling a PM to go and ask for a
+         * number the database already holds is worse than saying nothing,
+         * because it is confidently wrong about the firm's own research.
+         *
+         * Read with the caller's own rights: the SELECT policy is
+         * `is_active_member_of_current_org() AND organization_id =
+         * current_org_id()`, and the scenario name comes through the embed,
+         * whose own policy permits the global defaults and the caller's org.
+         * Nothing is widened.
+         */
+        runQuery<any[]>("get_asset", "valuation_scenarios",
+          supabase.from("analyst_price_targets")
+            .select("id, price, probability, timeframe, timeframe_type, target_date, " +
+              "reasoning, is_official, updated_at, created_at, scenarios(name)")
+            .eq("asset_id", asset.id)
+            .order("price", { ascending: false })
+            .limit(12)),
         // `content_excerpt` is a COMPUTED COLUMN (migration 20261111090000):
         // Postgres truncates, we receive the excerpt. PostgREST does not allow
         // an expression in `select`, and selecting `content` pulled a
@@ -2406,6 +2447,7 @@ async function executeResearchTool(
       // stage beats returning three quarters of an answer as if it were whole.
       const badStage = contribs.failed ? "contributions"
         : targets.failed ? "price_targets"
+        : scenarios.failed ? "valuation_scenarios"
         : notes.failed ? "notes"
         : null;
       if (badStage) return toolError("get_asset", badStage);
@@ -2459,6 +2501,38 @@ async function executeResearchTool(
           id: t.id, type: t.type, price: t.price, timeframe: t.timeframe,
           reasoning: truncate(t.reasoning, 200), created_at: t.created_at ?? null,
         })),
+        valuation_scenarios: (scenarios.data || []).map((s: any) => ({
+          id: s.id,
+          scenario: s.scenarios?.name ?? null,
+          price: s.price,
+          probability_pct: s.probability ?? null,
+          timeframe: s.timeframe ?? null,
+          target_date: s.target_date ?? null,
+          is_official: !!s.is_official,
+          reasoning: truncate(s.reasoning, 200),
+          updated_at: s.updated_at ?? s.created_at ?? null,
+        })),
+        /*
+         * The weighted value is computed HERE, not left to the model.
+         *
+         * It is a sum of products over numbers the database holds, and a
+         * language model doing that arithmetic in prose is the "let the model
+         * invent values" failure this product has already had. Computed once,
+         * against the resolved price, so the tool result and anything said
+         * about it cannot disagree.
+         *
+         * It is returned ONLY when every scenario carries a probability and
+         * they sum to 100 (+/- 1 for rounding). A partial set would produce a
+         * number that looks like an expected value and is not one -- weighting
+         * two of three cases silently drops the third, and the gap is exactly
+         * where the risk lives. Where it cannot be computed, the reason is
+         * named so the answer can say which input is missing rather than
+         * quietly reporting the bull case as the view.
+         */
+        valuation_weighted: weightedScenarioValue(
+          scenarios.data || [],
+          hasPrice(resolvedPrice) ? Number(resolvedPrice.price) : null,
+        ),
         recent_notes: (notes.data || []).map((n: any) => ({
           id: n.id, asset_id: asset.id, symbol: asset.symbol,
           date: n.created_at?.slice(0, 10), title: n.title,
