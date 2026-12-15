@@ -136,7 +136,10 @@ const cards: SignalCard[] = [
     // A target card now carries a MARKET mark by construction; `book_mark`
     // never reaches this builder.
     markOrigin: 'stored_close', markAsOf: '2026-12-01', bookMark: 196,
-    caseName: 'Base', cases: [], overshootPct: 0.11, conviction: null, heldIn: ['Core'], heldInIds: ['p1'],
+    // `ladderAuthors: 1` -- a single analyst's ladder, so no authorship caveat.
+    // See `ladder-per-analyst.test.ts` for why a ladder is per analyst.
+    caseName: 'Base', cases: [], ladderAuthors: 1,
+    overshootPct: 0.11, conviction: null, heldIn: ['Core'], heldInIds: ['p1'],
     statedAt: '2025-06-01T00:00:00Z', asOf: new Date().toISOString(),
   })),
   unwrap(buildStaleTargetCard({
