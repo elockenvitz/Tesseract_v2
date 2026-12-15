@@ -163,28 +163,9 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
   const myDiffers =
     !!myRating && !!topRating && myRating.rating_value !== topRating.value
 
-  /*
-   * ── Target + implied upside ───────────────────────────────────────────
-   *
-   * The sub-label used to read "firm target" whatever the number was. It is
-   * not always the firm's number: every asset in this book with an official
-   * target has several, because Bull, Base and Bear are each `is_official`.
-   * "firm target" under $NVDA's 240 told the reader the firm's view was the
-   * bull case at +94.1%, when the weighted view is 159.50.
-   *
-   * So the label now says what the number IS. The hook decides; this only
-   * renders the decision, because the two surfaces that publish this number
-   * must not each have their own opinion about what it means.
-   */
+  // ── Target + implied upside (firm official target) ────────────────────────
   const target = ws?.target ?? null
-  const basis = ws?.targetBasis ?? null
   const upside = target != null && price != null && price > 0 ? (target - price) / price : null
-  const targetSub =
-    basis?.kind === 'probability_weighted'
-      ? `weighted across ${basis.caseCount} cases`
-      : basis?.kind === 'one_of_many'
-        ? `${basis.caseName ?? 'one case'} of ${basis.caseCount}`
-        : 'firm target'
 
   // ── Exposure, attributed to a specific book ───────────────────────────────
   const positions = ws?.positions ?? []
@@ -273,7 +254,7 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
                 </span>
               )}
             </div>
-            <div className={SUB_C}>{targetSub}</div>
+            <div className={SUB_C}>firm target</div>
           </>
         ) : (
           <>

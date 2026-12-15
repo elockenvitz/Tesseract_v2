@@ -51,17 +51,6 @@ import {
   targetFreshness, scenarioFreshness,
   type TargetFreshness, type FreshnessTargetInput, type FreshnessOutcomeInput,
 } from '../lib/outcomes/target-freshness'
-/* WHICH number the header publishes, and what it means. Extracted and tested
-   in `lib/asset-workspace/published-target`, because the defect it fixes --
-   an arbitrary official case printed as "firm target" -- was a selection
-   rule, and a selection rule inside a queryFn cannot be tested. */
-import {
-  selectPublishedTarget,
-  type OfficialTargetRow,
-  type TargetBasis,
-} from '../lib/asset-workspace/published-target'
-
-export type { TargetBasis }
 import {
   CORE_SECTIONS, type ThesisSection, type EvidenceItem,
 } from '../lib/desktop-research/model'
@@ -208,34 +197,6 @@ export interface AssetWorkspaceData {
   rungs: LadderCase[]
   target: number | null
   /**
-   * WHAT the number in `target` is, which is not always the same thing.
-   *
-   * Every asset in this book with an official target has several -- Bull,
-   * Base and Bear are each `is_official`. "Officially the firm's cases" is
-   * not "officially the firm's number", and publishing one of them as the
-   * firm target is how the header strip came to show $NVDA's bull case, 240,
-   * at "+94.1%", against a weighted value of 159.50.
-   *
-   * - probability_weighted: the cases carry weights summing to 100 and this
-   *   is their blend. The honest single number, and what a PM should size
-   *   against.
-   * - one_of_many: several official cases, not weighted, so there is no
-   *   blend to publish. `caseName` names the one on screen, so the strip can
-   *   say which rather than implying there is only one.
-   * - single: one official case. The old behaviour, now the narrow case it
-   *   always should have been.
-   *
-   * Null when there is no target at all.
-   *
-   * OPTIONAL on purpose. Nine test fixtures build an `AssetWorkspaceData` as
-   * an object literal, and a required field would make every one of them a
-   * type error -- nine files edited to add `targetBasis: null`, in a change
-   * about which number the header prints. The strip reads it as
-   * `ws?.targetBasis ?? null` and falls back to the old label, so an older
-   * fixture renders exactly as it did.
-   */
-  targetBasis?: TargetBasis | null
-  /**
    * Whether the number in `target` still stands, and as of when.
    *
    * From `price_target_outcomes` through the shared `targetFreshness` rule,
@@ -250,8 +211,7 @@ export interface AssetWorkspaceData {
 
 const EMPTY: AssetWorkspaceData = {
   sections: [], evidence: [], caseWrittenAt: null, coreSections: [],
-  history: [], spot: null, ladder: null, rungs: [], target: null, targetBasis: null,
-  targetStanding: null,
+  history: [], spot: null, ladder: null, rungs: [], target: null, targetStanding: null,
   positions: [], liveIdeas: [], decisions: [],
 }
 
@@ -465,44 +425,8 @@ export function useAssetWorkspace(
       const ladder = ladders.find(l => l.valid && l.cases.length >= 2)
       if (ladder) out.ladder = ladder
       out.rungs = ladders[0]?.cases ? [...ladders[0].cases] : []
-      /*
-       * ── "Firm target" was an ARBITRARY CASE ────────────────────────────
-       *
-       * This used to be `targetRows.find(t => t.is_official)`. One row, taken
-       * from an unordered query, labelled "firm target" in the header strip
-       * with its implied upside beside it.
-       *
-       * Every asset the book carries a target for has MORE than one official
-       * row. Measured on staging, Brightwater: 22 assets with an official
-       * target, 22 of them with several, 20 of those fully weighted. Bull,
-       * Base and Bear are each `is_official` -- officially the firm's cases,
-       * not officially the firm's number.
-       *
-       * So the strip published whichever row Postgres happened to return
-       * first. On $NVDA that was the BULL case: 240, "+94.1%", "firm target",
-       * against a weighted value of 159.50 and a 123.62 price. Across the 20
-       * weighted assets the bull case sits an average of $129.75 above the
-       * weighted value. A PM reading the strip was reading the best case and
-       * being told it was the firm's.
-       *
-       * Now: where the cases carry weights that sum to 100, the number is the
-       * probability-weighted value, computed by the same rule ACT AI uses so
-       * the two surfaces cannot disagree. Where they do not, there is no
-       * blend to publish, and `targetBasis` says which case is on screen
-       * instead of implying there is only one.
-       *
-       * `official` still drives the freshness verdict: the horizon belongs to
-       * a case, not to a blend. Where the number IS a blend, the whole ladder
-       * is judged, and `scenarioFreshness` reports `mixed` rather than
-       * picking a winner when its rungs disagree.
-       */
-      const published = selectPublishedTarget(targetRows as OfficialTargetRow[])
-      out.target = published.value
-      out.targetBasis = published.basis
-      /* Null where the number is a blend: a horizon belongs to a case, and
-         three cases with three dates have no single answer to "does this
-         still stand". The ladder is judged instead, just below. */
-      const official = published.freshnessRow
+      const official = targetRows.find((t: any) => t.is_official && Number((t as any).price) > 0)
+      if (official) out.target = Number((official as any).price)
 
       /*
        * Does the number above still stand?

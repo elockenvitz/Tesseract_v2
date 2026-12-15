@@ -94,53 +94,6 @@ describe('AssetContextStrip — target, upside, exposure attribution, freshness'
     expect(screen.getByText('firm target')).toBeTruthy()
   })
 
-  /*
-   * The strip published an ARBITRARY CASE as the firm's number.
-   *
-   * Every asset in this book with an official target has several: Bull, Base
-   * and Bear are each `is_official`. Measured on staging, Brightwater, 22 of
-   * 22. The strip took whichever row the unordered query returned first,
-   * labelled it "firm target", and printed its upside beside it. On $NVDA
-   * that was the bull case -- 240 at "+94.1%" against a weighted 159.50 and a
-   * 123.62 price, a gap that averages $129.75 across the 20 weighted assets.
-   *
-   * The label must now say what the number is. These three tests pin the
-   * three answers; the sub-label is the whole point, so each asserts it.
-   */
-  it('says the number is a BLEND, not the firm target, when the cases are weighted', () => {
-    // 240*.25 + 150*.55 + 85*.20 = 159.50, the real $NVDA ladder.
-    ws.data = {
-      ...EMPTY_WS,
-      target: 159.5,
-      targetBasis: { kind: 'probability_weighted', caseCount: 3 },
-    }
-    renderStrip(125.18)
-    expect(screen.getByText('weighted across 3 cases')).toBeTruthy()
-    // The old label would be a lie here, so it must be gone.
-    expect(screen.queryByText('firm target')).toBeNull()
-    expect(screen.getByText('+27.4%')).toBeTruthy()
-  })
-
-  it('names WHICH case is on screen when several are official and unweighted', () => {
-    // No blend is honest without weights, so one case is shown -- and the
-    // reader is told it is one of several rather than the firm's view.
-    ws.data = {
-      ...EMPTY_WS,
-      target: 240,
-      targetBasis: { kind: 'one_of_many', caseCount: 3, caseName: 'Bull' },
-    }
-    renderStrip(125.18)
-    expect(screen.getByText('Bull of 3')).toBeTruthy()
-    expect(screen.queryByText('firm target')).toBeNull()
-  })
-
-  it('still says "firm target" when there really is only one', () => {
-    // The old behaviour, kept for the narrow case it was always right for.
-    ws.data = { ...EMPTY_WS, target: 1480, targetBasis: { kind: 'single', caseCount: 1 } }
-    renderStrip(1240)
-    expect(screen.getByText('firm target')).toBeTruthy()
-  })
-
   it('shows a target with no upside when there is no spot to compare', () => {
     // Guarantee migrated from the old conclusion band: a target with no price
     // to compare is a number, not a return.
