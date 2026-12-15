@@ -240,11 +240,87 @@
 #
 #             Authorised for staging. Production is NOT authorised and is a
 #             different workflow with its own frozen manifest.
+#
+# 2026-12-15  20261215120000  dry_run=true   the Brightwater decision link and
+#             approval price snapshots (#596, merged at 35ced7a5). This is DML
+#             on one organization's demo corpus, not DDL: no table, column,
+#             policy, grant or function changes.
+#
+#             WHAT IT FIXES. Outcomes shows a red CRITICAL banner reading
+#             "Trade matching problem: approved decisions have no matched
+#             trades" and "9 decisions unmatched after 30+ days", with twelve
+#             rows marked STALLED or UNMATCHED saying "Not executed, capital
+#             not deployed" and "No matching trade found". ALL TWELVE ARE
+#             FALSE. Measured on staging: all 16 of Brightwater's
+#             accepted_trades carry execution_status='complete',
+#             reconciliation_status='matched', a dated execution_completed_at
+#             and an executed_by. Those trades executed on exactly the dates
+#             the surface calls unexecuted.
+#
+#             TWO CAUSES, and the data side is this one. The seeder wrote only
+#             decision_request_id and left trade_queue_item_id NULL on all 16,
+#             while production's real approval path sets BOTH -- 56 of 56
+#             carry the direct link there. The hook keys committed trades on
+#             trade_queue_item_id, so every link missed. Part 1 fills the NULL
+#             link from the trade's own decision_request, and WARNS without
+#             overwriting where an existing link disagrees with its request.
+#
+#             Part 2 is a different gap: Brightwater has ZERO
+#             decision_price_snapshots of type 'approval', so
+#             move_since_decision_pct is null on all 16 and the Outcomes P&L
+#             column cannot be computed at all. It backfills one snapshot per
+#             approved decision, taking the newest price_history_cache close in
+#             the five days up to the approval date, stamped
+#             snapshot_at = approved_at and price_source = 'backfill'.
+#
+#             WHAT IT WILL NOT DO. It invents no price. A decision whose asset
+#             has no cached close in that window gets NO snapshot and is
+#             reported, not filled. Nor does it create execution evidence: the
+#             frontend half (#594) is what reads these trades as executed, and
+#             it still requires execution_status='complete' AND a dated
+#             execution_completed_at before it will call anything executed.
+#             Decided, committed and executed stay three different states.
+#
+#             SCOPE. Every statement is filtered to organization
+#             456942a9-d8d9-4ac7-abd2-6fc72a6c5a75. Proven on a disposable
+#             PostgreSQL 17.11 cluster: 7 cases, 20 checks, all green,
+#             including that a second organization's rows are untouched, that
+#             the approval-day close is taken rather than the trade-day close
+#             (AMZN 250.00 not 262.37; JPM 330.11 not 343.39), that a symbol
+#             with no closes is reported rather than invented, that a second
+#             run is a no-op, and that both abort paths fire BY NAME -- an
+#             undated snapshot and a price matching no cached close each abort
+#             and roll the link updates back.
+#
+#             RLS: no policy or grant moves. decision_price_snapshots keeps
+#             its SELECT and INSERT policies, both of which require
+#             user_is_portfolio_member on the parent decision's portfolio.
+#
+#             Staging only. Production is NOT authorised and does not need
+#             this: its 56 trades already carry the direct link.
+#
+#             OUTCOME: PASSED. Run 49547619244.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215120000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215120000  dry_run=FALSE   apply the Brightwater decision
+#             link and approval snapshots to staging for real. Same request,
+#             same single version; only this log and the flag differ.
+#
+#             EXPECT A VISIBLE CHANGE, but only once #594 is also deployed.
+#             This migration alone fills the link and the approval prices; the
+#             frontend half is what stops calling an executed trade unmatched.
+#             Applying this first is deliberate: the hook reads the link, so
+#             the data must be there before the code that looks for it.
+#
+#             Authorised for staging. Production is NOT authorised.
 
 {
-  "version": "20261215000000",
+  "version": "20261215120000",
   "expect_versions": [
-    "20261215000000"
+    "20261215120000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",

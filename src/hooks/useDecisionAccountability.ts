@@ -47,6 +47,11 @@ import {
   dropIdeaRowsSupersededByRequest,
   stageFromRequestStatus,
 } from '../lib/outcomes/decision-stage-identity'
+import {
+  deriveExecutionStatus,
+  isCommittedExecution,
+  resolveCommittedTradeDecisionId,
+} from '../lib/outcomes/committed-trade-execution'
 
 // ============================================================
 // Constants
@@ -72,6 +77,57 @@ const CLOSE_LOOKBACK_DAYS = 30
 
 /** One row of `price_history_cache`, as this hook reads it. */
 interface ClosesRow { symbol: string; date: string; close: number | string }
+
+/**
+ * A committed trade, reduced to what accountability needs.
+ *
+ * `decision_id` is the trade queue item this commitment answers, resolved from
+ * whichever link the writing path set -- `trade_queue_item_id` directly, or
+ * `decision_requests.trade_queue_item_id` via `decision_request_id`.
+ */
+interface CommittedTradeRow {
+  id: string
+  decision_id: string | null
+  action: string | null
+  execution_status: string | null
+  execution_completed_at: string | null
+  delta_shares: number | null
+  delta_weight: number | null
+  acceptance_note: string | null
+}
+
+/**
+ * `accepted_trades` as the committed-trade read selects it.
+ *
+ * `decision_requests` is an embedded resource, and PostgREST returns an
+ * embed as an object or as a one-element array depending on how it resolves
+ * the relationship, so both shapes are accepted and normalised at the call
+ * site rather than assumed.
+ */
+interface CommittedTradeQueryRow {
+  id: string
+  trade_queue_item_id: string | null
+  decision_request_id: string | null
+  action: string | null
+  execution_status: string | null
+  execution_completed_at: string | null
+  delta_shares: number | null
+  delta_weight: number | null
+  acceptance_note: string | null
+  decision_requests:
+    | { trade_queue_item_id: string | null }
+    | { trade_queue_item_id: string | null }[]
+    | null
+}
+
+/** The idea a committed trade's decision request points at, either shape. */
+function embeddedRequestDecisionId(
+  embed: CommittedTradeQueryRow['decision_requests'],
+): string | null {
+  if (!embed) return null
+  const one = Array.isArray(embed) ? embed[0] : embed
+  return one?.trade_queue_item_id ?? null
+}
 
 // ============================================================
 // Direction compatibility for fuzzy matching
@@ -462,6 +518,128 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
   }, [outcomesPayloadQuery.data?.acceptedTrades])
   const acceptedTradesQuery = { data: acceptedTradesData }
 
+  /**
+   * The committed trade behind each decision, and whether it was executed.
+   *
+   * ── Why this is read separately from the RPC ──────────────────────────────
+   *
+   * `outcomes_payload` already returns an `acceptedTrades` slice, but it finds
+   * those rows with `accepted_trades.trade_queue_item_id = ANY(decision ids)`.
+   * That column is written by the Trade Lab path and NOT by the
+   * decision-approval path, which sets `decision_request_id` instead. On the
+   * Brightwater corpus all 16 committed trades carry `decision_request_id` and
+   * none carries `trade_queue_item_id`, so the slice came back empty. With it
+   * empty AND `portfolio_trade_events` empty, every accepted decision older
+   * than thirty days fell through to `unmatched`: Outcomes opened on a red
+   * CRITICAL banner reading "9 decisions unmatched after 30+ days" while all
+   * sixteen trades sat `execution_status = 'complete'`. The banner was false.
+   *
+   * Resolving the link here rather than in the RPC keeps the fix to reversible
+   * frontend code -- no migration, no production schema dependency -- and
+   * makes a decision resolve whichever way its trade is linked.
+   *
+   * ── What this does NOT claim ──────────────────────────────────────────────
+   *
+   * Only columns present in EVERY environment are selected. `price_basis`,
+   * `price_as_of` and `price_gated` exist on staging and not on production,
+   * and asking PostgREST for a column it cannot find fails the whole request
+   * with PGRST204 -- which would take Outcomes down in production to fix it in
+   * staging. Without those, nothing here can establish that
+   * `price_at_acceptance` was a dated observation rather than a book mark
+   * (see the trade-price contamination audit: 19 of 50 priced trades were
+   * sized against a price that was never observed), so this read does not
+   * carry a price and a `committed_trade` match asserts no execution price and
+   * no return. It establishes THAT the trade executed and WHEN, which is what
+   * the unmatched banner was wrong about.
+   */
+  const committedTradesQuery = useQuery({
+    queryKey: ['decision-accountability', 'committed-trades', filters?.portfolioIds],
+    enabled,
+    staleTime: 5 * 60_000,
+    gcTime: 30 * 60_000,
+    placeholderData: keepPreviousData,
+    queryFn: async (): Promise<CommittedTradeRow[]> => {
+      /*
+       * The FK is NAMED, and it has to be.
+       *
+       * An unqualified embed of decision_requests -- the table name with no
+       * `!fk` after it -- is AMBIGUOUS, and PostgREST refuses the whole
+       * query with 300 PGRST201, because two foreign keys join these
+       * tables:
+       *
+       *   accepted_trades_decision_request_id_fkey
+       *     accepted_trades.decision_request_id -> decision_requests.id
+       *   decision_requests_accepted_trade_id_fkey
+       *     decision_requests.accepted_trade_id -> accepted_trades.id
+       *
+       * The second runs the other way and would embed a LIST. This needs
+       * the first: the request this trade was committed against, and the
+       * decision that request names.
+       *
+       * It shipped unqualified and the Outcomes banner did not move. A
+       * failed query here is an EMPTY map, not an error anybody sees, so
+       * every decision read as though no trade had ever been committed
+       * against it -- the exact false reading this change exists to remove.
+       * The fifteen rule tests could not catch it: they exercise the pure
+       * rule, and the rule was right. Only the live request shape was wrong.
+       *
+       * The select string is sent verbatim as a URL parameter, so it can
+       * hold no comment of its own. This one stays out here.
+       */
+      let q = supabase
+        .from('accepted_trades')
+        .select(
+          'id, trade_queue_item_id, decision_request_id, action, '
+          + 'execution_status, execution_completed_at, '
+          + 'delta_shares, delta_weight, acceptance_note, '
+          + 'decision_requests!accepted_trades_decision_request_id_fkey(trade_queue_item_id)',
+        )
+        .eq('is_active', true)
+
+      if (filters?.portfolioIds && filters.portfolioIds.length > 0) {
+        q = q.in('portfolio_id', filters.portfolioIds)
+      }
+
+      const { data, error } = await q
+        .order('created_at', { ascending: false })
+        .limit(500)
+      if (error) throw error
+
+      const rows = (data || []) as unknown as CommittedTradeQueryRow[]
+      return rows.map(at => ({
+        id: at.id,
+        decision_id: resolveCommittedTradeDecisionId({
+          id: at.id,
+          trade_queue_item_id: at.trade_queue_item_id,
+          decision_request_trade_queue_item_id: embeddedRequestDecisionId(at.decision_requests),
+        }),
+        action: at.action ?? null,
+        execution_status: at.execution_status ?? null,
+        execution_completed_at: at.execution_completed_at ?? null,
+        delta_shares: at.delta_shares ?? null,
+        delta_weight: at.delta_weight ?? null,
+        acceptance_note: at.acceptance_note ?? null,
+      }))
+    },
+  })
+
+  /**
+   * One committed trade per decision, newest first.
+   *
+   * A decision can be committed more than once -- a correction supersedes its
+   * predecessor via `corrects_accepted_trade_id` -- and the query is already
+   * ordered newest-first, so the first row wins and later ones are ignored
+   * rather than double-counted as two executions of one decision.
+   */
+  const committedByDecision = useMemo(() => {
+    const map = new Map<string, CommittedTradeRow>()
+    for (const t of committedTradesQuery.data ?? []) {
+      if (!t.decision_id) continue
+      if (!map.has(t.decision_id)) map.set(t.decision_id, t)
+    }
+    return map
+  }, [committedTradesQuery.data])
+
   // ── Step 5b: Fetch passed decisions (rejected/deferred) ────────
   const passedDecisionsQuery = useQuery({
     queryKey: ['decision-accountability', 'passed', filters?.portfolioIds, filters?.dateRange],
@@ -722,6 +900,58 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
         }
       }
 
+      /*
+       * ── 3. The committed trade's own record of its execution ─────────────
+       *
+       * `accepted_trades` is the only committed trade in this product, and its
+       * `execution_status` is the product's own record of whether that
+       * commitment was carried out -- stamped with `execution_completed_at` by
+       * whoever executed it. A `portfolio_trade_events` row is a different
+       * kind of evidence: a change observed in the BOOK. Both are real, and
+       * neither implies the other.
+       *
+       * The two conditions are deliberate. `execution_status = 'complete'`
+       * alone is not taken as an execution without an `execution_completed_at`
+       * to date it, and the presence of the row alone is never taken as
+       * execution at all -- a committed trade awaiting execution is committed,
+       * not executed, and falls to `pending` below.
+       *
+       * This runs BEFORE the rationale merge below on purpose: that merge
+       * stamps the rationale onto each entry of `matched`, and a match pushed
+       * after it would carry none.
+       */
+      const committed = committedByDecision.get(item.id)
+      const committedIsExecuted = isCommittedExecution(committed)
+
+      if (matched.length === 0 && committedIsExecuted) {
+        const execAt = parseISO(committed!.execution_completed_at!)
+        matched.push({
+          event_id: committed!.id,
+          event_date: committed!.execution_completed_at!,
+          action_type: committed!.action || item.action || 'other',
+          source_type: 'accepted_trade',
+          quantity_delta: committed!.delta_shares,
+          weight_delta: committed!.delta_weight,
+          match_method: 'committed_trade',
+          rationale_status: null,
+          has_rationale: false,
+          execution_rationale_summary: null,
+          lag_days: approvedAt ? differenceInDays(execAt, approvedAt) : null,
+          // The committed trade records the ORDER, not the book. It cannot
+          // say what the position was before or after, and its
+          // `price_at_acceptance` cannot be shown to be a dated observation
+          // here (see the committedTradesQuery header), so no price is
+          // asserted and no return is computed from this match.
+          market_value_before: null,
+          market_value_after: null,
+          quantity_before: null,
+          quantity_after: null,
+          execution_price: null,
+          weight_before: null,
+          weight_after: null,
+        })
+      }
+
       // Merge in the accepted_trade's canonical rationale — it lives on
       // `accepted_trades.acceptance_note` (+ accepted_trade_comments for
       // follow-on notes) and is the same surface the Trade Book shows.
@@ -734,7 +964,26 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
       //   1. Latest user-added note (from accepted_trade_comments)
       //   2. acceptance_note if it wasn't inherited from the batch
       //   3. acceptance_note inherited from the batch (last resort)
+      /*
+       * The RPC slice first, then the committed trade resolved above.
+       *
+       * The fallback matters as much as the match tier: `acceptedByDecision`
+       * is keyed on `accepted_trades.trade_queue_item_id`, so for a trade
+       * linked only through its decision request the acceptance note was
+       * invisible too -- which left every such decision reading "no reasoning
+       * recorded" while the PM's note sat on the trade. Follow-on comments
+       * still come only from the RPC slice; the fallback carries the
+       * acceptance note alone and says so by leaving the rest null.
+       */
       const acceptedForDecision = acceptedByDecision.get(item.id)
+        ?? (committed
+          ? {
+              id: committed.id,
+              acceptance_note: committed.acceptance_note,
+              latest_note: null,
+              note_count: 0,
+            }
+          : undefined)
       if (acceptedForDecision) {
         const trimmedNote = (acceptedForDecision.acceptance_note || '').trim()
         const latestFollowOn = (acceptedForDecision.latest_note || '').trim()
@@ -763,16 +1012,17 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
         }
       }
 
-      // Derive execution status
-      let executionStatus: ExecutionMatchStatus
-      if (matched.length > 0) {
-        const hasExplicit = matched.some(m => m.match_method === 'explicit_link')
-        executionStatus = hasExplicit ? 'executed' : 'possible_match'
-      } else if (daysSinceDecision !== null && daysSinceDecision > UNMATCHED_THRESHOLD_DAYS) {
-        executionStatus = 'unmatched'
-      } else {
-        executionStatus = 'pending'
-      }
+      // Derive execution status. The rule, and why `pending` beats
+      // `unmatched` for a waiting commitment, is in committed-trade-execution.
+      const executionStatus: ExecutionMatchStatus = deriveExecutionStatus({
+        matchedCount: matched.length,
+        hasStrongMatch: matched.some(
+          m => m.match_method === 'explicit_link' || m.match_method === 'committed_trade',
+        ),
+        hasCommittedTrade: !!committed,
+        daysSinceDecision,
+        unmatchedThresholdDays: UNMATCHED_THRESHOLD_DAYS,
+      })
 
       const firstLag = matched.length > 0 ? matched[0].lag_days : null
 
@@ -909,6 +1159,7 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
         owner_name: (item as any).origin_metadata?.pilot_seed ? 'Pilot' : formatUserName(item.created_by_user),
         approver_name: formatUserName(item.approved_by_user),
         execution_status: executionStatus,
+        committed_execution_status: committed?.execution_status ?? null,
         matched_executions: matched,
         execution_lag_days: firstLag,
         days_since_decision: daysSinceDecision,
@@ -1157,7 +1408,7 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
     const deduped = dropIdeaRowsSupersededByRequest(withBatches, passedData ?? [])
 
     return [...deduped, ...discretionaryRows, ...passedRows]
-  }, [decisionData, eventData, passedData, rationalesQuery.data, pricesQuery.data, snapshotsQuery.data, acceptedTradesQuery.data, outcomesPayloadQuery.data?.acceptedTrades])
+  }, [decisionData, eventData, passedData, rationalesQuery.data, pricesQuery.data, snapshotsQuery.data, acceptedTradesQuery.data, committedByDecision, outcomesPayloadQuery.data?.acceptedTrades])
 
   /*
    * Has this decision actually been reviewed?

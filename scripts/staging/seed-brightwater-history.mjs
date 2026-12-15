@@ -630,6 +630,19 @@ const VOCAB = {
    * `scenarios`, so the vocabulary is enforced by the SCENARIO_ID lookup
    * failing loudly rather than by a value check here. */
   analyst_price_targets: { timeframe_type: ['preset', 'custom'] },
+  /* DELIBERATELY NARROWER THAN THE SERVICE'S TYPE.
+   *
+   * `decision-snapshot-service.ts` declares SnapshotType as
+   * approval | rejection | cancellation | DEFERRAL, and the table's CHECK
+   * permits only the first three. A deferral snapshot is rejected by the
+   * database, so the type is wrong and the constraint is right; the seeder
+   * follows the constraint. Listed at all because the page looks for
+   * snapshot_type = 'approval' exactly -- a near-miss writes a row that
+   * satisfies the CHECK and is never read. */
+  decision_price_snapshots: {
+    snapshot_type: ['approval', 'rejection', 'cancellation'],
+    price_source: ['db_cached', 'live_quote', 'manual', 'backfill'],
+  },
   trade_queue_items: {
     action: ['buy', 'sell', 'trim', 'add'],
     /* DELIBERATELY NARROWER THAN THE ENUM.
@@ -1432,6 +1445,8 @@ const ideaRows = []
 const thesisRows = []
 const askRows = []
 const tradeRows = []
+/* Approval-time price snapshots. See where they are built, below. */
+const snapshotRows = []
 /* The second half of the circular link between a request and its trade. */
 const backlinks = []
 const reviewRows = []
@@ -1621,6 +1636,16 @@ for (const c of CASES) {
     action: t.action,
     source: 'inbox',
     decision_request_id: askId,
+    /* BOTH links, as the real approval path sets both.
+     *
+     * This row carried only `decision_request_id`, and the idea was reachable
+     * only by going through the request. Every production accepted_trade has
+     * `trade_queue_item_id` set as well, and Outcomes' accepted-trades lookup
+     * matches on that column -- so the seeded corpus was invisible to it, and
+     * sixteen executed decisions read "No matching trade found" with a red
+     * CRITICAL banner over them. Setting one link and not the other is a
+     * shape the application never produces, so the fixture should not either. */
+    trade_queue_item_id: ideaId,
     // target_weight is the weight the position ACTUALLY carries now, so the
     // Trade Book reconciles against the holdings snapshot by construction.
     target_weight: Number(pos.weight_pct),
@@ -1651,6 +1676,40 @@ for (const c of CASES) {
     updated_at: at(Math.min(t.day + 1, 45), `trade-u-${c.key}`, 9),
     last_activity_at: at(Math.min(t.day + 1, 45), `trade-a-${c.key}`, 9),
     ...(c.corrects ? { corrects_accepted_trade_id: sid('trade', c.corrects) } : {}),
+  })
+
+  /* ── The price the PM was looking at when they approved ────────────────
+   *
+   * `decision_price_snapshots` is what Outcomes measures a decision against:
+   * no approval snapshot, no `move_since_decision_pct`, and the RETURN column
+   * reads "—" on every row. Nothing wrote one, so the whole simulated book had
+   * sixteen executed decisions and not one measurable outcome.
+   *
+   * The price is the stored close as of the APPROVAL day, not the trade day --
+   * the two differ by the execution lag, and that gap is the delay cost, which
+   * is a separate number the page reports separately. `snapshot_at` is the
+   * approval timestamp rather than now(): the column's default is now(), and a
+   * row written today carrying a price seen in October looks fresh while being
+   * months stale. That is how a four-month-old mark once reported +35.8% on a
+   * twenty-minute-old decision.
+   *
+   * `price_source: 'backfill'` is the honest label. The service's own
+   * vocabulary has it, and these were not captured at the moment of approval
+   * by the approval path -- they are reconstructed from the dated close. */
+  const apx = closeAsOf(c.symbol, dateOf(rec.decision_day))
+  if (!apx) fail(`${c.key}: no close available for ${c.symbol} on approval day ${dateOf(rec.decision_day)}`)
+  snapshotRows.push({
+    _as: rec.decided_by,
+    id: sid('dsnap', c.key),
+    trade_queue_item_id: ideaId,
+    asset_id: asset.id,
+    portfolio_id: PORTFOLIO,
+    snapshot_type: 'approval',
+    snapshot_price: apx.price,
+    snapshot_at: at(rec.decision_day, `appr-${c.key}`),
+    price_source: 'backfill',
+    created_by: WHO[rec.decided_by],
+    created_at: at(rec.decision_day, `appr-${c.key}`),
   })
 
   if (!c.review) continue
@@ -1702,6 +1761,11 @@ await put('trade_queue_items', ideaRows)
 await putChild('trade_idea_theses', thesisRows, 'trade_queue_item_id')
 await putChild('decision_requests', askRows, 'trade_queue_item_id')
 await put('accepted_trades', tradeRows, { service: true })
+/* Written as the deciding seat, not service_role: the INSERT policy requires
+ * `user_is_portfolio_member(tqi.portfolio_id)`, so going through the seat
+ * proves the PM can actually record an approval snapshot rather than proving
+ * that service_role can bypass the check. */
+await putChild('decision_price_snapshots', snapshotRows, 'trade_queue_item_id')
 
 /* Now that the trades exist, close the loop back to the requests that
  * authorised them. service_role because the FK is the only thing being set
