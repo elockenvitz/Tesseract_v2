@@ -66,10 +66,15 @@ export type ResultDirection = 'positive' | 'negative' | 'neutral'
 /**
  * How a decision relates to actual portfolio actions:
  *
- * - executed:       Matched to a trade event via explicit link or confident fuzzy match
- * - pending:        Approved but no matching execution found yet (within reasonable window)
+ * - executed:       Execution is evidenced, either by a trade event (explicit
+ *                   link) or by the committed trade reporting completion.
+ * - pending:        Approved, and no execution is evidenced yet. Also where a
+ *                   trade IS committed but its execution has not completed --
+ *                   see `committed_execution_status`. A commitment awaiting
+ *                   execution is not an accountability failure, however old.
  * - possible_match: Fuzzy match found but low confidence — needs review
- * - unmatched:      Approved and past the expected execution window with no match
+ * - unmatched:      Approved, past the expected window, with NO execution
+ *                   evidence and NO committed trade. Nothing was done.
  * - not_applicable: Decision was rejected or cancelled — execution not expected
  */
 export type ExecutionMatchStatus =
@@ -92,8 +97,22 @@ export interface MatchedExecution {
   weight_delta: number | null
   asset_symbol?: string
   portfolio_name?: string
-  /** How the match was found */
-  match_method: 'explicit_link' | 'fuzzy_match'
+  /**
+   * How the match was found.
+   *
+   * - explicit_link:   a `portfolio_trade_events` row names this decision.
+   * - fuzzy_match:     a position change in the same portfolio and name, in
+   *                    the right direction and window, with nothing naming it.
+   * - committed_trade: the committed trade itself reports completed execution
+   *                    (`accepted_trades.execution_status = 'complete'` with an
+   *                    `execution_completed_at`). This is the product's own
+   *                    record of the execution, not a position diff, so it is
+   *                    at least as strong as an explicit link -- but it says
+   *                    nothing about the BOOK, which is what a trade event
+   *                    measures. A `committed_trade` match therefore carries
+   *                    no before/after position values and no execution price.
+   */
+  match_method: 'explicit_link' | 'fuzzy_match' | 'committed_trade'
   /** Rationale status on the trade event, if any */
   rationale_status?: string | null
   /** Has structured rationale been captured? */
@@ -162,6 +181,18 @@ export interface AccountabilityRow {
 
   /** Deferred until date (passed-deferred decisions) */
   deferred_until: string | null
+
+  /**
+   * The committed trade's own execution state, where one was committed.
+   *
+   * `accepted_trades` is the only committed trade in this product; its
+   * `execution_status` is the product's own record of whether that commitment
+   * was carried out. Null means no trade was committed against this decision
+   * at all -- which is a different thing from one committed and not yet done,
+   * and the surface must not merge the two. Decided, committed and executed
+   * are three states, and only the third is an outcome.
+   */
+  committed_execution_status?: string | null
 
   /** Asset */
   asset_id: string | null
