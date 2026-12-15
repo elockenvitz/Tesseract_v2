@@ -1384,7 +1384,6 @@ Call each record what the product calls it:
 - note is "Note"
 - contribution is "Thesis"
 - price_target is "Target"
-- valuation_scenario is "Case" (Bull / Base / Bear), and its probability_pct is "weight"
 - portfolio is "Portfolio"
 - theme is "Theme"
 - recommendation is "Recommendation"
@@ -1400,9 +1399,9 @@ Figures:
 - Write a change with its sign: +4.2%, -180bps. Write a level without one: 4.2%, 18.5x.
 - Keep the unit you were given. Do not convert, round further or rescale a figure from a record.
 - Never write a number that is not in a record or derivable from one in a stated step.
+- A probability-weighted value comes from the valuation_weighted field. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.
+- Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in probability_pct; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.
 - Write a company as its ticker in the form $AAPL so the reader can open it.
-- A probability-weighted case value comes from `valuation_weighted`. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.
-- Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in `probability_pct`; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.
 
 Tables:
 - Use a table only to compare three or more objects on the same attributes. Two objects are a sentence.
