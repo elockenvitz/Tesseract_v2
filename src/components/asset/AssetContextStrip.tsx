@@ -179,12 +179,26 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
   const target = ws?.target ?? null
   const basis = ws?.targetBasis ?? null
   const upside = target != null && price != null && price > 0 ? (target - price) / price : null
+  /*
+   * No branch says "firm target".
+   *
+   * Only a complete, weighted set of cases is the firm's established view, and
+   * that branch says so by naming the blend. A lone case is one analyst's
+   * target for one scenario; calling it the firm's is the original defect with
+   * a smaller denominator.
+   */
   const targetSub =
     basis?.kind === 'probability_weighted'
       ? `weighted across ${basis.caseCount} cases`
       : basis?.kind === 'one_of_many'
-        ? `${basis.caseName ?? 'one case'} of ${basis.caseCount}`
-        : 'firm target'
+        ? `${basis.caseName ?? 'one case'} of ${basis.caseCount}, unweighted`
+        : basis?.kind === 'single'
+          ? `${basis.caseName ?? 'one case'} only, not weighted`
+          /* No basis means the hook could not say what the number is. The old
+             code fell through to "firm target" here, attributing an
+             unattributable figure to the whole firm. Nothing is the honest
+             sub-label, and the cell renders without one. */
+          : null
 
   // ── Exposure, attributed to a specific book ───────────────────────────────
   const positions = ws?.positions ?? []
@@ -273,7 +287,7 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
                 </span>
               )}
             </div>
-            <div className={SUB_C}>{targetSub}</div>
+            {targetSub ? <div className={SUB_C}>{targetSub}</div> : null}
           </>
         ) : (
           <>

@@ -380,8 +380,18 @@ export function useAssetWorkspace(
              never named HERE, so every rung arrived `probability: null` and
              the Overview could only ever draw a bear and a bull. One column
              on a select this hook already issues: no new request, no
-             waterfall. See `lib/asset-workspace/valuation`. */
-          .select('id, asset_id, price, probability, is_official, created_at, updated_at, target_date, is_rolling, timeframe, timeframe_type, scenarios(name), assets(id, symbol, company_name)')
+             waterfall. See `lib/asset-workspace/valuation`.
+
+             `scenario_id` and `user_id` are what make the de-duplication in
+             `selectCurrentLadders` and `selectPublishedTarget` actually run.
+             Both key one rung per `scenario_id`; neither column was named
+             here, so every row fell back to `row:<id>` and keyed to itself --
+             the collapse was a no-op on this surface. $AMZN therefore drew
+             FOUR rungs for three cases, because a stale official Bear from
+             the PM's 2025 coverage sat beside the analyst's current one.
+             Without `user_id` the header also cannot say how many people have
+             published against the name. */
+          .select('id, asset_id, scenario_id, user_id, price, probability, is_official, created_at, updated_at, target_date, is_rolling, timeframe, timeframe_type, scenarios(name), assets(id, symbol, company_name)')
           .eq('organization_id', currentOrgId!)
           .eq('asset_id', assetId!),
         /*

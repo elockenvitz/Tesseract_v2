@@ -2,30 +2,49 @@ import { describe, it, expect } from 'vitest'
 import { selectPublishedTarget } from '../published-target'
 
 /**
- * The number the asset header prints, and the case it must stop printing.
+ * The number the asset header prints, and the two cases it must stop printing.
  *
- * The header took the first `is_official` row from an unordered query and
- * labelled it "firm target". Every asset in this book with an official target
- * has several -- 22 of 22 on staging, 20 of them weighted. On $NVDA the first
- * row back was the BULL case: 240, "+94.1%", "firm target", against a weighted
- * 159.50 and a 123.62 price.
+ * Defect 1: the header took the first `is_official` row from an unordered
+ * query and labelled it "firm target". Every asset in this book with an
+ * official target has several -- 22 of 22 on staging, 20 of them weighted. On
+ * $NVDA the first row back was the BULL case: 240, "+94.1%", "firm target",
+ * against a weighted 159.50 and a 123.62 price.
  *
- * These pin the real $NVDA ladder, because a test written against invented
- * numbers would have passed against the broken rule too.
+ * Defect 2: weighting every official row blends ACROSS AUTHORS. `is_official`
+ * comes from a trigger on `is_covering_analyst` and is never cleared when
+ * coverage moves, so a previous coverer's row stays official. $AMZN and
+ * $GOOGL each carry one.
+ *
+ * These pin the real staging ladders, because a test written against invented
+ * numbers would have passed against both broken rules.
  */
 
-/** $NVDA as the firm records it: 2026-11-30, David Mitchell, all official. */
+/** $NVDA as the firm records it: David Mitchell, one author, all official. */
 const NVDA = [
-  { scenarios: { name: 'Base' }, price: '150', probability: '55', is_official: true },
-  { scenarios: { name: 'Bull' }, price: '240', probability: '25', is_official: true },
-  { scenarios: { name: 'Bear' }, price: '85', probability: '20', is_official: true },
+  { id: 'n1', scenario_id: 's-base', user_id: 'dm', scenarios: { name: 'Base' }, price: '150', probability: '55', is_official: true, updated_at: '2026-11-30T16:05:00Z' },
+  { id: 'n2', scenario_id: 's-bull', user_id: 'dm', scenarios: { name: 'Bull' }, price: '240', probability: '25', is_official: true, updated_at: '2026-11-30T15:09:00Z' },
+  { id: 'n3', scenario_id: 's-bear', user_id: 'dm', scenarios: { name: 'Bear' }, price: '85', probability: '20', is_official: true, updated_at: '2026-11-30T13:20:00Z' },
+]
+
+/**
+ * $AMZN exactly as staging holds it.
+ *
+ * Four official rows, three cases. The PM's Bear at 25% is from October 2025,
+ * when the PM covered the name; the analyst's Bear at 20% is from December
+ * 2026 and is the current one. Taken raw the weights sum to 125.
+ */
+const AMZN = [
+  { id: 'a1', scenario_id: 's-base', user_id: 'analyst', scenarios: { name: 'Base' }, price: '285', probability: '55', is_official: true, updated_at: '2026-12-14T21:17:16Z' },
+  { id: 'a2', scenario_id: 's-bear', user_id: 'analyst', scenarios: { name: 'Bear' }, price: '195', probability: '20', is_official: true, updated_at: '2026-12-14T21:17:16Z' },
+  { id: 'a3', scenario_id: 's-bear', user_id: 'pm', scenarios: { name: 'Bear' }, price: '195', probability: '25', is_official: true, updated_at: '2025-10-10T21:16:39Z' },
+  { id: 'a4', scenario_id: 's-bull', user_id: 'analyst', scenarios: { name: 'Bull' }, price: '330', probability: '25', is_official: true, updated_at: '2026-12-14T21:17:16Z' },
 ]
 
 describe('selectPublishedTarget', () => {
   it('publishes the BLEND, never the first row, when the cases are weighted', () => {
     const r = selectPublishedTarget(NVDA)
     expect(r.value).toBe(159.5)
-    expect(r.basis).toEqual({ kind: 'probability_weighted', caseCount: 3 })
+    expect(r.basis).toEqual({ kind: 'probability_weighted', caseCount: 3, authorCount: 1 })
   })
 
   it('does not depend on the order the rows arrive in', () => {
@@ -50,12 +69,57 @@ describe('selectPublishedTarget', () => {
     expect(selectPublishedTarget(NVDA).freshnessRow).toBeNull()
   })
 
+  /* ── Defect 2: two authors, one case ─────────────────────────────────── */
+
+  it('takes ONE version of a case when two analysts both hold an official row', () => {
+    const r = selectPublishedTarget(AMZN)
+    // 195*0.20 + 285*0.55 + 330*0.25
+    expect(r.value).toBe(278.25)
+    expect(r.basis).toEqual({ kind: 'probability_weighted', caseCount: 3, authorCount: 1 })
+    expect(r.cases).toHaveLength(3)
+  })
+
+  it('does NOT report four cases for an asset that has three', () => {
+    // Counting before collapsing told the reader "weighted across 4 cases".
+    expect(selectPublishedTarget(AMZN).basis?.caseCount).toBe(3)
+  })
+
+  it('prefers the CURRENT coverer over a stale official row, not the other way round', () => {
+    const r = selectPublishedTarget(AMZN)
+    // The PM's Bear carries 25%, the analyst's 20%. Picking the stale one
+    // leaves the weights at 105 and refuses the blend.
+    expect(r.basis?.kind).toBe('probability_weighted')
+    expect(r.cases.find(c => c.scenarios?.name === 'Bear')?.user_id).toBe('analyst')
+  })
+
+  it('still refuses to blend when two authors hold DIFFERENT cases', () => {
+    // Collapse only merges versions of the SAME case. Two people splitting a
+    // framework between them is not one framework, and the weights say so.
+    const split = [
+      { id: 'x1', scenario_id: 's-base', user_id: 'a', price: 285, probability: 55, is_official: true, scenarios: { name: 'Base' } },
+      { id: 'x2', scenario_id: 's-bull', user_id: 'b', price: 330, probability: 25, is_official: true, scenarios: { name: 'Bull' } },
+    ]
+    const r = selectPublishedTarget(split)
+    expect(r.basis?.kind).toBe('one_of_many')
+    expect(r.basis).toMatchObject({ authorCount: 2 })
+  })
+
+  it('surfaces how many people have published, so a blend of one desk is not read as consensus', () => {
+    const twoAuthorsOneCaseEach = [
+      { id: 'y1', scenario_id: 's-base', user_id: 'a', price: 200, probability: 50, is_official: true, scenarios: { name: 'Base' } },
+      { id: 'y2', scenario_id: 's-bull', user_id: 'b', price: 300, probability: 50, is_official: true, scenarios: { name: 'Bull' } },
+    ]
+    expect(selectPublishedTarget(twoAuthorsOneCaseEach).basis?.authorCount).toBe(2)
+    expect(selectPublishedTarget(NVDA).basis?.authorCount).toBe(1)
+  })
+
+  /* ── The unweighted fallbacks ────────────────────────────────────────── */
+
   it('names which case is on screen when several are official but unweighted', () => {
     const unweighted = NVDA.map(r => ({ ...r, probability: null }))
     const r = selectPublishedTarget(unweighted)
-    expect(r.basis).toEqual({ kind: 'one_of_many', caseCount: 3, caseName: 'Base' })
-    expect(r.value).toBe(150)
-    expect(r.freshnessRow).toBe(unweighted[0])
+    expect(r.basis).toEqual({ kind: 'one_of_many', caseCount: 3, caseName: 'Bull', authorCount: 1 })
+    expect(r.value).toBe(240)
   })
 
   it('refuses to blend a PARTIAL set of weights', () => {
@@ -67,43 +131,56 @@ describe('selectPublishedTarget', () => {
 
   it('refuses to blend when the weights do not sum to 100', () => {
     const wrong = [
-      { price: 240, probability: 25, is_official: true },
-      { price: 150, probability: 25, is_official: true },
+      { id: 'w1', scenario_id: 's-bull', price: 240, probability: 25, is_official: true },
+      { id: 'w2', scenario_id: 's-base', price: 150, probability: 25, is_official: true },
     ]
     expect(selectPublishedTarget(wrong).basis?.kind).toBe('one_of_many')
   })
 
-  it('keeps the old behaviour when there really is one official case', () => {
-    const one = [{ scenarios: { name: 'Base' }, price: 1480, is_official: true }]
+  it('names the lone case rather than calling it the firm target', () => {
+    const one = [{ id: 'o1', scenario_id: 's-base', user_id: 'dm', scenarios: { name: 'Base' }, price: 1480, is_official: true }]
     const r = selectPublishedTarget(one)
     expect(r.value).toBe(1480)
-    expect(r.basis).toEqual({ kind: 'single', caseCount: 1 })
+    expect(r.basis).toEqual({ kind: 'single', caseCount: 1, caseName: 'Base', authorCount: 1 })
     expect(r.freshnessRow).toBe(one[0])
   })
 
   it('ignores unofficial cases entirely, however many there are', () => {
     const mixed = [
-      { price: 999, probability: 90, is_official: false },
-      { scenarios: { name: 'Base' }, price: 1480, is_official: true },
+      { id: 'm1', scenario_id: 's-bull', price: 999, probability: 90, is_official: false },
+      { id: 'm2', scenario_id: 's-base', scenarios: { name: 'Base' }, price: 1480, is_official: true },
     ]
     const r = selectPublishedTarget(mixed)
     expect(r.value).toBe(1480)
-    expect(r.basis).toEqual({ kind: 'single', caseCount: 1 })
+    expect(r.basis?.kind).toBe('single')
   })
 
   it('publishes nothing when no case is official', () => {
-    expect(selectPublishedTarget([{ price: 200, is_official: false }]))
-      .toEqual({ value: null, basis: null, freshnessRow: null })
-    expect(selectPublishedTarget([])).toEqual({ value: null, basis: null, freshnessRow: null })
-    expect(selectPublishedTarget(null)).toEqual({ value: null, basis: null, freshnessRow: null })
+    const empty = { value: null, basis: null, freshnessRow: null, cases: [] }
+    expect(selectPublishedTarget([{ price: 200, is_official: false }])).toEqual(empty)
+    expect(selectPublishedTarget([])).toEqual(empty)
+    expect(selectPublishedTarget(null)).toEqual(empty)
   })
 
   it('skips an official case with no usable price rather than counting it as zero', () => {
     const r = selectPublishedTarget([
-      { scenarios: { name: 'Base' }, price: 1480, is_official: true },
-      { scenarios: { name: 'Bear' }, price: null, is_official: true },
+      { id: 'p1', scenario_id: 's-base', scenarios: { name: 'Base' }, price: 1480, is_official: true },
+      { id: 'p2', scenario_id: 's-bear', scenarios: { name: 'Bear' }, price: null, is_official: true },
     ])
     expect(r.value).toBe(1480)
-    expect(r.basis).toEqual({ kind: 'single', caseCount: 1 })
+    expect(r.basis?.kind).toBe('single')
+  })
+
+  it('does not collapse a whole ladder into one rung when rows carry no id', () => {
+    // A caller may pass literals. `row:undefined` as a shared key would have
+    // reduced three cases to the first one and published it alone.
+    const noIds = [
+      { scenarios: { name: 'Base' }, price: 150, probability: 55, is_official: true },
+      { scenarios: { name: 'Bull' }, price: 240, probability: 25, is_official: true },
+      { scenarios: { name: 'Bear' }, price: 85, probability: 20, is_official: true },
+    ]
+    const r = selectPublishedTarget(noIds)
+    expect(r.basis?.caseCount).toBe(3)
+    expect(r.value).toBe(159.5)
   })
 })

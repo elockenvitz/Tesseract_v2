@@ -116,8 +116,16 @@ function rank(name: string): number {
  *
  * Total: `id` is unique, so no two rows compare equal and the winner never
  * depends on the order the rows arrived in.
+ *
+ * Exported because `asset-workspace/published-target` needs the SAME
+ * precedence to decide which of two authors' versions of one case counts.
+ * Two analysts can each hold an official row against the same `scenario_id`
+ * -- `is_official` is set by a trigger from `is_covering_analyst`, and it is
+ * never cleared when coverage moves, so a previous coverer's row stays
+ * official forever. Restating this ordering there would let the ladder and
+ * the header disagree about whose Bear case is the current one.
  */
-function supersedes(a: TargetRow, b: TargetRow): boolean {
+export function supersedes(a: TargetRow, b: TargetRow): boolean {
   const ao = a.is_official === true
   const bo = b.is_official === true
   if (ao !== bo) return ao
