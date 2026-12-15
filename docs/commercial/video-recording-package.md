@@ -1,0 +1,371 @@
+# Commercial video recording package
+
+Six videos. Everything below is **staging** (`pdajkwtrrjcqnjsyvyqt`), never
+production (`wfcebeagznzgeuyysbnt`).
+
+Read `docs/recording-the-demo.md` first for the environment, the seats and the
+readiness gate. This file is the shot list: what to open, what to click, what
+to say, and what will be on screen when you do.
+
+Every record named here was read from the staging database on **2026-12-15**
+and is listed with the figure it will render. If a number on screen does not
+match the number here, stop and find out why before you keep filming. A demo
+that narrates a figure the screen contradicts is worse than no demo.
+
+---
+
+## Corpus, as verified on 2026-12-15
+
+| | |
+|---|---|
+| Portfolio | Brightwater Global Equity, 20 positions, **$237.2m** market value |
+| Decision requests | 21 — 3 pending, 14 accepted, 2 accepted with modification, 1 deferred, 1 rejected |
+| Committed trades | 16, all `execution_status = complete`, all linked to a decision |
+| Decision reviews | 18 |
+| Research | `asset_contributions` 128 rows across 20 names; `asset_notes` 156 |
+| Ideas | 36 `trade_queue_items` across idea / discussing / deciding / executed / rejected / cancelled |
+
+### Correction to `recording-the-demo.md`
+
+That file says eight names carry "a thesis, a where-different and a risks
+section" on `assets.thesis`. **`assets.thesis` is empty on all 38 rows.**
+Research moved to the subject layer: `asset_contributions`, strongest on LLY
+and CAT (8 contributions each), then NVDA, NFLX, AAPL, META, MSFT, TSM (7
+each). Film the research from the Asset Page research surface, not from a
+thesis field that will render blank.
+
+### The three pending recommendations
+
+| Asset | Action | Raised | By |
+|---|---|---|---|
+| AMZN | buy | 2026-12-14 | Analyst (David Mitchell) |
+| META | add | 2026-12-10 | Analyst |
+| NVDA | add | 2026-12-01 | Analyst |
+
+### Decided, with the decision recorded
+
+| Asset | Outcome | Raised |
+|---|---|---|
+| UNH | accepted with modification — "reduce by half" | 2026-12-07 |
+| V | accepted with modification | 2026-11-03 |
+| DE | deferred | 2026-11-19 |
+| MSFT | rejected | 2026-11-09 |
+| ASML, CAT, LIN, SHW, AAPL, HD, TSM, JPM, COST, GOOGL ×2, LLY, PG, AMZN | accepted | Oct–Dec 2026 |
+
+MSFT, DE and UNH are the three worth filming: a refusal, a deferral and a
+modification are what distinguish a decision record from a trade blotter.
+
+### Concentration, calculated
+
+Top ten weights, from stored closes on the snapshot date:
+
+| MSFT | AAPL | NVDA | GOOGL | AMZN | LLY | V | JPM | META | AVGO |
+|---|---|---|---|---|---|---|---|---|---|
+| 9.32% | 7.77% | 7.24% | 6.87% | 6.84% | 6.27% | 5.26% | 5.11% | 5.07% | 4.78% |
+
+**Technology, by GICS sector: 36.89%** (MSFT, AAPL, NVDA, AVGO, TSM, ASML).
+That is a calculated exposure: it is the sum of recorded weights under a
+recorded classification, and Tesseract can show the arithmetic.
+
+**AI capital expenditure is not a sector.** NVDA, AVGO, TSM and ASML sell into
+it; MSFT, GOOGL, META and AMZN fund it. Those eight sit in four different GICS
+sectors and total **52.6%** of the book. That is an *inferred* common-factor
+exposure: a judgement about what the names have in common, not a figure the
+data states. Video 3 turns on the product saying which of the two it is
+giving you.
+
+---
+
+## Video 1 — The record of a decision
+
+**Audience.** CIO or Head of Research at a 5 to 50 person fundamental shop.
+
+**Value proposition.** Your decisions already happen. They are just not
+recorded as decisions, so the firm cannot learn from them. This is what it
+looks like when they are.
+
+**Account.** PM seat, Emily Thompson.
+
+**Entry point.** Dashboard, then the Outcomes tab.
+
+**Records.** The MSFT trim, rejected 2026-11-09. The DE initiation, deferred
+2026-11-19. The UNH trim, accepted with modification 2026-12-07.
+
+**Interactions.**
+1. Open Outcomes. Let the banner and the table render.
+2. Open the MSFT row. Show the recommendation as submitted, the rejection, and
+   the reason.
+3. Open DE. Show DEFERRED and the date it defers until.
+4. Open UNH. Show the modification: the analyst asked to trim, the decision
+   was to reduce by half.
+
+**Narration.**
+> Three decisions. One was refused, one was postponed, one was taken
+> differently from how it was proposed. None of them produced a trade that
+> matches what was recommended, and that is exactly the point. A blotter
+> records fills. This records judgement: what was asked, what was decided, who
+> decided it, and why. The refusal is a decision. The deferral is a decision.
+> In most firms they leave no trace at all.
+
+**Duration.** 75 to 90 seconds.
+
+**On screen.** The Outcomes table with REVIEWED and MONITORING rows, plus
+DEFERRED on DE, WITHDRAWN on CRM and REJECTED on MSFT.
+
+**Known limitations.**
+- The P&L and RETURN columns read `—` on committed-trade matches. A committed
+  trade carries no execution price, so the product leaves the cell blank
+  rather than printing a number it cannot source. Say so if it is noticed; do
+  not linger on those columns.
+- Until the fix in this session's Outcomes change deploys, a row badged
+  REVIEWED may also say "This decision has no recorded reasoning". Check that
+  the row you open does not, or film after the deploy.
+
+---
+
+## Video 2 — A recommendation, and the decision on it
+
+**Audience.** PM who currently receives recommendations by email or chat.
+
+**Value proposition.** The reasoning is frozen at the moment it was submitted,
+so what you read in a year is what the analyst actually said, not what the
+note says today.
+
+**Account.** PM seat.
+
+**Entry point.** Dashboard, "Awaiting decision" filter.
+
+**Records.** The NVDA add, raised 2026-12-01 by the analyst. Its rationale
+opens: "Add to NVDA on the drawdown, and I want to be explicit that my
+conviction..."
+
+**Interactions.**
+1. Dashboard, filter to Awaiting decision. Three items: AMZN, META, NVDA.
+2. Open NVDA. Read the submitted rationale on screen.
+3. Show the asset context beside it: the weight, the case ladder, the
+   open work.
+4. Do **not** approve it on camera unless you want the record to change. If you
+   do approve, say that the approval is being recorded.
+
+**Narration.**
+> Three recommendations are waiting on me. This one is an add to NVDA, raised
+> on the first of December, and the analyst was explicit about where his
+> conviction comes from. When I decide, that text is frozen. It is no longer
+> the analyst's working note that he can revise. It is the record of what was
+> put in front of me, and what I knew at the time.
+
+**Duration.** 60 to 75 seconds.
+
+**On screen.** Three pending items; the NVDA request with its rationale, its
+author and its date.
+
+**Known limitations.** Approving changes staging data. Re-run the seed before
+the next take.
+
+---
+
+## Video 3 — Where the book is actually concentrated
+
+**Audience.** PM or risk-aware CIO.
+
+**Value proposition.** The product distinguishes a concentration it can
+calculate from one it can only infer, and tells you which you are looking at.
+
+**Account.** PM seat.
+
+**Entry point.** ACT AI panel, portfolio context.
+
+**Records.** The 20 positions above. Technology 36.89% calculated; the
+eight-name AI complex 52.6% inferred.
+
+**Interactions.**
+1. Open ACT AI from the portfolio.
+2. Ask: *"What are my largest exposures, and where is this book concentrated?"*
+3. Read the answer on screen. It should give the weights and the sector total
+   from the recorded data.
+4. Ask the follow-up: *"How much of the book depends on AI capital
+   expenditure?"*
+5. Read that answer. It must present the eight-name figure as a judgement
+   about what the names have in common, not as a recorded classification.
+
+**Narration.**
+> Thirty-seven per cent technology, and it can show me the arithmetic: these
+> six positions, these weights, this classification. Then I ask the question
+> that actually worries me, which is how much of the book is one bet on AI
+> capital expenditure. Fifty-two per cent, across four different sectors. And
+> notice what it does: it tells me the first number is calculated and the
+> second is a judgement. It does not dress an opinion up as a measurement.
+
+**Duration.** 90 to 110 seconds.
+
+**On screen.** The ACT AI panel with two answers and their citations.
+
+**Known limitations.**
+- **Verify both answers before filming.** This is the one video whose claim is
+  about what the model says, so the script is only valid if the deployed
+  answer matches it. Spend two of the month's requests checking.
+- Do **not** ask ACT AI for portfolio P&L. The portfolio context carries
+  weights but no cost basis and it will correctly decline.
+- Brightwater's AI budget is $2 and 40 requests a month, with about 28 left as
+  of 2026-12-13. This video is the most expensive of the six.
+
+---
+
+## Video 4 — The firm's valuation, not the best case
+
+**Audience.** CIO, and anyone who has been handed a bull case as a target.
+
+**Value proposition.** A price target that says what it is: a blend of the
+firm's own cases at the firm's own weights, or one case named as one case.
+
+**Account.** PM seat.
+
+**Entry point.** Asset Page for NVDA, then AMZN.
+
+**Records.** NVDA: Base 150 at 55%, Bull 240 at 25%, Bear 85 at 20%, all
+official, all by the covering analyst. Weighted value **159.50**. AMZN: Bear
+195 at 20%, Base 285 at 55%, Bull 330 at 25% after the stale 2025 row is
+superseded. Weighted value **278.25**.
+
+**Interactions.**
+1. Open NVDA's Asset Page. Point at the header: the target and the sub-label
+   `weighted across 3 cases`.
+2. Open the case ladder and show the three cases and their weights.
+3. Open AMZN and show the same.
+
+**Narration.**
+> A hundred and fifty-nine fifty, and underneath it: weighted across three
+> cases. Not the bull case. The firm records a bear at eighty-five, a base at
+> a hundred and fifty and a bull at two forty, with weights that sum to a
+> hundred, and this is what those three add up to. The bull case is on this
+> screen too, where it belongs, labelled as one case out of three. Across this
+> book the bull case sits an average of a hundred and thirty dollars above the
+> weighted value. Publishing it as the firm's number is how a research process
+> talks itself into a position.
+
+**Duration.** 70 to 85 seconds.
+
+**On screen.** The Asset Page header with the weighted figure and its
+sub-label; the case ladder.
+
+**Known limitations.**
+- **Blocked until PR #600 deploys.** Before it, the header reads `$240`,
+  `+94.1%`, `firm target` on NVDA. Filming this before the deploy would film
+  the defect.
+- NVDA's FIRM RATING cell reads "No rating yet" from the PM seat, and the
+  company description is empty. Frame to avoid them or record from the analyst
+  seat, where coverage fills them.
+
+---
+
+## Video 5 — Adding a security nobody seeded
+
+**Audience.** Anyone who has watched a product refuse to let them type a
+ticker.
+
+**Value proposition.** The universe is not a fixed list. If a security is
+missing, you add it, and you do not lose the idea you were writing.
+
+**Account.** PM seat.
+
+**Entry point.** Capture an idea, Trade Idea.
+
+**Records.** ANT — Anthropic, PBC Class A, Nasdaq Global Select,
+listed 2026-11-19. Deliberately absent from both universes.
+
+**Interactions.**
+1. Open Capture an idea, switch to Trade Idea.
+2. Type the rationale FIRST, so the audience sees it on screen before the
+   asset is chosen.
+3. Type `ANT` in the asset field. The dropdown says ANT is not in Tesseract
+   yet.
+4. Click Add ANT. Enter "Anthropic, PBC" and "NASDAQ".
+5. Show that the rationale is still there, untouched.
+6. Submit the idea.
+
+**Narration.**
+> I want to raise an idea on Anthropic, which listed last month. I write the
+> reasoning first. Then I type the ticker, and Tesseract does not have it,
+> because nobody has loaded it. So I add it. Name, exchange, done, and it is
+> marked provisional: no price, no sector, no metrics, because nothing has
+> verified any of that yet. What it is not is a dead end. The reasoning I
+> typed is still on the screen, and I carry on with the idea I came here to
+> record.
+
+**Duration.** 60 to 75 seconds.
+
+**On screen.** The capture form with the rationale preserved; the dropdown's
+"Not in Tesseract yet"; the provisional registration; the idea landing in the
+pipeline.
+
+**Known limitations.**
+- **Blocked until the ANT change deploys AND the migration is applied to
+  staging.** Both are required: the UI without the function cannot register,
+  and the function without the UI has no caller.
+- The PM demo seat is almost certainly not on the EODHD allowlist, which is
+  per user. So step 3 goes to the manual form rather than showing provider
+  candidates. That is the honest common case and the script says so. Do not
+  promise provider verification on camera.
+- Registering ANT changes staging data. The row is identifiable by
+  `identity_source = 'user_provisional'` if it needs removing before a reseed.
+
+---
+
+## Video 6 — What the firm already knows about one name
+
+**Audience.** Analyst, and the CIO who wants to know what the desk has done.
+
+**Value proposition.** The research is a structured record per security, not a
+folder of documents.
+
+**Account.** PM seat for the read; analyst seat if you want to show editing.
+
+**Records.** LLY and CAT, 8 contributions each, newest 2026-12-13. CAT also
+carries the dashboard's "Case vs price" card: *"CAT is priced at your expected
+value, $535, probability-weighted across 3 cases."*
+
+**Interactions.**
+1. Dashboard, Case vs price. Read the CAT card.
+2. Open CAT's Asset Page from the card.
+3. Walk the research surface: the contributions, who wrote them, when.
+4. Show the case ladder behind the $535.
+
+**Narration.**
+> The market is within three per cent of our own expected value on CAT. Not
+> our target, our expected value: three cases at three weights, and this is
+> where they land. Behind it is everything the desk has written on this name,
+> who wrote it and when. That record is the thing a firm actually owns. It is
+> not in anyone's inbox and it does not leave when they do.
+
+**Duration.** 70 to 85 seconds.
+
+**On screen.** The Case vs price card; CAT's Asset Page; the contributions
+with authors and dates.
+
+**Known limitations.** Only the 20 held names carry research. The other 18
+assets have prices and nothing else. Stay on the held names.
+
+---
+
+## Recording order
+
+1. **Video 1** and **Video 6** can be filmed now. They depend on nothing
+   outstanding.
+2. **Video 2** can be filmed now, if you do not approve anything on camera.
+3. **Video 4** needs PR #600 deployed.
+4. **Video 5** needs the ANT change deployed and
+   `20261215190000_register_research_subject` applied to staging.
+5. **Video 3** needs its two ACT AI answers verified against the deployed
+   function first, and costs the most budget. Film it last.
+
+## What cannot be captured without a decision from you
+
+- **The analyst and CIO seats.** Signing into them needs the
+  `DEMO_SEAT_PASSWORD` secret typed into a login form. Entering a password to
+  authenticate is outside what I am permitted to do, so every verified frame
+  in this package is from the PM seat, which was already signed in. Videos 2
+  and 6 would be stronger from the analyst seat; that requires you.
+- **Screen recording.** The only capture available to me is an animated GIF of
+  a browser tab. It has no audio, no cursor emphasis and no editing. It is
+  usable as a reference clip for whoever records properly; it is not a
+  deliverable.
