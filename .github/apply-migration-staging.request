@@ -227,6 +227,19 @@
 #             proposal is docs/production-sector-remediation.md, where the
 #             remediation is WIDER than this one (912 assets, a 335-row
 #             disagreement between the two copies, and a FICO trap).
+#
+#             OUTCOME: PASSED. Run 49456724981.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215000000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215000000  dry_run=FALSE   apply the sector correction to
+#             staging for real. Same request, same single version; only this
+#             log and the flag differ.
+#
+#             Authorised for staging. Production is NOT authorised and is a
+#             different workflow with its own frozen manifest.
 
 {
   "version": "20261215000000",
@@ -236,5 +249,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
