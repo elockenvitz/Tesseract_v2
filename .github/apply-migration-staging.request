@@ -298,6 +298,24 @@
 #
 #             Staging only. Production is NOT authorised and does not need
 #             this: its 56 trades already carry the direct link.
+#
+#             OUTCOME: PASSED. Run 49547619244.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215120000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215120000  dry_run=FALSE   apply the Brightwater decision
+#             link and approval snapshots to staging for real. Same request,
+#             same single version; only this log and the flag differ.
+#
+#             EXPECT A VISIBLE CHANGE, but only once #594 is also deployed.
+#             This migration alone fills the link and the approval prices; the
+#             frontend half is what stops calling an executed trade unmatched.
+#             Applying this first is deliberate: the hook reads the link, so
+#             the data must be there before the code that looks for it.
+#
+#             Authorised for staging. Production is NOT authorised.
 
 {
   "version": "20261215120000",
@@ -307,5 +325,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
