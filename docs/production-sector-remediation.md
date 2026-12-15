@@ -429,14 +429,28 @@ disagreeing with each other about the same position.
 4. **Any saved sector filter or universe rule naming the old value stops
    matching.** `SimplifiedUniverseBuilder` and `CreateWorkflowWizard` both
    offer sector pickers. A rule saved as "sector = Technology" will no longer
-   capture `GOOGL`. **This is the one place where a user could notice something
-   break rather than improve, and it is worth checking before Tier 1 runs:**
+   capture `GOOGL`. This was the one place where a user could notice something
+   break rather than improve.
+
+   **CHECKED, AND THE RISK IS RETIRED.** Run read-only against production *and*
+   staging on 2026-12-15:
 
    ```sql
-   select id, name, organization_id, rule_config
-   from workflow_automation_rules
-   where rule_config::text ~* '(Financial Services|Consumer Staples|Consumer Discretionary|Technology)';
+   select 'portfolio_universe_filters' as src, count(*) from portfolio_universe_filters
+   where filter_type ilike '%sector%' or filter_value in
+     ('Financial Services','Consumer Staples','Consumer Discretionary','Technology')
+   union all select 'asset_lists.screen_criteria', count(*) from asset_lists
+   where screen_criteria::text ~* '(Financial Services|Consumer Staples|Consumer Discretionary|Technology)'
+   union all select 'project_collections.filter_criteria', count(*) from project_collections
+   where filter_criteria::text ~* '(Financial Services|Consumer Staples|Consumer Discretionary|Technology)';
    ```
+
+   **All three returned 0, on both projects.** No saved filter, screen or
+   collection references any sector value. The sector pickers exist in the UI,
+   but no rule has ever been saved through them. Nothing to migrate, and no
+   user whose saved view silently stops matching. (`workflow_automation_rules`
+   has no `conditions` or `rule_config` column at all — it does not store
+   sector criteria.)
 5. **No RLS change.** `public.assets` carries no `organization_id`. It is global
    reference data — the documented ownership exception — so this touches no
    policy, widens no grant and adds no tenant-scoped row. The rows are already
