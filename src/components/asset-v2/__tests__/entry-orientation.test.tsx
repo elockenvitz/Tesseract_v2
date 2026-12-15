@@ -541,8 +541,24 @@ describe('the orientation actions', () => {
        honour, not only for the one spelling this defect happened to use. */
     expect(opened[0].focus).not.toBe('framework')
     expect(FOCUS_LANDING_SUBPAGE[opened[0].focus as AssetFocus]).toBeDefined()
-    /* The reason travels, so the reader does not have to restate it. */
-    expect(opened[0].issue).toMatch(/reached the target/)
+    /*
+     * The reason travels, so the reader does not have to restate it.
+     *
+     * This asserted the literal "reached the target", which pinned a sentence
+     * rather than the property. The card's headline has since changed -- it
+     * now NAMES the scenario ("AAPL has passed its Bull case") because the
+     * old wording claimed both that there is one target and that the reader
+     * set it, and on a two-analyst name both were false. See
+     * `ladder-per-analyst.test.ts`.
+     *
+     * Re-pointed at what this test is actually about: that a non-empty
+     * reason arrives, naming THIS asset and identifying itself as being
+     * about a case. That still fails if `issue` is empty, generic, or about
+     * a different name -- which is the whole content of "the reason travels"
+     * -- without breaking on the next copy edit.
+     */
+    expect(opened[0].issue).toMatch(/AAPL/)
+    expect(opened[0].issue).toMatch(/case|target/i)
     /* And a way back to the feed item they pressed. The 2.4 report listed
        the absent Return as its leading unfixed finding. */
     expect(opened[0].returnTo).toBe(true)
