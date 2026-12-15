@@ -26,6 +26,28 @@ import {
 } from './demo-org.ts'
 import { deleteResearchRows, seedResearch } from './seed-research.ts'
 
+/**
+ * An auth user, as the three `listUsers()` callbacks in this file read one.
+ *
+ * `deno check` reports five `TS7006: Parameter 'u' implicitly has an 'any'
+ * type` on those callbacks. The import is `@supabase/supabase-js@2` with no
+ * patch pin, so the element type of `data.users` stopped being inferable when
+ * the resolved release changed -- no code here moved. The aggregate total did
+ * not rise (5 against a baseline of 30), which is why only the per-file
+ * baseline catches it.
+ *
+ * Narrow on purpose: these are the only three fields the callbacks touch, so
+ * the annotation cannot silently widen into an `any` again if the upstream
+ * type moves. `app_metadata` is a bag of unknowns rather than a typed shape --
+ * it is whatever was written at sign-up, and `is_demo_user` is read as a
+ * truthy flag, not asserted to be a boolean.
+ */
+type AuthUserRef = {
+  id: string
+  email?: string | null
+  app_metadata?: Record<string, unknown> | null
+}
+
 // ============================================================================
 // The columns these tables actually have, so the writes are checked
 // ============================================================================
@@ -710,12 +732,12 @@ async function handleSeed(body: Record<string, unknown>, rawAdmin: SupabaseClien
   if (existingIds.length > 0) {
     const { data: existingDemoUsers } = await rawAdmin.auth.admin.listUsers()
     const demoUsersAlready = existingDemoUsers?.users?.filter(
-      u => u.app_metadata?.is_demo_user && existingIds.includes(u.id)
+      (u: AuthUserRef) => u.app_metadata?.is_demo_user && existingIds.includes(u.id)
     )
     if (demoUsersAlready && demoUsersAlready.length > 0) {
       return new Response(JSON.stringify({
         error: 'Demo users already exist for this organization',
-        demo_user_ids: demoUsersAlready.map(u => u.id),
+        demo_user_ids: demoUsersAlready.map((u: AuthUserRef) => u.id),
       }), {
         status: 409,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -820,7 +842,7 @@ async function handleSeed(body: Record<string, unknown>, rawAdmin: SupabaseClien
     }
 
     const existing = listed?.users?.find(
-      (u) => u.email?.toLowerCase() === email.toLowerCase(),
+      (u: AuthUserRef) => u.email?.toLowerCase() === email.toLowerCase(),
     )
     if (!existing) {
       throw new Error(`Failed to create ${demoRole} seat: ${created.error.message}`)
@@ -1462,7 +1484,8 @@ async function handleCleanup(body: Record<string, unknown>, rawAdmin: SupabaseCl
   // Find demo users for this org via app_metadata
   const { data: allUsers } = await rawAdmin.auth.admin.listUsers()
   const demoUsers = allUsers?.users?.filter(
-    u => u.app_metadata?.is_demo_user && u.app_metadata?.demo_org_id === organization_id
+    (u: AuthUserRef) =>
+      u.app_metadata?.is_demo_user && u.app_metadata?.demo_org_id === organization_id
   ) || []
 
   if (demoUsers.length === 0) {
@@ -1472,7 +1495,7 @@ async function handleCleanup(body: Record<string, unknown>, rawAdmin: SupabaseCl
     })
   }
 
-  const demoUserIds = demoUsers.map(u => u.id)
+  const demoUserIds = demoUsers.map((u: AuthUserRef) => u.id)
 
   // Delete in dependency order (most dependent first)
   // accepted_trade_comments, decision_requests, accepted_trades,
