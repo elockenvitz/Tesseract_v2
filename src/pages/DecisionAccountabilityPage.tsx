@@ -570,6 +570,11 @@ function getExecStatusExplanation(row: AccountabilityRow): string {
       if (!exec) return `Matched to a trade event for ${sym}${portfolio}.`
       const method = exec.match_method === 'explicit_link'
         ? 'directly linked'
+        : exec.match_method === 'committed_trade'
+        /* Say where the evidence came from. This one is the committed trade
+           reporting its own completion, which is the product's record of the
+           order -- not a change observed in the book. */
+        ? 'recorded on the committed trade, which reports its execution complete'
         : `auto-matched by asset, direction, and timing (${exec.lag_days != null ? `${exec.lag_days}d after approval` : 'fuzzy'})`
       const execDate = format(new Date(exec.event_date), 'MMM d')
       const actionPast: Record<string, string> = {
@@ -582,8 +587,14 @@ function getExecStatusExplanation(row: AccountabilityRow): string {
     }
 
     case 'pending': {
+      /* A decision with a trade committed against it is waiting on execution,
+         not missing one. Decided, committed and executed are three states and
+         this copy must not merge the middle one into the first. */
+      if (row.committed_execution_status) {
+        return `${row.direction.toUpperCase()} ${sym} was approved${approvedDate ? ` on ${approvedDate}` : ''} (${daysAgo}) and a trade is committed${portfolio}, but its execution is not reported complete (status: ${row.committed_execution_status}). Nothing is missing here; the trade is waiting.`
+      }
       const window = 30 - (row.days_since_decision ?? 0)
-      return `${row.direction.toUpperCase()} ${sym} was approved${approvedDate ? ` on ${approvedDate}` : ''} (${daysAgo}). No position change has been detected${portfolio} yet. The system will keep looking for ${window > 0 ? `another ${window} days` : 'a matching trade'}.`
+      return `${row.direction.toUpperCase()} ${sym} was approved${approvedDate ? ` on ${approvedDate}` : ''} (${daysAgo}). No trade has been committed and no position change has been detected${portfolio} yet. The system will keep looking for ${window > 0 ? `another ${window} days` : 'a matching trade'}.`
     }
 
     case 'possible_match': {
@@ -594,7 +605,7 @@ function getExecStatusExplanation(row: AccountabilityRow): string {
     }
 
     case 'unmatched':
-      return `${row.direction.toUpperCase()} ${sym} was approved${approvedDate ? ` on ${approvedDate}` : ''} (${daysAgo}), but no matching position change has been found${portfolio} after 30 days. This trade may have been skipped, executed outside the system, or in a different portfolio. You can manually link it to a trade below.`
+      return `${row.direction.toUpperCase()} ${sym} was approved${approvedDate ? ` on ${approvedDate}` : ''} (${daysAgo}), but no trade was ever committed against it and no matching position change has been found${portfolio} after 30 days. This decision may have been skipped, acted on outside the system, or carried out in a different portfolio. You can manually link it to a trade below.`
 
     case 'not_applicable':
       if (row.stage === 'rejected') {
@@ -2488,10 +2499,15 @@ function ExecutionCard({ exec, decisionId }: { exec: MatchedExecution; decisionI
           {exec.action_type}
         </span>
         <span className="text-[10px] text-gray-500 dark:text-gray-400">{format(new Date(exec.event_date), 'MMM d, yyyy')}</span>
+        {/* Name the evidence, not just its confidence. "Committed trade" is
+            the product's own execution record; "Linked" is a book change that
+            names this decision; "Fuzzy match" is an inference. */}
         <span className={`text-[9px] font-medium px-1 py-[1px] rounded ${
-          exec.match_method === 'explicit_link' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'
+          exec.match_method === 'fuzzy_match' ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'
         }`}>
-          {exec.match_method === 'explicit_link' ? 'Linked' : 'Fuzzy match'}
+          {exec.match_method === 'explicit_link' ? 'Linked'
+            : exec.match_method === 'committed_trade' ? 'Committed trade'
+            : 'Fuzzy match'}
         </span>
         {exec.match_method === 'explicit_link' && decisionId && (
           /* A bare glyph whose only name was a `title` — on touch that never
