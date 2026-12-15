@@ -76,7 +76,11 @@ describe('the banner never leads with a count of zero', () => {
       () => monitored(0),
       () => row({ has_decision_review: false, rationale_text: null }),
       () => row({ execution_status: 'pending', stage: 'approved', days_since_decision: 40 }),
-      () => row({ category: 'passed', direction: 'reject' }),
+      // `passed` is the category, not a direction: the proposal still had one.
+      // `DecisionDirection` has no 'reject' member and a cast here would have
+      // hidden that -- guard:types:new caught the literal where the aggregate
+      // ceiling could not, because the repo total did not rise.
+      () => row({ category: 'passed', direction: 'buy' }),
       () => row({ move_since_decision_pct: -9 }),
     ]
     for (let mask = 1; mask < 1 << kinds.length; mask++) {
