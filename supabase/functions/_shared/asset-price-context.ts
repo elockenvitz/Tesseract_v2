@@ -282,3 +282,118 @@ export async function loadAssetPrice(
 
   return resolveAssetPrice(rows[0] ?? null, asset, options)
 }
+
+/**
+ * How many distinct symbols one cross-asset tool call will price.
+ *
+ * A cap rather than no cap, because this runs one lookup per symbol and a
+ * tool call that silently fires ninety of them is a latency problem the
+ * reader cannot see. 25 comfortably covers a decision inbox or a pipeline;
+ * beyond that the caller is told how many it skipped so it can say so rather
+ * than leaving the reader to assume everything was priced.
+ */
+export const MAX_SYMBOLS_PRICED = 25
+
+export interface BatchPriceResult {
+  /** Symbol (upper-cased) to its resolved price. */
+  prices: Map<string, AssetPriceResult>
+  /** Symbols not looked up because the cap was reached. */
+  skipped: string[]
+}
+
+/**
+ * Price several assets for ONE cross-asset tool result.
+ *
+ * ── Why this exists ──────────────────────────────────────────────────────
+ *
+ * `get_pending_decisions` returned `target_price` and no current price, so
+ * ACT AI could not say what upside a recommendation implied. Asked to
+ * summarise the decision inbox on deployed staging it answered, correctly
+ * and uselessly: "I don't have a current price here, so I can't tell you
+ * what upside it implies."
+ *
+ * That is the right behaviour given the input -- the model declined to
+ * invent a number, which is exactly what `describeAssetPrice` exists to
+ * produce -- but the input was the thing that was wrong. A recommendation
+ * awaiting a ruling is a decision about a price, and the figure the PM needs
+ * is the gap between the target and the tape.
+ *
+ * ── Why one lookup per symbol, and not one query ─────────────────────────
+ *
+ * The obvious batch -- `.in('symbol', symbols)` ordered by date -- cannot be
+ * made correct without an unbounded limit. `price_history_cache` holds many
+ * rows per symbol, so any row cap risks returning a thousand rows for the
+ * most-traded name and NONE for a thinly-covered one, which would read as
+ * "no price available" for exactly the assets whose prices are hardest to
+ * check. A bounded fan-out of small indexed lookups is slower in the best
+ * case and correct in every case.
+ *
+ * ── What a failure means ─────────────────────────────────────────────────
+ *
+ * A symbol whose lookup fails gets `lookup_failed`, NOT an absent price, and
+ * `describeAssetPrice` renders those differently. Collapsing them would let
+ * a network blink present the legacy carrying mark as the best available
+ * answer -- see `loadAssetPrice`, which refuses the same fallback.
+ */
+export async function loadAssetPricesBySymbol(
+  supabase: {
+    from: (t: string) => {
+      select: (c: string) => {
+        eq: (c: string, v: unknown) => {
+          order: (c: string, o: { ascending: boolean }) => {
+            limit: (n: number) => Promise<{ data: unknown; error: unknown }>
+          }
+        }
+      }
+    }
+  },
+  assets: readonly { symbol?: string | null; current_price?: number | string | null }[],
+  options: { now?: number; max?: number } = {},
+): Promise<BatchPriceResult> {
+  const max = options.max ?? MAX_SYMBOLS_PRICED
+
+  /* Deduplicate on the upper-cased symbol, keeping the first legacy row seen
+     for each, so two rows for one asset cost one lookup. */
+  const bySymbol = new Map<string, { symbol?: string | null; current_price?: number | string | null }>()
+  for (const a of assets) {
+    const s = (a.symbol ?? '').trim().toUpperCase()
+    if (!s) continue
+    if (!bySymbol.has(s)) bySymbol.set(s, a)
+  }
+
+  const all = [...bySymbol.keys()]
+  const take = all.slice(0, max)
+  const skipped = all.slice(max)
+
+  const settled = await Promise.all(
+    take.map(async (s) => [s, await loadAssetPrice(supabase, bySymbol.get(s)!, options)] as const),
+  )
+
+  return { prices: new Map(settled), skipped }
+}
+
+/**
+ * The gap between a stated target and the tape, as a fraction, or null.
+ *
+ * Null whenever the comparison would be a guess: no price, no target, a
+ * non-positive price, or a price the resolver could not date at all. The
+ * last one is the important case -- `legacy_asset_column` has no timestamp,
+ * so "implied upside" computed against it is a number with no epoch, and
+ * this product has already shipped one of those.
+ *
+ * Staleness is NOT a reason to return null. A five-week-old close still
+ * supports "against the last close we have, which is five weeks old"; it is
+ * the caller's job to carry that label, and `describeAssetPrice` provides
+ * it. Suppressing the arithmetic would hide a real gap behind a caveat.
+ */
+export function impliedUpside(
+  price: AssetPriceResult,
+  targetPrice: number | string | null | undefined,
+): number | null {
+  if (!hasPrice(price)) return null
+  if (price.origin === 'legacy_asset_column') return null
+  if (!(price.price > 0)) return null
+  const t = num(targetPrice)
+  if (t === null || !(t > 0)) return null
+  return (t - price.price) / price.price
+}

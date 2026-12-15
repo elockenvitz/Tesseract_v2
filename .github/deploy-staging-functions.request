@@ -12,3 +12,31 @@ ai-chat
 # decision-price change in #591. Measuring them together would leave neither
 # attributable, and the open question is specifically what the budget fix does
 # to token consumption, completion, latency and cost.
+#
+# OUTCOME: run 49441374541 succeeded, ai-chat v5, ezbr_sha256
+# 2bc0256f95781f0885a0e1502aeb3d1d58f3cbf2f19d825338d9bb6d0b0617ce. MEASURED
+# against the before-state above: 778 output tokens (+47), $0.0312 (+1.6%),
+# 5,753 ms (435 ms FASTER), and a complete answer with no truncation marker in
+# the DOM. The earlier claim that the fix "costs nothing" was wrong, and so was
+# my correction of it, which estimated 850-1,000 output tokens. The measurement
+# is the only one of the three worth keeping.
+#
+# ── 2026-12-15  ai-chat again, for #591 ─────────────────────────────────────
+#
+# #591 is merged to staging (8a18a9e1) and therefore NOT deployed: this
+# workflow fires only on a change to THIS file, so a merge to `staging` deploys
+# nothing. Stale memory claimed otherwise and cost a cycle -- #588 merged green
+# while the deployed function stayed unchanged.
+#
+# What #591 adds: get_pending_decisions now returns `current_price` as a
+# labelled sentence and `implied_upside_pct` alongside each recommendation's
+# target, batched through loadAssetPricesBySymbol with a 25-symbol cap. The
+# model is told to quote the upside rather than recompute it, to read a null as
+# "the gap cannot be stated" rather than "there is no gap", and to say out loud
+# when `prices_omitted_for` is non-empty.
+#
+# Expect NO new capability -- the deployed pane already computed implied upside
+# by calling get_asset per name. This removes round-trips and makes the price
+# carry its as-of label into the answer. The measurement to watch is latency on
+# "summarize the recommendations waiting for a decision", which previously paid
+# for three extra tool calls.

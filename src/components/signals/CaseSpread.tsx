@@ -156,10 +156,22 @@ export function CaseSpread({ cases, currentPrice, onEditCase, range52w, saving }
    * carries that is words. And it is precisely the state worth interrupting
    * somebody about: their own cases have stopped bounding the name.
    */
+  /**
+   * "on file", not "you wrote".
+   *
+   * This ladder is a merge across `analyst_price_targets` rows, which are keyed
+   * per analyst — so the cases behind it may belong to several people, none of
+   * them the reader. Measured in Brightwater: GOOGL Base is held at $215 by one
+   * analyst and $185 by another, both `is_official`. "every case you wrote"
+   * asserted ownership this component has no way to establish, and
+   * `CaseSpreadProps` carries no author, so the honest wording is the one that
+   * claims nothing. See `CaseAuthorship` in `src/lib/signals/scenario-state.ts`
+   * for the vocabulary to use once authorship is actually passed down here.
+   */
   const finding = currentPrice >= high.price
-    ? `Trading above ${high.name} — every case you wrote is behind the price.`
+    ? `Trading above ${high.name} — every case on file is behind the price.`
     : currentPrice < low.price
-      ? `Trading below ${low.name} — beneath even your worst case.`
+      ? `Trading below ${low.name} — beneath even the lowest case on file.`
       : null
 
   return (

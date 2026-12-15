@@ -132,7 +132,9 @@ function targetHitEntry(symbol: string): AttentionEntry {
     assetId: `a-${symbol}`, symbol, companyName: `${symbol} Inc.`,
     price: 200, target: 180,
     markOrigin: 'stored_close', markAsOf: '2026-12-01', bookMark: 196,
-    caseName: 'Base', cases: [], overshootPct: 0.11,
+    // `ladderAuthors: 1` -- one analyst's ladder, so no authorship caveat.
+    // A ladder is per analyst; see `ladder-per-analyst.test.ts`.
+    caseName: 'Base', cases: [], ladderAuthors: 1, overshootPct: 0.11,
     conviction: null, heldIn: ['Core Equity'], heldInIds: ['p1'],
     statedAt: '2025-06-01T00:00:00Z', asOf: new Date().toISOString(),
   }))
