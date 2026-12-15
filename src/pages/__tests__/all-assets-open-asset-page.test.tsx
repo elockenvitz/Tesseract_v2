@@ -49,10 +49,16 @@ describe('the actions column exists, or the row action renders nothing', () => {
 })
 
 describe('the navigation event', () => {
-  let listener: ReturnType<typeof vi.fn>
+  /*
+   * Typed as the DOM wants it. A bare `vi.fn()` is `Mock<Procedure>`, which
+   * does not satisfy `EventListenerOrEventListenerObject`, and `tsc` says so
+   * -- caught by `guard:types:new`, which sees a new diagnostic even when the
+   * aggregate total has not risen.
+   */
+  let listener: ReturnType<typeof vi.fn> & EventListener
 
   beforeEach(() => {
-    listener = vi.fn()
+    listener = vi.fn() as ReturnType<typeof vi.fn> & EventListener
     window.addEventListener(ASSET_PAGE_NAV_EVENT, listener)
   })
   afterEach(() => window.removeEventListener(ASSET_PAGE_NAV_EVENT, listener))
@@ -95,7 +101,7 @@ describe('the button does not also open the inline workspace', () => {
      * worse than the single destination this set out to fix.
      */
     const rowClick = vi.fn()
-    const nav = vi.fn()
+    const nav = vi.fn() as ReturnType<typeof vi.fn> & EventListener
     window.addEventListener(ASSET_PAGE_NAV_EVENT, nav)
 
     render(
