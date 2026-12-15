@@ -1264,10 +1264,82 @@ function normalizeVerbosity(value: unknown): Verbosity {
  * Clamped against the platform's max_tokens_per_request, never above it. The
  * old behaviour — 4096 for every request regardless of what was asked — is
  * why a "is this still a buy" question could come back as eight paragraphs.
+ *
+ * ── A ceiling is not a length, and that distinction is load-bearing ───────
+ *
+ * Measured on deployed staging, 2026-12-14, Brightwater, signed in. The
+ * pane's own first suggested prompt — "Summarize the recommendations waiting
+ * for a decision" — returned:
+ *
+ *     "I found 3 relevant records but ran out of room before writing the
+ *      answer. The sources below are what I retrieved."
+ *
+ * Retrieval was perfect: three PM rulings, right tickers, right dates, right
+ * waiting-days, rendered as citation objects under the sentence. Only the
+ * prose was missing. `stop_reason` was `max_tokens`, which is the one case
+ * `_shared/empty-response.ts` exists to report honestly.
+ *
+ * The question resolves to `brief`, so the ceiling was SEVEN HUNDRED tokens
+ * — and this function has never sent a `thinking` parameter, which on
+ * `claude-sonnet-5-5` does not mean thinking is off. It means ADAPTIVE. The
+ * API documentation is explicit about what follows: "Because thinking counts
+ * toward max_tokens, set it high enough to leave room for both the reasoning
+ * and the answer." Seven hundred tokens, shared between silent reasoning and
+ * an answer, on a turn that also carries tool results, is not enough room for
+ * both. It was never a length problem. It was a floor-versus-ceiling
+ * confusion: the number that was supposed to stop a rambling answer was
+ * stopping every answer.
+ *
+ * Proven by experiment rather than inference. The SAME question, reworded as
+ * "Walk me through the recommendations waiting for a decision" — which trips
+ * a DEEP_PATTERNS regex on the client and nothing else — came back complete,
+ * led with its judgment, named analysts and portfolios, marked its own
+ * inference as inference, and caught a real data defect unprompted. The model
+ * and the retrieval were never the problem.
+ *
+ * ── What this costs, measured rather than argued ─────────────────────────
+ *
+ * An earlier version of this comment claimed the change costs nothing, on
+ * the grounds that providers bill what is generated, that the directive
+ * rather than the ceiling decides length, and that the budget reservation
+ * estimates on `limits.maxTokensPerRequest` (4096) and never on this table.
+ * The last two are still true and the reservation really is unchanged. The
+ * conclusion was still wrong, and `ai_usage_log` on staging says so.
+ *
+ * Same question, same evening, differing only in the ceiling its phrasing
+ * routed it to:
+ *
+ *            ceiling   output tokens   cost      latency   result
+ *   brief      700         731        $0.0307     6.2s     NO ANSWER
+ *   deep      4096       2,299        $0.0467    19.7s     complete
+ *
+ * Two things follow, and both matter more than the original claim.
+ *
+ * The broken call was not cheap, it was WASTED. It generated 731 output
+ * tokens — straight through a 700 ceiling — and emitted no prose. All of it
+ * was adaptive thinking, billed and discarded. So the real comparison is not
+ * cheap versus expensive; it is $0.031 for nothing against $0.047 for an
+ * answer.
+ *
+ * And spend does rise. Not by the 3x those rows imply, because `brief` goes
+ * to 2,200 rather than 4,096 and should land near thinking plus ~150 tokens
+ * of prose. But it rises, and a comment that said otherwise would be the
+ * same mistake as the ratchet in `token-budget.test.ts` — reasoning about a
+ * permit while something else does the spending.
+ *
+ * Latency is the number to watch for a recorded demo: 19.7s is too slow, and
+ * nothing here addresses it. Both problems point at the same lever. 100% of
+ * the failed call's output was thinking, so an explicit `thinking` parameter
+ * is not an optimisation, it is the cost control — see the note below.
+ *
+ * If a future change sends an explicit `thinking` parameter, these numbers
+ * are the first thing to revisit — `between_tools` would make most of the
+ * reserve unnecessary on Sonnet 5.5, and nothing else on this model accepts
+ * being turned off.
  */
 const VERBOSITY_MAX_TOKENS: Record<Verbosity, number> = {
-  brief:    700,
-  standard: 1200,
+  brief:    2200,
+  standard: 3000,
   deep:     4096,
 };
 

@@ -37,7 +37,25 @@ export type AiPurpose = 'chat' | 'analysis' | 'column' | 'snippet'
 
 export interface AiResponsePolicy {
   verbosity: AiVerbosity
-  /** Hard cap handed to the provider. Not advisory. */
+  /**
+   * Hard cap handed to the provider. Not advisory — and not a length.
+   *
+   * This is a SAFETY STOP, not the thing that decides how long an answer is.
+   * `targetAnswerChars` below is what decides that, via the directive the
+   * edge function sends. The distinction stopped being academic on
+   * 2026-12-14: these ceilings were set as though they were lengths (700 for
+   * `brief`), adaptive thinking is billed against the same ceiling, and the
+   * pane's own first suggested prompt came back as "I found 3 relevant
+   * records but ran out of room before writing the answer." The reasoning had
+   * spent the budget before a sentence was written.
+   *
+   * So: raise this freely to leave room for thinking plus the answer, and
+   * change `targetAnswerChars` only when you actually intend a different
+   * answer length. Providers bill what is generated, not what is permitted.
+   * The full account is on `VERBOSITY_MAX_TOKENS` in
+   * `supabase/functions/ai-chat/index.ts`, which is the value that binds —
+   * this field is the client's mirror of it.
+   */
   maxOutputTokens: number
   /** Soft cap the directive states, and the pane can use to offer "expand". */
   targetAnswerChars: number
@@ -150,7 +168,7 @@ function askCount(text: string): number {
 const POLICIES: Readonly<Record<AiVerbosity, Omit<AiResponsePolicy, 'rationale'>>> = Object.freeze({
   brief: {
     verbosity: 'brief',
-    maxOutputTokens: 700,
+    maxOutputTokens: 2200,
     targetAnswerChars: 600,
     maxEvidence: 3,
     maxActions: 3,
@@ -158,7 +176,7 @@ const POLICIES: Readonly<Record<AiVerbosity, Omit<AiResponsePolicy, 'rationale'>
   },
   standard: {
     verbosity: 'standard',
-    maxOutputTokens: 1200,
+    maxOutputTokens: 3000,
     targetAnswerChars: 1200,
     maxEvidence: 5,
     maxActions: 3,
@@ -213,7 +231,18 @@ export function resolveResponsePolicy(input: ResolvePolicyInput): AiResponsePoli
     if (pattern.test(text)) {
       return {
         ...POLICIES.brief,
-        maxOutputTokens: 300,
+        /*
+         * 1,800, not 300.
+         *
+         * `targetAnswerChars` is what makes a terse answer terse; this number
+         * only decides whether the model is allowed to FINISH one. Adaptive
+         * thinking is billed against the same ceiling and is not budgeted by
+         * us, so a 300-token cap could be spent entirely on reasoning and
+         * emit no sentence at all — the failure documented against
+         * `VERBOSITY_MAX_TOKENS` in the edge function. Still the lowest tier,
+         * so the ordering the cost ratchet asserts is unchanged.
+         */
+        maxOutputTokens: 1800,
         targetAnswerChars: 240,
         maxEvidence: 2,
         rationale: 'terse-request',
