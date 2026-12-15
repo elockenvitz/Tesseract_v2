@@ -1,2 +1,14 @@
-seed-pilot-data
-# redeploy: re-seed cleanup must not delete referenced templates
+ai-chat
+# Deploy the answer-budget fix (#588, source dc28ee43) so it can be MEASURED.
+#
+# Before: asked "summarize the recommendations waiting for a decision" the
+# deployed pane returned "I found 3 relevant records but ran out of room before
+# writing the answer." The brief ceiling was 700 output tokens and adaptive
+# thinking is billed against the same max_tokens, so the whole budget went to
+# reasoning and no prose was emitted. Measured in ai_usage_log: 731 output
+# tokens, $0.0307, 6.2s, no answer at all.
+#
+# This deploy carries the budget fix ALONE, deliberately not bundled with the
+# decision-price change in #591. Measuring them together would leave neither
+# attributable, and the open question is specifically what the budget fix does
+# to token consumption, completion, latency and cost.
