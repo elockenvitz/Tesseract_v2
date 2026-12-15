@@ -90,6 +90,14 @@ const PAIRED_OR_MULTI = new Set([
  */
 const policy = (message: string) => resolveResponsePolicy({ message })
 const ceilings = () => CORPUS.map(m => policy(m).maxOutputTokens)
+/**
+ * What the reader is actually asked to be sent.
+ *
+ * Added 2026-12-14, and it is now the primary measure in this file. See the
+ * note on `MEAN_DIRECTIVE_CHARS` below for why the ceiling stopped being a
+ * usable proxy for spend.
+ */
+const directives = () => CORPUS.map(m => policy(m).targetAnswerChars)
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
 
 /**
@@ -113,10 +121,69 @@ const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
  * one shape while narrowing another, and the number moving at all is
  * something a reader of this file should have to acknowledge.
  */
-const MEAN_CEILING = 1050
-const MEAN_MEASURED = 1017
-const MEAN_BEFORE_2_2 = 900
+const MEAN_CEILING = 2600
+const MEAN_MEASURED = 2500
 const WORST_CEILING = 4096
+
+/**
+ * ── 2026-12-14: the ceiling stopped being a proxy for spend ──────────────
+ *
+ * Everything above this line was written when `maxOutputTokens` and the
+ * answer's intended length were nearly the same number, so ratcheting the
+ * ceiling ratcheted the bill. That stopped being true, and the way it
+ * stopped is worth recording because the ratchet read healthy throughout.
+ *
+ * `ai-chat` has never sent a `thinking` parameter, which on
+ * `claude-sonnet-5-5` means ADAPTIVE thinking rather than none, and
+ * reasoning tokens are billed against the same `max_tokens`. So a 700-token
+ * ceiling was not buying short answers. It was buying NO answers: the pane's
+ * own first suggested prompt returned "I found 3 relevant records but ran out
+ * of room before writing the answer", with `stop_reason: max_tokens`, while
+ * this file reported a comfortable mean of 1,017.
+ *
+ * A ratchet on the permit could not see that, because a permit is not a
+ * purchase. The number that governs ANSWER LENGTH is the DIRECTIVE — what the
+ * model is told to write — and that is `targetAnswerChars`. It is now
+ * asserted first, exactly, and it is UNCHANGED by the ceiling fix: 776
+ * before, 776 after.
+ *
+ * Be careful what that equality is allowed to claim. It says the model is
+ * asked for the same answer it was asked for before. It does NOT say the
+ * request costs the same, and a first draft of this comment said exactly
+ * that. Measured on staging afterwards: the truncated call still generated
+ * 731 output tokens at $0.0307 and produced no prose, while the complete one
+ * generated 2,299 at $0.0467. Fixing a truncation necessarily costs more
+ * than leaving it truncated, because a finished answer is more tokens than
+ * an unfinished one. What is bought is an answer; what it replaces was
+ * waste, not thrift.
+ *
+ * No assertion in this file can see that — actual consumption needs the
+ * provider's usage figures and these are pure functions. `ai_usage_log` is
+ * where it lives. This file bounds the REQUEST, and must not be read as
+ * bounding the bill.
+ *
+ * The ceiling assertions are kept, loosened to their new measured values and
+ * no further, so a ceiling cannot quietly drift to the clamp.
+ */
+const MEAN_DIRECTIVE_CHARS = 776
+const WORST_DIRECTIVE_CHARS = 1200
+
+describe('answer length, which is what actually costs money', () => {
+  it('holds the mean directive at the measured number', () => {
+    expect(Math.round(mean(directives()))).toBe(MEAN_DIRECTIVE_CHARS)
+  })
+
+  it('the ceiling fix bought headroom and not one character of length', () => {
+    /*
+     * Raising `VERBOSITY_MAX_TOKENS` moved `maxOutputTokens` and must have
+     * moved nothing here. If a future change to the tiers raises what the
+     * model is ASKED to write, this fails and the reader has to say so out
+     * loud rather than discover it on an invoice.
+     */
+    expect(Math.max(...directives())).toBe(WORST_DIRECTIVE_CHARS)
+    expect(Math.round(mean(directives()))).toBe(MEAN_DIRECTIVE_CHARS)
+  })
+})
 
 describe('output token exposure, over the corpus', () => {
   it('holds the mean ceiling at the measured number', () => {
@@ -125,16 +192,40 @@ describe('output token exposure, over the corpus', () => {
     expect(m).toBeLessThanOrEqual(MEAN_CEILING)
   })
 
-  it('cost 13% on the mean, and knows what it bought', () => {
-    const m = mean(ceilings())
-    /* The delta stated as arithmetic rather than as a sentence, so a future
-       change to the tiers cannot leave the comment above quietly false. */
-    expect(Math.round(m - MEAN_BEFORE_2_2)).toBe(117)
-    expect(m / MEAN_BEFORE_2_2).toBeLessThan(1.2)
+  it('never permits more than the platform clamp', () => {
+    /*
+     * 4096 is `platform_ai_config.max_tokens_per_request`, and the edge
+     * function clamps every tier against it. A value above it here would be
+     * silently truncated to it, which is a tier table that lies.
+     */
+    expect(Math.max(...ceilings())).toBeLessThanOrEqual(WORST_CEILING)
   })
 
-  it('holds the worst case', () => {
-    expect(Math.max(...ceilings())).toBeLessThanOrEqual(WORST_CEILING)
+  it('keeps the tiers ordered, so depth is still the expensive one', () => {
+    const terse = policy('tl;dr on AMZN')
+    const brief = policy('What is the current price of LRCX?')
+    const standard = policy('Give me the pros and cons of adding GOOGL.')
+    const deep = policy('Give me a deep dive on the memory cycle.')
+    expect(terse.maxOutputTokens).toBeLessThan(brief.maxOutputTokens)
+    expect(brief.maxOutputTokens).toBeLessThan(standard.maxOutputTokens)
+    expect(standard.maxOutputTokens).toBeLessThan(deep.maxOutputTokens)
+  })
+
+  it('every tier leaves room for reasoning as well as an answer', () => {
+    /*
+     * The defect this file failed to catch, asserted directly.
+     *
+     * The documentation is explicit: "Because thinking counts toward
+     * max_tokens, set it high enough to leave room for both the reasoning
+     * and the answer." A tier whose ceiling is close to the length it asks
+     * for has no such room. 4 chars/token is the usual English estimate, so
+     * the reserve is the ceiling minus what the answer itself needs.
+     */
+    for (const message of CORPUS) {
+      const p = policy(message)
+      const answerTokens = p.targetAnswerChars / 4
+      expect(p.maxOutputTokens - answerTokens, message).toBeGreaterThanOrEqual(1500)
+    }
   })
 
   it('spends the expensive tier only where depth was asked for', () => {
@@ -151,14 +242,18 @@ describe('output token exposure, over the corpus', () => {
     for (const message of PAIRED_OR_MULTI) {
       const resolved = policy(message)
       expect(resolved.verbosity, message).toBe('standard')
-      expect(resolved.maxOutputTokens, message).toBe(1200)
+      /* The tier's cost is the length it asks for, not the ceiling it is
+         permitted. 1,200 characters is what 2.2 bought, and it is intact. */
+      expect(resolved.targetAnswerChars, message).toBe(1200)
     }
   })
 
   it('leaves short questions on the cheap tier', () => {
     const short = CORPUS.filter(m => !PAIRED_OR_MULTI.has(m) && !m.includes('deep dive'))
     for (const message of short) {
-      expect(policy(message).maxOutputTokens, message).toBeLessThanOrEqual(700)
+      const resolved = policy(message)
+      expect(resolved.verbosity, message).toBe('brief')
+      expect(resolved.targetAnswerChars, message).toBeLessThanOrEqual(600)
     }
   })
 })

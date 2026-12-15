@@ -18,6 +18,7 @@ import { FINAL_STAGE } from '../lib/ideas/stage-model'
 import { parkedSuppressionFilter } from '../lib/memory/obligations'
 import { syncIdeaRevisitObligation } from '../lib/memory/obligation-writer'
 import type { ActionContext } from '../types/trading'
+import { oncePerPass, resetPassCache } from './attention/pass-cache'
 
 /** The audit context for an action taken from the Attention feed. */
 function attentionActionContext(user: { id: string; email?: string | null }): ActionContext {
@@ -198,21 +199,77 @@ function calculateScore(item: AttentionItem, userId: string): { score: number; b
   return { score: Math.max(0, score), breakdown }
 }
 
+/*
+ * ── One question, asked once ────────────────────────────────────────────────
+ *
+ * Every `collect*` function below runs inside a single `Promise.all`, so they
+ * all start in the same tick. FOUR of them opened with a byte-identical read
+ * of the projects this user is assigned to:
+ *
+ *   .from('project_assignments')
+ *   .select('project_id, projects!inner(organization_id)')
+ *   .eq('projects.organization_id', orgId).eq('assigned_to', userId)
+ *
+ * which is three wasted round trips on every attention pass. It showed up in
+ * the cold-load profile as `rest/v1/project_assignments` x4 -- one of the
+ * duplicate groups behind "57 of 170 requests are exact duplicates".
+ *
+ * ── Why a promise cache and not a result cache ──────────────────────────────
+ *
+ * A result cache cannot help: it is written after the first call RESOLVES,
+ * and all four of these start before any of them finishes. Each one would
+ * read an empty cache, fire, and then write the same entry. Storing the
+ * PROMISE collapses them -- callers two, three and four await the first
+ * caller's request.
+ *
+ * This is the same shape as the fix in `financial-data/browser-client.ts`,
+ * which cut `/.netlify/functions/quote` from 38 calls to 3, and it is
+ * deliberately the same shape so that the two read as one pattern.
+ *
+ * ── Scope, which is the part that could go wrong ────────────────────────────
+ *
+ * The map is cleared at the START of every pass, not on a timer and not on
+ * resolve. An attention pass is the unit over which "ask once" is correct;
+ * holding entries between passes would make a refresh show stale assignments,
+ * which is a correctness bug dressed as a performance win. A pass lasts
+ * milliseconds, so there is no window in which this serves old data to a
+ * later pass.
+ *
+ * Failures are NOT pinned: a rejected flight is removed so the next pass
+ * retries rather than inheriting the failure. The quote fix has a test for
+ * exactly that case and it is the same hazard here.
+ *
+ * The helper itself lives in `./attention/pass-cache`, where it is tested
+ * against its real implementation rather than against a copy of it.
+ */
+
+/**
+ * The project ids this user is assigned to, in this organization.
+ *
+ * The single shared reader for a query four collectors used to make
+ * independently. Returns ids only, which is all any of the four used.
+ */
+async function assignedProjectIds(userId: string, orgId: string): Promise<string[]> {
+  return oncePerPass(`project_assignments:${orgId}:${userId}`, async () => {
+    const { data } = await supabase
+      .from('project_assignments')
+      // project_assignments has no organization_id, so it is scoped through the
+      // project it points at. `!inner` makes the embedded filter a join
+      // condition rather than an optional expansion.
+      .select('project_id, projects!inner(organization_id)')
+      .eq('projects.organization_id', orgId)
+      .eq('assigned_to', userId)
+    return (data ?? []).map((p: { project_id: string }) => p.project_id)
+  })
+}
+
 // Collect project deliverables
 async function collectProjectDeliverables(userId: string, orgId: string): Promise<AttentionItem[]> {
   const items: AttentionItem[] = []
 
-  // First get projects the user is assigned to
-  const { data: userProjectIds } = await supabase
-    .from('project_assignments')
-    // project_assignments has no organization_id, so it is scoped through the
-    // project it points at. `!inner` makes the embedded filter a join
-    // condition rather than an optional expansion.
-    .select('project_id, projects!inner(organization_id)')
-    .eq('projects.organization_id', orgId)
-    .eq('assigned_to', userId)
-
-  const projectIds = userProjectIds?.map(p => p.project_id) || []
+  // First get projects the user is assigned to. Shared across the four
+  // collectors that need it; see `assignedProjectIds`.
+  const projectIds = await assignedProjectIds(userId, orgId)
 
   // Get deliverables that are either:
   // 1. Directly assigned to the user, OR
@@ -297,17 +354,9 @@ async function collectProjectDeliverables(userId: string, orgId: string): Promis
 async function collectProjects(userId: string, orgId: string): Promise<AttentionItem[]> {
   const items: AttentionItem[] = []
 
-  // Get project IDs where user is assigned
-  const { data: userProjectAssignments } = await supabase
-    .from('project_assignments')
-    // project_assignments has no organization_id, so it is scoped through the
-    // project it points at. `!inner` makes the embedded filter a join
-    // condition rather than an optional expansion.
-    .select('project_id, projects!inner(organization_id)')
-    .eq('projects.organization_id', orgId)
-    .eq('assigned_to', userId)
-
-  const assignedProjectIds = userProjectAssignments?.map(p => p.project_id) || []
+  // Get project IDs where user is assigned. Shared read; see
+  // `assignedProjectIds`. Renamed the local to avoid shadowing it.
+  const assignedIds = await assignedProjectIds(userId, orgId)
 
   const { data: projects, error } = await supabase
     .from('projects')
@@ -326,7 +375,7 @@ async function collectProjects(userId: string, orgId: string): Promise<Attention
 
   // Filter to projects relevant to the user (created or assigned)
   const relevantProjects = projects.filter(p =>
-    p.created_by === userId || assignedProjectIds.includes(p.id)
+    p.created_by === userId || assignedIds.includes(p.id)
   )
 
   for (const p of relevantProjects) {
@@ -777,14 +826,10 @@ async function collectQuickThoughts(userId: string, windowStart: Date, orgId: st
       .from('portfolio_holdings')
       .select('asset_id, portfolios!inner(created_by)')
       .eq('portfolios.created_by', userId),
-    supabase
-      .from('project_assignments')
-      // project_assignments has no organization_id, so it is scoped through the
-      // project it points at. `!inner` makes the embedded filter a join
-      // condition rather than an optional expansion.
-      .select('project_id, projects!inner(organization_id)')
-      .eq('projects.organization_id', orgId)
-      .eq('assigned_to', userId),
+    /* The shared read. It returns ids rather than a PostgREST response, so
+     * the destructure below reads `assignedProjects` as a plain array where
+     * the others are `{ data, error }`. Handled at the use site. */
+    assignedProjectIds(userId, orgId),
     supabase
       .from('portfolios')
       .select('id')
@@ -885,11 +930,12 @@ async function collectQuickThoughts(userId: string, windowStart: Date, orgId: st
   // Second, the shared thoughts from teammates that relate to the reader's
   // context, built from the three reads above.
   const userAssets = heldAssets.data
-  const userProjects = assignedProjects.data
   const userPortfolios = ownedPortfolios.data
 
   const assetIds = [...new Set(userAssets?.map(h => h.asset_id).filter(Boolean) || [])]
-  const projectIds = [...new Set(userProjects?.map(p => p.project_id).filter(Boolean) || [])]
+  /* `assignedProjects` is already a string[] of ids from the shared reader,
+   * not a PostgREST `{ data }` envelope like its neighbours. */
+  const projectIds = [...new Set(assignedProjects.filter(Boolean))]
   const portfolioIds = [...new Set(userPortfolios?.map(p => p.id).filter(Boolean) || [])]
 
   // Only query for teammate thoughts if user has some context
@@ -1415,16 +1461,8 @@ async function collectStaleProjects(userId: string, orgId: string): Promise<Atte
   const items: AttentionItem[] = []
   const staleThreshold = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000)
 
-  const { data: assignments } = await supabase
-    .from('project_assignments')
-    // project_assignments has no organization_id, so it is scoped through the
-    // project it points at. `!inner` makes the embedded filter a join
-    // condition rather than an optional expansion.
-    .select('project_id, projects!inner(organization_id)')
-    .eq('projects.organization_id', orgId)
-    .eq('assigned_to', userId)
-
-  const assignedIds = (assignments || []).map(a => a.project_id)
+  // The fourth caller of the same read; see `assignedProjectIds`.
+  const assignedIds = await assignedProjectIds(userId, orgId)
 
   const { data: projects, error } = await supabase
     .from('projects')
@@ -1493,6 +1531,19 @@ async function computeAttention(userId: string, windowHours: number, orgId: stri
    *
    * The result is identical. This is a reordering, not a different query.
    */
+  /*
+   * Clear the shared-read cache HERE, at the top of the pass, and nowhere
+   * else. This is the line that makes `oncePerPass` mean what its name says:
+   * one request per pass, and a genuinely fresh request on the next one.
+   *
+   * Clearing on resolve instead would defeat the point -- the four callers
+   * start in the same tick, so the first to finish would evict the entry the
+   * others are still awaiting. Clearing on a timer would be worse: it would
+   * make "is this data current" depend on wall-clock timing rather than on
+   * the refresh the user asked for.
+   */
+  resetPassCache()
+
   const [
     userStates,
     deliverables, projects, tradeItems, suggestions, notifications,
