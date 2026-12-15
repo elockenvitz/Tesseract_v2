@@ -181,14 +181,60 @@
 #             existing ones. The recovery is a grant, not a rollback.
 #
 #             Staging only. Production is NOT authorised.
+#
+# 2026-12-15  20261215000000  dry_run=true   the sector classification
+#             correction (#593, merged at cce2001c). Thirteen assets carried a
+#             wrong GICS sector -- Visa, Mastercard and Berkshire Hathaway as
+#             Consumer Staples; Procter & Gamble, Coca-Cola, Walmart and Costco
+#             as Consumer Discretionary -- so every portfolio sector breakdown
+#             was wrong by those weights. ACT AI found it unprompted.
+#
+#             It corrects BOTH stored copies. portfolio_holdings_positions is a
+#             base table with its own sector column and
+#             pro-forma-baseline-service.ts:160 reads it directly, so Trade
+#             Lab's sector exposure chart reads that copy rather than
+#             assets.sector. Correcting assets alone would have left Trade Lab
+#             showing Visa as a consumer staple while the Portfolio view showed
+#             it as a financial.
+#
+#             Proven on a disposable PostgreSQL 17.11 cluster, 22 checks, all
+#             green, including the abort-and-rollback paths. The snapshot
+#             verification was shown non-vacuous: with the snapshot UPDATE
+#             removed the migration refuses to commit with "ABORT: 7 snapshot
+#             position row(s) still hold a wrong sector".
+#
+#             Every update is guarded on the BEFORE value, so a row somebody
+#             else corrected is skipped and reported rather than overwritten,
+#             and the end state is verified in both tables rather than trusted
+#             from a row count. A second run is a no-op.
+#
+#             EXPECT A VISIBLE CHANGE. Communication Services appears as a
+#             sector for the first time in books holding GOOGL, META or NFLX,
+#             and Brightwater's Technology concentration drops from 45.72%. The
+#             concentration cards and ACT AI will say something different about
+#             the book; the new answer is the correct one. The one way a user
+#             could see this as a break -- a saved sector filter that stops
+#             matching -- was checked and retired: portfolio_universe_filters,
+#             asset_lists.screen_criteria and project_collections.filter_criteria
+#             all return 0 rows on staging AND production.
+#
+#             RLS: public.assets carries no organization_id (global reference
+#             data, the documented exception). portfolio_holdings_positions is
+#             tenant-scoped but only its sector column changes and no row is
+#             added, so no policy or grant moves.
+#
+#             Staging only. PRODUCTION IS NOT AUTHORISED -- the exact unapplied
+#             proposal is docs/production-sector-remediation.md, where the
+#             remediation is WIDER than this one (912 assets, a 335-row
+#             disagreement between the two copies, and a FICO trap).
 
 {
-  "version": "20261214030000",
+  "version": "20261215000000",
   "expect_versions": [
-    "20261214030000"
+    "20261215000000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }
