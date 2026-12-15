@@ -1297,26 +1297,40 @@ function normalizeVerbosity(value: unknown): Verbosity {
  * inference as inference, and caught a real data defect unprompted. The model
  * and the retrieval were never the problem.
  *
- * ── Why this does not cost more ──────────────────────────────────────────
+ * ── What this costs, measured rather than argued ─────────────────────────
  *
- * Three independent reasons, each checkable:
+ * An earlier version of this comment claimed the change costs nothing, on
+ * the grounds that providers bill what is generated, that the directive
+ * rather than the ceiling decides length, and that the budget reservation
+ * estimates on `limits.maxTokensPerRequest` (4096) and never on this table.
+ * The last two are still true and the reservation really is unchanged. The
+ * conclusion was still wrong, and `ai_usage_log` on staging says so.
  *
- *   1. Providers bill tokens GENERATED, not tokens permitted. An answer that
- *      came in at 150 tokens under a 700 ceiling still comes in at 150 under
- *      a 2,200 one, because the thing that decides length is the DIRECTIVE —
- *      `VERBOSITY_DIRECTIVE` and the client's `targetAnswerChars` — and not
- *      one character of that changes here.
- *   2. The budget reservation at the top of this file already estimates on
- *      `limits.maxTokensPerRequest` (4096), never on this table. Every value
- *      below is at or under that clamp, so the amount reserved per request is
- *      arithmetically unchanged, and settlement still returns the difference.
- *   3. The tier ORDER is preserved, so "depth is opt-in" still holds: a
- *      reader who does not ask for depth still gets the shorter directive.
+ * Same question, same evening, differing only in the ceiling its phrasing
+ * routed it to:
  *
- * What it does buy is the headroom the documentation asks for. The reserve is
- * deliberately generous because adaptive thinking is not budgeted by us and
- * its size is not ours to predict; the cost of over-reserving is zero, and
- * the cost of under-reserving is the message at the top of this comment.
+ *            ceiling   output tokens   cost      latency   result
+ *   brief      700         731        $0.0307     6.2s     NO ANSWER
+ *   deep      4096       2,299        $0.0467    19.7s     complete
+ *
+ * Two things follow, and both matter more than the original claim.
+ *
+ * The broken call was not cheap, it was WASTED. It generated 731 output
+ * tokens — straight through a 700 ceiling — and emitted no prose. All of it
+ * was adaptive thinking, billed and discarded. So the real comparison is not
+ * cheap versus expensive; it is $0.031 for nothing against $0.047 for an
+ * answer.
+ *
+ * And spend does rise. Not by the 3x those rows imply, because `brief` goes
+ * to 2,200 rather than 4,096 and should land near thinking plus ~150 tokens
+ * of prose. But it rises, and a comment that said otherwise would be the
+ * same mistake as the ratchet in `token-budget.test.ts` — reasoning about a
+ * permit while something else does the spending.
+ *
+ * Latency is the number to watch for a recorded demo: 19.7s is too slow, and
+ * nothing here addresses it. Both problems point at the same lever. 100% of
+ * the failed call's output was thinking, so an explicit `thinking` parameter
+ * is not an optimisation, it is the cost control — see the note below.
  *
  * If a future change sends an explicit `thinking` parameter, these numbers
  * are the first thing to revisit — `between_tools` would make most of the

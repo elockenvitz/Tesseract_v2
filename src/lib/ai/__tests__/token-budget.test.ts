@@ -142,11 +142,25 @@ const WORST_CEILING = 4096
  * this file reported a comfortable mean of 1,017.
  *
  * A ratchet on the permit could not see that, because a permit is not a
- * purchase. The number that governs spend is the DIRECTIVE — what the model
- * is told to write — and that is `targetAnswerChars`. It is now asserted
- * first, exactly, and it is UNCHANGED by the ceiling fix: 776 before, 776
- * after. That equality is this PR's cost claim, stated as arithmetic rather
- * than as a sentence.
+ * purchase. The number that governs ANSWER LENGTH is the DIRECTIVE — what the
+ * model is told to write — and that is `targetAnswerChars`. It is now
+ * asserted first, exactly, and it is UNCHANGED by the ceiling fix: 776
+ * before, 776 after.
+ *
+ * Be careful what that equality is allowed to claim. It says the model is
+ * asked for the same answer it was asked for before. It does NOT say the
+ * request costs the same, and a first draft of this comment said exactly
+ * that. Measured on staging afterwards: the truncated call still generated
+ * 731 output tokens at $0.0307 and produced no prose, while the complete one
+ * generated 2,299 at $0.0467. Fixing a truncation necessarily costs more
+ * than leaving it truncated, because a finished answer is more tokens than
+ * an unfinished one. What is bought is an answer; what it replaces was
+ * waste, not thrift.
+ *
+ * No assertion in this file can see that — actual consumption needs the
+ * provider's usage figures and these are pure functions. `ai_usage_log` is
+ * where it lives. This file bounds the REQUEST, and must not be read as
+ * bounding the bill.
  *
  * The ceiling assertions are kept, loosened to their new measured values and
  * no further, so a ceiling cannot quietly drift to the clamp.
