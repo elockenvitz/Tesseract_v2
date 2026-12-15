@@ -56,7 +56,10 @@ import { describeEmptyResponse } from "../_shared/empty-response.ts";
 import {
   describeAssetPrice,
   hasPrice,
+  impliedUpside,
   loadAssetPrice,
+  loadAssetPricesBySymbol,
+  MAX_SYMBOLS_PRICED,
 } from "../_shared/asset-price-context.ts";
 import {
   type ToolStatus,
@@ -1495,6 +1498,8 @@ In both of the latter two cases "visibility.excludes" names what the lookup coul
 Never describe this as a permissions error or suggest the reader lacks access to something they asked about. It is a statement about the lookup's reach, not an accusation.
 
 get_idea_pipeline reports MATURITY. Its four stages (exploring, researching, developing, ready_to_recommend) say how well understood an idea is and nothing else. They do NOT say whether a recommendation was submitted, whether a PM ruled, or whether anything traded — that is get_pending_decisions and get_decisions. Never report a pipeline stage as a decision or as an outcome. "stored_stage" is the raw column and may hold an older vocabulary; quote "stage_label", not "stored_stage". Honour "finished_ideas_excluded" if the reader asks about completed work: those ideas exist, they are just not live.
+
+get_pending_decisions now carries a price for each recommendation. "current_price" is a SENTENCE, not a number: it states the figure, where it came from and how old it is, and you must carry that label when you quote it — "against the last close we have, five weeks old" rather than a bare figure. "implied_upside_pct" is already computed; quote it and do not recompute it from the two fields, because it is deliberately null where the comparison would be a guess (no price, no target, or a price from the undated legacy column). A null there means the gap cannot be stated, NOT that there is no gap — say which. If "prices_omitted_for" is present those symbols were not priced at all; say so rather than implying they have no price.
 
 get_pending_decisions is the narrowest-reaching tool you have: it sees only requests the reader raised or that sit on portfolios they are on the team of. An empty result there must be reported as "nothing awaiting a ruling that is visible to you". When "idea_visible" is false the recommendation is readable but the idea behind it is not, so describe the request and say its underlying idea is not visible rather than inventing its contents.
 
@@ -3676,7 +3681,13 @@ async function executeResearchTool(
                 "portfolios:portfolio_id(id, name), " +
                 "trade_queue_items:trade_queue_item_id(id, asset_id, action, proposed_shares, " +
                 "proposed_weight, target_price, conviction, rationale, " +
-                "assets:asset_id(id, symbol, company_name))")
+                /* `current_price` is the LEGACY fossil column and is fetched
+                   only so `resolveAssetPrice` has a lowest-ranked candidate
+                   to label when no dated close exists. A dated close always
+                   outranks it, and `impliedUpside` refuses it outright,
+                   because a figure with no timestamp cannot carry an epoch.
+                   See docs: price authority F-013. */
+                "assets:asset_id(id, symbol, company_name, current_price))")
         .not("status", "in", `(${ANSWERED.join(",")})`)
         .order("created_at", { ascending: true })
         .limit(100);
@@ -3712,8 +3723,46 @@ async function executeResearchTool(
         return Number.isFinite(t) ? Math.floor((now - t) / 86_400_000) : null;
       };
 
+      /*
+       * ── The price the PM is actually being asked about ─────────────────
+       *
+       * This tool returned `target_price` and nothing to compare it with, so
+       * asked to summarise the decision inbox on deployed staging ACT AI
+       * answered: "I don't have a current price here, so I can't tell you
+       * what upside it implies."
+       *
+       * That was the correct behaviour on the input it had -- it declined to
+       * invent a figure -- and the input was what was wrong. A recommendation
+       * awaiting a ruling IS a decision about a price, and the number the PM
+       * needs is the gap between the target and the tape.
+       *
+       * `current_price` carries its own provenance sentence rather than a
+       * bare float, because `price_history_cache` holds closes of every age
+       * and the legacy `assets.current_price` column has no timestamp at all.
+       * `implied_upside_pct` is null wherever that comparison would be a
+       * guess -- see `impliedUpside`, which refuses the undated column
+       * outright. Staleness does not suppress it; the label carries that.
+       */
+      const priced = await loadAssetPricesBySymbol(
+        supabase,
+        rows.map((r: any) => ({
+          symbol: r.trade_queue_items?.assets?.symbol ?? null,
+          current_price: r.trade_queue_items?.assets?.current_price ?? null,
+        })),
+      );
+
       return toolOk("get_pending_decisions", {
         ...searched,
+        ...(priced.skipped.length
+          ? {
+              /* Said out loud: a reader told "3 of 40 have prices" can ask
+                 about the rest, where a reader told nothing assumes the
+                 silent ones have no price at all. */
+              prices_omitted_for: priced.skipped,
+              prices_omitted_reason:
+                `only the first ${MAX_SYMBOLS_PRICED} symbols are priced per call`,
+            }
+          : {}),
         records_returned: rows.length,
         requests_returned: rows.length,
         yours_to_answer: rows.filter((r: any) => r.reviewed_by === userId).length,
@@ -3739,6 +3788,27 @@ async function executeResearchTool(
             proposed_shares: r.sizing_shares ?? idea?.proposed_shares ?? null,
             proposed_weight: r.sizing_weight ?? idea?.proposed_weight ?? null,
             target_price: idea?.target_price ?? null,
+            /* A sentence, not a float: it states the figure, where it came
+               from and how old it is. `describeAssetPrice` is the same
+               renderer the asset-scoped prompt uses, so the two surfaces
+               cannot drift into describing one price two ways. */
+            current_price: idea?.assets?.symbol
+              ? describeAssetPrice(
+                  priced.prices.get(String(idea.assets.symbol).trim().toUpperCase())
+                    ?? { price: null, reason: "no_candidate" },
+                )
+              : null,
+            /* Null wherever the comparison would be a guess. Do not compute
+               this in prose from the two fields above: the undated legacy
+               column is deliberately excluded here and reads as a plain
+               number there. */
+            implied_upside_pct: (() => {
+              const p = idea?.assets?.symbol
+                ? priced.prices.get(String(idea.assets.symbol).trim().toUpperCase())
+                : null;
+              const u = p ? impliedUpside(p, idea?.target_price) : null;
+              return u === null ? null : Math.round(u * 1000) / 10;
+            })(),
             conviction: idea?.conviction ?? null,
             deferred_until: r.deferred_until ?? null,
             /* The idea row may be unreadable even when the request is: the
