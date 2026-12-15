@@ -559,14 +559,41 @@ export function useDecisionAccountability(options: UseDecisionAccountabilityOpti
     gcTime: 30 * 60_000,
     placeholderData: keepPreviousData,
     queryFn: async (): Promise<CommittedTradeRow[]> => {
+      /*
+       * The FK is NAMED, and it has to be.
+       *
+       * An unqualified embed of decision_requests -- the table name with no
+       * `!fk` after it -- is AMBIGUOUS, and PostgREST refuses the whole
+       * query with 300 PGRST201, because two foreign keys join these
+       * tables:
+       *
+       *   accepted_trades_decision_request_id_fkey
+       *     accepted_trades.decision_request_id -> decision_requests.id
+       *   decision_requests_accepted_trade_id_fkey
+       *     decision_requests.accepted_trade_id -> accepted_trades.id
+       *
+       * The second runs the other way and would embed a LIST. This needs
+       * the first: the request this trade was committed against, and the
+       * decision that request names.
+       *
+       * It shipped unqualified and the Outcomes banner did not move. A
+       * failed query here is an EMPTY map, not an error anybody sees, so
+       * every decision read as though no trade had ever been committed
+       * against it -- the exact false reading this change exists to remove.
+       * The fifteen rule tests could not catch it: they exercise the pure
+       * rule, and the rule was right. Only the live request shape was wrong.
+       *
+       * The select string is sent verbatim as a URL parameter, so it can
+       * hold no comment of its own. This one stays out here.
+       */
       let q = supabase
         .from('accepted_trades')
-        .select(`
-          id, trade_queue_item_id, decision_request_id, action,
-          execution_status, execution_completed_at,
-          delta_shares, delta_weight, acceptance_note,
-          decision_requests(trade_queue_item_id)
-        `)
+        .select(
+          'id, trade_queue_item_id, decision_request_id, action, '
+          + 'execution_status, execution_completed_at, '
+          + 'delta_shares, delta_weight, acceptance_note, '
+          + 'decision_requests!accepted_trades_decision_request_id_fkey(trade_queue_item_id)',
+        )
         .eq('is_active', true)
 
       if (filters?.portfolioIds && filters.portfolioIds.length > 0) {
