@@ -86,12 +86,95 @@ describe('AssetContextStrip — firm consensus vs the reader', () => {
 })
 
 describe('AssetContextStrip — target, upside, exposure attribution, freshness', () => {
-  it('computes upside from the live spot and labels the target as the firm’s', () => {
+  it('computes upside from the live spot, and says nothing about whose target it is', () => {
+    // A target with no basis is a number the hook could not attribute. The
+    // old assertion wanted "firm target" here, which attributed it to the
+    // whole firm on no evidence at all.
     ws.data = { ...EMPTY_WS, target: 1480 }
     renderStrip(1240)
     expect(screen.getByText('$1,480')).toBeTruthy()
     expect(screen.getByText('+19.4%')).toBeTruthy() // (1480-1240)/1240
-    expect(screen.getByText('firm target')).toBeTruthy()
+    expect(screen.queryByText('firm target')).toBeNull()
+  })
+
+  /*
+   * The strip published an ARBITRARY CASE as the firm's number.
+   *
+   * Every asset in this book with an official target has several: Bull, Base
+   * and Bear are each `is_official`. Measured on staging, Brightwater, 22 of
+   * 22. The strip took whichever row the unordered query returned first,
+   * labelled it "firm target", and printed its upside beside it. On $NVDA
+   * that was the bull case -- 240 at "+94.1%" against a weighted 159.50 and a
+   * 123.62 price, a gap that averages $129.75 across the 20 weighted assets.
+   *
+   * The label must now say what the number is. These three tests pin the
+   * three answers; the sub-label is the whole point, so each asserts it.
+   */
+  it('says the number is a BLEND, not the firm target, when the cases are weighted', () => {
+    // 240*.25 + 150*.55 + 85*.20 = 159.50, the real $NVDA ladder.
+    ws.data = {
+      ...EMPTY_WS,
+      target: 159.5,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+    }
+    renderStrip(125.18)
+    expect(screen.getByText('weighted across 3 cases')).toBeTruthy()
+    // The old label would be a lie here, so it must be gone.
+    expect(screen.queryByText('firm target')).toBeNull()
+    expect(screen.getByText('+27.4%')).toBeTruthy()
+  })
+
+  it('names WHICH case is on screen when several are official and unweighted', () => {
+    // No blend is honest without weights, so one case is shown -- and the
+    // reader is told it is one of several rather than the firm's view.
+    ws.data = {
+      ...EMPTY_WS,
+      target: 240,
+      targetBasis: { kind: 'one_of_many', caseCount: 3, caseName: 'Bull', authorCount: 1 },
+    }
+    renderStrip(125.18)
+    expect(screen.getByText('Bull of 3, unweighted')).toBeTruthy()
+    expect(screen.queryByText('firm target')).toBeNull()
+  })
+
+  it('names the lone case instead of calling it the firm target', () => {
+    /*
+     * This used to assert the string "firm target", on the reasoning that one
+     * official case made the old label right. It does not. `is_official` is
+     * set by a trigger from `is_covering_analyst` and means "the covering
+     * analyst wrote this" -- it is one person's target for one scenario, and
+     * on staging it can even be a PREVIOUS coverer's, because the flag is
+     * never cleared when coverage moves. Calling that the firm's target is
+     * the same overclaim as the bull case, with a smaller denominator.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 1480,
+      targetBasis: { kind: 'single', caseCount: 1, caseName: 'Base', authorCount: 1 },
+    }
+    renderStrip(1240)
+    expect(screen.getByText('Base only, not weighted')).toBeTruthy()
+    expect(screen.queryByText('firm target')).toBeNull()
+  })
+
+  it('never prints the words "firm target" on any basis the hook can produce', () => {
+    // One assertion over every branch, so a future label cannot quietly
+    // reintroduce the claim in a case nobody wrote a test for.
+    const bases = [
+      { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      { kind: 'probability_weighted', caseCount: 3, authorCount: 2 },
+      { kind: 'one_of_many', caseCount: 4, caseName: 'Bull', authorCount: 2 },
+      { kind: 'one_of_many', caseCount: 2, caseName: null, authorCount: 1 },
+      { kind: 'single', caseCount: 1, caseName: 'Base', authorCount: 1 },
+      { kind: 'single', caseCount: 1, caseName: null, authorCount: 1 },
+      null,
+    ] as const
+    for (const basis of bases) {
+      ws.data = { ...EMPTY_WS, target: 200, targetBasis: basis }
+      const { container, unmount } = renderStrip(150)
+      expect(container.textContent ?? '').not.toMatch(/firm target/i)
+      unmount()
+    }
   })
 
   it('shows a target with no upside when there is no spot to compare', () => {
