@@ -62,6 +62,21 @@ export const FIGURE_RULES: readonly string[] = Object.freeze([
   'Write a change with its sign: +4.2%, -180bps. Write a level without one: 4.2%, 18.5x.',
   'Keep the unit you were given. Do not convert, round further or rescale a figure from a record.',
   'Never write a number that is not in a record or derivable from one in a stated step.',
+  // Two rules about one failure. Asked what the analysts' cases said about
+  // $NVDA, the assistant returned the three prices and then said "No
+  // probability weights are recorded on the scenarios... The first step is to
+  // ask Mitchell for weights." All 68 rows carried a weight. Telling a PM to
+  // go and ask a colleague for a figure the firm already holds is worse than
+  // saying nothing. And the weighted value itself is a sum of products over
+  // stored numbers: computed server-side, where it can be checked, never in
+  // prose, where one slipped digit reads exactly like a correct answer.
+  // NO BACKTICKS. The edge function mirrors these lines inside a JS template
+  // literal, where a backtick ends the string: the first draft of these two
+  // rules truncated the ENTIRE remaining prompt -- tables, headings, shape,
+  // everything after them -- and the only thing that noticed was the
+  // character-for-character mirror test.
+  'A probability-weighted value comes from the valuation_weighted field. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.',
+  'Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in probability_pct; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.',
 ])
 
 /**
