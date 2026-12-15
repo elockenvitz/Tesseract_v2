@@ -67,6 +67,28 @@ type Admin = any
 const COVERAGE_START_DATE = '2025-12-01'
 
 /** One coverage row as this seeder wants it to exist. */
+/**
+ * A coverage row as `seedCoverageConverging` reads it back.
+ *
+ * Deliberately NOT `CoverageRow`: that is what the seeder WRITES, and it
+ * carries `organization_id` and `created_by` which the read does not select,
+ * while this carries `id` which the write does not supply. Conflating them
+ * would make the compiler accept a row object that the convergence code
+ * cannot actually produce.
+ *
+ * Keep this in step with the `.select()` list in `seedCoverageConverging`.
+ */
+export interface ExistingCoverage {
+  id: string
+  asset_id: string
+  user_id: string
+  analyst_name: string
+  start_date: string
+  is_active: boolean
+  notes: string | null
+  coverage_scope: string
+}
+
 export interface CoverageRow {
   organization_id: string
   asset_id: string
@@ -220,13 +242,30 @@ export async function seedCoverageConverging(
   seatIds: string[],
   desired: CoverageRow[],
 ): Promise<{ inserted: number; updated: number; unchanged: number }> {
-  const { data: existing, error: readErr } = await admin.from('coverage')
+  const { data, error: readErr } = await admin.from('coverage')
     .select('id, asset_id, user_id, analyst_name, start_date, is_active, notes, coverage_scope')
     .eq('organization_id', organizationId).in('user_id', seatIds)
   if (readErr) throw new Error(`Could not read existing coverage: ${readErr.message}`)
 
+  /*
+   * Named, rather than left to inference.
+   *
+   * `deno check` could not infer a row shape from the builder here, so every
+   * field read below came back as TS2339 "does not exist on type '{}'" and
+   * the map callback as TS7006 -- seven diagnostics, which is exactly the
+   * number that put repo-wide type errors over the `guard:types` ceiling
+   * (8033 against 8026) and failed `guard:edge` at the same time.
+   *
+   * The shape is not a guess: it is the column list in the `.select()` two
+   * lines above, and `ExistingCoverage` sits beside it so the two have to be
+   * edited together. Nullability follows the table -- `notes` is the only
+   * one of these that is nullable, and the comparison below already treats
+   * it that way.
+   */
+  const existing = (data ?? []) as ExistingCoverage[]
+
   const key = (r: { asset_id: string; user_id: string }) => `${r.asset_id}|${r.user_id}`
-  const byKey = new Map((existing ?? []).map((r) => [key(r), r]))
+  const byKey = new Map<string, ExistingCoverage>(existing.map((r) => [key(r), r]))
 
   const toInsert: CoverageRow[] = []
   const toUpdate: { id: string; patch: Partial<CoverageRow> }[] = []
