@@ -199,7 +199,7 @@ describe('F. a valid AMZN ladder always produces the card', () => {
     expect(r.ok).toBe(true)
     if (r.ok) {
       expect(r.card.type).toBe('scenario_gap')
-      expect(r.card.headline).toContain('above every case')
+      expect(r.card.headline).toContain('above every recorded case')
       expect(r.card.id).toBe('scenario_gap:a-amzn')
     }
   })

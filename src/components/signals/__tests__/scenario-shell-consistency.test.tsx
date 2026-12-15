@@ -50,7 +50,7 @@ describe('A. one shell, whatever the finding', () => {
   it('produces both states from the same builder and type', () => {
     expect(amzn.type).toBe('scenario_gap')
     expect(dash.type).toBe('scenario_gap')
-    expect(amzn.headline).toContain('above every case')
+    expect(amzn.headline).toContain('above every recorded case')
     expect(dash.headline).toContain('expected value')
   })
 
