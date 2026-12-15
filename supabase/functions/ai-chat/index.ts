@@ -1264,10 +1264,68 @@ function normalizeVerbosity(value: unknown): Verbosity {
  * Clamped against the platform's max_tokens_per_request, never above it. The
  * old behaviour — 4096 for every request regardless of what was asked — is
  * why a "is this still a buy" question could come back as eight paragraphs.
+ *
+ * ── A ceiling is not a length, and that distinction is load-bearing ───────
+ *
+ * Measured on deployed staging, 2026-12-14, Brightwater, signed in. The
+ * pane's own first suggested prompt — "Summarize the recommendations waiting
+ * for a decision" — returned:
+ *
+ *     "I found 3 relevant records but ran out of room before writing the
+ *      answer. The sources below are what I retrieved."
+ *
+ * Retrieval was perfect: three PM rulings, right tickers, right dates, right
+ * waiting-days, rendered as citation objects under the sentence. Only the
+ * prose was missing. `stop_reason` was `max_tokens`, which is the one case
+ * `_shared/empty-response.ts` exists to report honestly.
+ *
+ * The question resolves to `brief`, so the ceiling was SEVEN HUNDRED tokens
+ * — and this function has never sent a `thinking` parameter, which on
+ * `claude-sonnet-5-5` does not mean thinking is off. It means ADAPTIVE. The
+ * API documentation is explicit about what follows: "Because thinking counts
+ * toward max_tokens, set it high enough to leave room for both the reasoning
+ * and the answer." Seven hundred tokens, shared between silent reasoning and
+ * an answer, on a turn that also carries tool results, is not enough room for
+ * both. It was never a length problem. It was a floor-versus-ceiling
+ * confusion: the number that was supposed to stop a rambling answer was
+ * stopping every answer.
+ *
+ * Proven by experiment rather than inference. The SAME question, reworded as
+ * "Walk me through the recommendations waiting for a decision" — which trips
+ * a DEEP_PATTERNS regex on the client and nothing else — came back complete,
+ * led with its judgment, named analysts and portfolios, marked its own
+ * inference as inference, and caught a real data defect unprompted. The model
+ * and the retrieval were never the problem.
+ *
+ * ── Why this does not cost more ──────────────────────────────────────────
+ *
+ * Three independent reasons, each checkable:
+ *
+ *   1. Providers bill tokens GENERATED, not tokens permitted. An answer that
+ *      came in at 150 tokens under a 700 ceiling still comes in at 150 under
+ *      a 2,200 one, because the thing that decides length is the DIRECTIVE —
+ *      `VERBOSITY_DIRECTIVE` and the client's `targetAnswerChars` — and not
+ *      one character of that changes here.
+ *   2. The budget reservation at the top of this file already estimates on
+ *      `limits.maxTokensPerRequest` (4096), never on this table. Every value
+ *      below is at or under that clamp, so the amount reserved per request is
+ *      arithmetically unchanged, and settlement still returns the difference.
+ *   3. The tier ORDER is preserved, so "depth is opt-in" still holds: a
+ *      reader who does not ask for depth still gets the shorter directive.
+ *
+ * What it does buy is the headroom the documentation asks for. The reserve is
+ * deliberately generous because adaptive thinking is not budgeted by us and
+ * its size is not ours to predict; the cost of over-reserving is zero, and
+ * the cost of under-reserving is the message at the top of this comment.
+ *
+ * If a future change sends an explicit `thinking` parameter, these numbers
+ * are the first thing to revisit — `between_tools` would make most of the
+ * reserve unnecessary on Sonnet 5.5, and nothing else on this model accepts
+ * being turned off.
  */
 const VERBOSITY_MAX_TOKENS: Record<Verbosity, number> = {
-  brief:    700,
-  standard: 1200,
+  brief:    2200,
+  standard: 3000,
   deep:     4096,
 };
 
