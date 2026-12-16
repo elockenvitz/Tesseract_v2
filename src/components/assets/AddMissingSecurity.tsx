@@ -27,7 +27,7 @@
  * `type="button"` on every control here is load-bearing -- a bare `<button>`
  * inside a form submits it, which would post a half-filled idea.
  */
-import React, { useState } from 'react'
+import { useState } from 'react'
 import { AlertTriangle, Loader2, Plus, Search } from 'lucide-react'
 import { clsx } from 'clsx'
 import {

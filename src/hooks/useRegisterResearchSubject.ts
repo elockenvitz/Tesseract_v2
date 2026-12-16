@@ -114,15 +114,49 @@ export async function registerResearchSubject(
   if (!checked.ok) throw new SubjectDraftError(REFUSAL_COPY[checked.reason])
   const d = checked.draft
 
-  const { data, error } = await supabase.rpc('register_research_subject', {
+  /*
+   * Cast, because `database.ts` does not know this function.
+   *
+   * The generated types are regenerated from a live database, and this
+   * function does not exist in one until its migration is applied -- so on
+   * the branch that ADDS it, `rpc()` narrows its args parameter to
+   * `undefined` and every argument is a type error. Regenerating the types
+   * before the migration lands is not possible, and widening them by hand
+   * would put a hand-written entry into a generated file.
+   *
+   * The cast costs nothing real here: project memory already records that
+   * `database.ts` is inert for the data path, so no Supabase call in this
+   * product is type-checked against the schema anyway. The actual contract
+   * for these arguments is enforced in two places that ARE checked -- the
+   * function's own validation, and `checkSubjectDraft`, which a drift test
+   * pins to the migration file.
+   *
+   * Remove this once the migration is applied and the types are regenerated.
+   */
+  const rpc = supabase.rpc as unknown as (
+    fn: 'register_research_subject',
+    args: Record<string, string | null>,
+  ) => Promise<{ data: unknown; error: { message?: string; hint?: string } | null }>
+
+  /*
+   * `?? null` on every optional, rather than letting `undefined` through.
+   *
+   * An `undefined` value is dropped from the JSON body, so the argument is
+   * omitted and PostgREST falls back to the function's own DEFAULT. That
+   * happens to be NULL today, which makes this look like a no-op -- but it
+   * means the request body silently depends on a SQL default, and a future
+   * change to that default would alter what this call sends without
+   * touching this file. Sending the null explicitly keeps the contract here.
+   */
+  const { data, error } = await rpc('register_research_subject', {
     p_symbol: d.symbol,
     p_company_name: d.companyName,
-    p_exchange: d.exchange,
-    p_asset_type: d.assetType,
-    p_currency: d.currency,
-    p_mic: d.mic,
-    p_isin: d.isin,
-    p_identity_source: d.identitySource,
+    p_exchange: d.exchange ?? null,
+    p_asset_type: d.assetType ?? null,
+    p_currency: d.currency ?? null,
+    p_mic: d.mic ?? null,
+    p_isin: d.isin ?? null,
+    p_identity_source: d.identitySource ?? null,
   })
 
   if (error) {
