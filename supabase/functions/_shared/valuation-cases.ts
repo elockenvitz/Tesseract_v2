@@ -159,3 +159,30 @@ export function resolveValuationCases(
     authorCount,
   };
 }
+
+/**
+ * A case author's display name, or an explicit statement that it is unreadable.
+ *
+ * NEVER returns an empty string or a bare null that reads as "no author". A
+ * case always has one; what varies is whether this caller may READ their
+ * profile. `public.users` is readable under "Users can read users in current
+ * org", which requires an ACTIVE membership -- and a superseded case belongs
+ * by definition to a PREVIOUS coverer, who may have left. The embed then
+ * returns null with no error, so a caller that treats null as "unattributed"
+ * would quietly drop the attribution it was asked to preserve.
+ *
+ * The sentinel is prose because it goes to a language model, which must be
+ * able to say WHY it cannot name someone rather than omitting them.
+ */
+export const UNREADABLE_AUTHOR = "name not readable (no longer an active member of this organization)";
+
+export function authorNameOf(row: unknown): string {
+  const u = (row as { users?: { first_name?: string | null; last_name?: string | null; email?: string | null } } | null | undefined)?.users;
+  if (!u) return UNREADABLE_AUTHOR;
+  const full = [u.first_name, u.last_name].filter((x) => !!x && String(x).trim() !== "").join(" ").trim();
+  if (full !== "") return full;
+  // An email is a weaker attribution than a name and a far better one than a
+  // UUID, so it is the fallback rather than a failure.
+  const email = (u.email ?? "").trim();
+  return email !== "" ? email : UNREADABLE_AUTHOR;
+}
