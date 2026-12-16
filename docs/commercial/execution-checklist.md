@@ -4,7 +4,7 @@ Live state of the approved commercial-readiness and pilot-readiness backlog.
 Updated as work lands. One row per task; evidence is a command, a PR, or a
 measured figure, never "verified".
 
-Session of 2026-12-15 / overnight 16 Dec.
+Session of 2026-12-15 / overnight 16 Dec. Last updated after PR #613.
 
 ---
 
@@ -46,15 +46,41 @@ Session of 2026-12-15 / overnight 16 Dec.
 |---|---|---|---|
 | B1 | Audit every writer to `assets` | `DONE` | Repo-wide: **no `src` code inserts into the table**. The 3 `.from('assets')` hits are the storage BUCKET of the same name. Only writer is `scripts/staging/seed-staging.mjs` (service_role, staging) |
 | B2 | Audit the authenticated INSERT policy on production | `DONE` | SELECT `USING(true)`; INSERT `WITH CHECK (auth.uid()=created_by)`; UPDATE/DELETE on `created_by` — all to `authenticated`. Grants are **column-level**: `has_table_privilege(INSERT)` reads FALSE while `has_any_column_privilege` reads TRUE, on **22 of 34 columns** including `identity_source`, `lifecycle_status`, `current_price` |
-| B3 | Close the bypass | `DONE` (prepared) | PR #608 → `32056a16`. REVOKEs, policy drop discovered by `polcmd`, blank-sector constraint. **Not applied anywhere** |
+| B3 | Close the bypass | `WIP` | PR #608 → `32056a16`. **Verified UNAPPLIED on staging too**, not just production: `has_any_column_privilege(authenticated, assets, INSERT)` is true there, 3 write policies, no `assets_sector_not_blank`, ledger at `20261215200000`. A dry run against staging is requested through `.github/apply-migration-staging.request` |
 | B4 | Prove nothing legitimate breaks | `DONE` | Production census: 912 rows, all `yahoo_chart_v8:*`, 406 service_role + 506 from one 2025 account, **0 provisional rows** |
 | B5 | Regression suite, red before / green after | `DONE` | `npm run test:migration-assets-write-surface` 9/9; `--inject` 14/14, five injections by name |
 | B6 | Empty sector is not a classification | `DONE` | `UPDATE … SET sector = NULL WHERE sector = ''` + `CHECK (sector <> '')`, both columns |
 | B7 | Rate limits, concurrency, idempotency | `TODO` | Deliberately excluded from #608 and recorded as excluded in its body |
-| B8 | Bare-symbol uniqueness limitation | `TODO` | Not yet documented; the brief asks for the smallest safe mitigation only |
+| B8 | Bare-symbol uniqueness limitation | `DONE` (documented) | PR #613. `assets_symbol_key` is `UNIQUE (symbol)`, non-partial; the ISIN/MIC and FIGI keys are PARTIAL so they do not constrain a provisional row. Recommended mitigation: return the existing row's identity on conflict so the client can ask. Advises AGAINST `UNIQUE (symbol, exchange)` — 406 production rows need a backfill |
 | B9 | Provisional rows must not pollute other orgs | `TODO` | Production has 0 provisional rows, so there is no live exposure. The visibility model itself is unaddressed |
 | B10 | No financial calculation on an unverified identity | `TODO` | Not audited |
 | B11 | EODHD discovery within current entitlement | `TODO` | Not investigated this session |
+
+### A11: Lists and the dashboard were 65 points wrong on the filming asset
+
+`useBatchedTargets` selected `asset_id, price, is_official, updated_at`, ordered
+by `updated_at` and took ONE row per asset. A row of `analyst_price_targets` is
+one SCENARIO of a ladder, so the list published a scenario as the view. All
+three rows of each ladder were written the same day, so the order tied and the
+winner was whatever Postgres returned first.
+
+Measured from the PM seat, before and after PR #611:
+
+| | Before | After | Weighted value | Row it had picked |
+|---|---|---|---|---|
+| **NVDA** | **$85.00 (−28.7%)** | **$159.50 (+33.8%)** | 159.50 | **Bear** |
+| **MSFT** | **$620.00 (+46.8%)** | **$506.00 (+19.8%)** | 506.00 | **Bull** |
+| **UNH** | **$470.00 (+39.2%)** | **$365.50 (+8.2%)** | 365.50 | **Bull** |
+| PG | $165.00 (−4.0%) | $166.50 (−3.1%) | 166.50 | Base |
+| META (control) | $720.00 (+9.5%) | $720.00 — unmoved | 720.00 | Base |
+
+NVDA is the asset the recording package designates as the SAFE one to film,
+precisely because the Asset Page and ACT AI were verified to agree on it. Two
+of the five looked right, which is why it survived review. The dashboard
+embeds the same component, so one defect, two surfaces, one fix.
+
+Four injections caught by name. The first PERSISTED through `git checkout --`
+because the test file was untracked; caught by grepping for the marker.
 
 ### The two migration defects the suite caught
 
@@ -85,7 +111,7 @@ Both found by RUNNING it, not by reading it:
 
 | # | Task | Status | Evidence |
 |---|---|---|---|
-| D1 | All Assets: held status + portfolio weights | `UNVERIF` | PR #609. Two columns through `renderExtraCell`; no table change needed |
+| D1 | All Assets: held status + portfolio weights | `UNVERIF` | PR #609 → `da4804cb`. Two columns through `renderExtraCell`; no table change needed. Not yet looked at on the deployed app |
 | D2 | All Assets: default-column preset that reaches a reader | `UNVERIF` | PR #609. The surface passed **no `columnPreset`**, so version was null on both sides of `mergeSavedColumns` → stored layout won in full → **no `DEFAULT_COLUMNS` change could reach any existing user** |
 | D3 | Preserve existing customisation | `UNVERIF` | Three-way merge; tests prove a chosen width and a deliberate hide both survive the bump |
 | D4 | Useful default sort | `UNVERIF` | `initialSortBy="weight"` desc. Was `updated_at`, which read "19h ago" on every row |
@@ -93,7 +119,7 @@ Both found by RUNNING it, not by reading it:
 | D6 | Holdings collapse avoided | `UNVERIF` | Latest snapshot per portfolio; weights never summed across books |
 | D7 | Asset Page access preserved | `DONE` | `OPEN_COLUMN` untouched |
 | D8 | Missing cell renderers implemented | `TODO` | `price_target`, `upside`, `rating`, `market_cap`, fundamentals. Separate change by design |
-| D9 | Lists pass | `TODO` | Not started |
+| D9 | Lists pass | `DONE` | PR #611. The valuation defect above, plus a permanently-zero "0 collaborative" dropped from the header. Reviewed the deployed surface from the PM seat first, as the brief asked |
 | D10 | Verify on the deployed app from the PM seat | `TODO` | After #609 deploys |
 
 ---
@@ -151,7 +177,7 @@ Both found by RUNNING it, not by reading it:
 
 | # | Task | Status | Evidence |
 |---|---|---|---|
-| J1 | Isolated ANT remediation plan | `WIP` | #608 merged to staging; the written release plan does not exist yet |
+| J1 | Isolated ANT remediation plan | `DONE` | PR #613, `docs/security/ant-production-remediation-plan.md`. **Splits into two releases** on the finding that production's frontend has NO registration UI (`src/lib/asset-discovery/` is staging-only, `origin/main` has none): Release A closes the escalation and breaks nothing but helps the user not at all; Release B is their actual fix and depends on A. Release A is genuinely isolated — none of the other 13 unapplied migrations is required |
 | J2 | Isolated security remediation | `TODO` | |
 | J3 | Financial data remediation | `TODO` | = H1, H2 |
 | J4 | Coordinated MVP release manifest | `TODO` | |
