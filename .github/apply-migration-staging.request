@@ -440,6 +440,26 @@
 #             section 5 exception, and no policy is touched.
 #
 #             Staging only. PRODUCTION IS NOT AUTHORISED.
+#
+#             OUTCOME: PASSED. Run 49688831070.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215200000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215200000  dry_run=FALSE   apply the ambiguity fix to
+#             staging for real. Same request, same single version; only this
+#             log and the flag differ.
+#
+#             VERIFICATION IS NOT THE APPLY. The previous entry in this log
+#             applied cleanly, self-verified, and shipped a function that
+#             failed on every call. After this run the check is to drive the
+#             REAL form from the PM seat and then read the row back:
+#               select symbol, identity_source, lifecycle_status, current_price
+#                 from assets where symbol = 'ANT';
+#             Expect one row, user_provisional, unresolved, and a NULL price.
+#
+#             Authorised for staging. Production is NOT authorised.
 
 {
   "version": "20261215200000",
@@ -449,5 +469,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
