@@ -36,6 +36,8 @@ import { largestWeightByAsset, weightsByAsset } from '../../lib/portfolio/holdin
 import { useSparklines } from '../useSparklines'
 import { useRatingScales, type ConvictionLevel } from '../useAnalystRatings'
 import { stateOf, type ResearchState, type ResearchSubject } from '../../lib/desktop-research/model'
+import { resolveValuationCases, type CaseAuthority } from '../../lib/valuation/case-resolution'
+import { weightedScenarioValue } from '../../lib/valuation/weighted-scenarios'
 import { FINAL_STAGE } from '../../lib/ideas/stage-model'
 
 /**
@@ -92,13 +94,38 @@ export interface ListRowSignal {
   ratingValue: string | null
   ratingColor: string | null
   conviction: ConvictionLevel | null
+  /**
+   * The asset's probability-weighted valuation, or null when the cases do not
+   * support one.
+   *
+   * NOT a row out of `analyst_price_targets`. It used to be: the read took one
+   * arbitrary row per asset, and because a target row IS one scenario of a
+   * ladder, the list published a single scenario as "the view". On staging
+   * that rendered $NVDA at $85 (-28.7%) -- the BEAR case -- while the asset
+   * header and ACT AI both said $160 (+33.8%) for the same three rows. MSFT
+   * and UNH showed their Bull cases. Which one surfaced depended on an
+   * `updated_at` tie, so it was not even consistently the bear or the bull.
+   */
   targetPrice: number | null
+  /** How many cases the weighted value spans. 0 when there is no value. */
+  targetCaseCount: number
+  /** Whose view it is. See `case-resolution.ts`. */
+  targetAuthority: CaseAuthority | null
+  /**
+   * Why there is no weighted value, when there is none.
+   *
+   * Carried so a blank cell can be explained rather than read as "no research
+   * exists". `weights_do_not_sum` in particular means the cases ARE there and
+   * the set is incoherent, which is a research problem the reader can act on.
+   */
+  targetRefusal: string | null
 }
 
 const EMPTY: ListRowSignal = {
   state: null, subject: null, weightPct: null, closes: null,
   bookName: null, bookCount: 0,
   ratingValue: null, ratingColor: null, conviction: null, targetPrice: null,
+  targetCaseCount: 0, targetAuthority: null, targetRefusal: null,
   work: { tier: 'clear', label: '', count: 0, secondary: null },
   idea: null,
 }
@@ -113,10 +140,22 @@ interface RatingRow {
 }
 
 interface TargetRow {
+  id: string
   asset_id: string
+  user_id: string | null
+  scenario_id: string | null
   price: number | string | null
+  probability: number | string | null
   is_official: boolean | null
+  created_at: string
   updated_at: string
+  scenarios?: { name?: string | null } | null
+}
+
+/** One row of `coverage`, for resolving whose cases are the coverage case. */
+interface CoverageRow {
+  asset_id: string
+  user_id: string | null
 }
 
 /**
@@ -158,6 +197,20 @@ function useBatchedRatings(ids: string[]) {
   })
 }
 
+/**
+ * Every case row for these assets -- NOT one row per asset.
+ *
+ * The previous version selected `asset_id, price, is_official, updated_at`
+ * and took one row per asset through `pickPerAsset`. That is correct for a
+ * rating, where an analyst has one, and WRONG for a target, where a row is
+ * one scenario of a ladder. It also selected neither `probability` nor
+ * `scenario_id` nor `user_id`, so there was nothing to resolve the ladder
+ * with even if the caller had wanted to.
+ *
+ * The resolution itself is `resolveValuationCases` + `weightedScenarioValue`,
+ * the same pair the asset header and ACT AI use, so a list row and the asset
+ * page cannot publish different numbers for the same three rows again.
+ */
 function useBatchedTargets(ids: string[]) {
   const { currentOrgId } = useOrganization()
   const key = ids.join('|')
@@ -169,12 +222,52 @@ function useBatchedTargets(ids: string[]) {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('analyst_price_targets')
-        .select('asset_id, price, is_official, updated_at')
+        .select('id, asset_id, user_id, scenario_id, price, probability, is_official, created_at, updated_at, scenarios(name)')
         .eq('organization_id', currentOrgId!)
         .in('asset_id', ids)
-        .order('updated_at', { ascending: false })
       if (error) throw new Error(error.message)
-      return pickPerAsset((data ?? []) as TargetRow[])
+      // Grouped, not collapsed. The resolution needs the whole ladder.
+      const byAsset = new Map<string, TargetRow[]>()
+      for (const row of (data ?? []) as unknown as TargetRow[]) {
+        const arr = byAsset.get(row.asset_id)
+        if (arr) arr.push(row)
+        else byAsset.set(row.asset_id, [row])
+      }
+      return byAsset
+    },
+  })
+}
+
+/**
+ * Who currently covers each asset, so the resolution can tell a coverage case
+ * from one analyst's own.
+ *
+ * Org-scoped by its policy AND by an explicit filter, so it stays inside the
+ * tenant scan without an exemption.
+ */
+function useBatchedCoverage(ids: string[]) {
+  const { currentOrgId } = useOrganization()
+  const key = ids.join('|')
+  return useQuery({
+    queryKey: ['list-row-signals', 'coverage', currentOrgId, key],
+    enabled: !!currentOrgId && ids.length > 0,
+    staleTime: 5 * 60_000,
+    placeholderData: prev => prev,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('coverage')
+        .select('asset_id, user_id')
+        .eq('organization_id', currentOrgId!)
+        .eq('is_active', true)
+        .in('asset_id', ids)
+      if (error) throw new Error(error.message)
+      const out = new Map<string, string>()
+      for (const row of (data ?? []) as CoverageRow[]) {
+        if (row.asset_id && row.user_id && !out.has(row.asset_id)) {
+          out.set(row.asset_id, row.user_id)
+        }
+      }
+      return out
     },
   })
 }
@@ -207,6 +300,7 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
   const { scales } = useRatingScales()
   const { data: ratings } = useBatchedRatings(ids)
   const { data: targets } = useBatchedTargets(ids)
+  const { data: coveringByAsset } = useBatchedCoverage(ids)
 
   const subjectByAsset = useMemo(() => {
     const m = new Map<string, ResearchSubject>()
@@ -298,8 +392,25 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
       if (!id) continue
       const subject = subjectByAsset.get(id) ?? null
       const rating = ratings?.get(id) ?? null
-      const target = targets?.get(id) ?? null
-      const targetPrice = target?.price == null ? null : Number(target.price)
+      /*
+       * The asset's view, resolved the same way the asset header resolves it.
+       *
+       * `resolveValuationCases` picks ONE author's ladder -- the covering
+       * analyst's when they have one -- and collapses it to one row per
+       * scenario. `weightedScenarioValue` then refuses unless every case
+       * carries a weight and the weights sum to 100 within a point. A refusal
+       * yields null here rather than a fallback row, because the fallback row
+       * is precisely the bug: a single scenario presented as the view.
+       */
+      const caseRows = targets?.get(id) ?? []
+      const resolved = resolveValuationCases(caseRows, {
+        coveringUserId: coveringByAsset?.get(id) ?? null,
+      })
+      /* `null` price on purpose: only `value` is wanted here. The cell
+         computes upside against the LIVE quote it already holds, which is the
+         right price authority -- `assets.current_price` is a fossil. */
+      const weighted = weightedScenarioValue(resolved.cases, null)
+      const targetPrice = weighted.value ?? null
       const state = subject ? stateOf(subject) : null
       const idea = ideaByAsset.get(id) ?? null
       byAsset.set(id, {
@@ -316,7 +427,10 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
           ? colorFor.get(`${rating.rating_scale_id}:${rating.rating_value}`) ?? null
           : null,
         conviction: rating?.conviction ?? null,
-        targetPrice: Number.isFinite(targetPrice) ? targetPrice : null,
+        targetPrice: targetPrice != null && Number.isFinite(targetPrice) ? targetPrice : null,
+        targetCaseCount: weighted.value != null ? resolved.cases.length : 0,
+        targetAuthority: resolved.cases.length > 0 ? resolved.authority : null,
+        targetRefusal: weighted.value == null ? weighted.reason ?? null : null,
       })
     }
     return {
@@ -328,5 +442,5 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
       /** True once every name in the list was inside the id cap. */
       complete: ids.length >= assetIdKey(assets.map(a => a?.id)).length,
     }
-  }, [assets, subjectByAsset, ideaByAsset, ratings, targets, weights, exposure, sparklines, colorFor, ids])
+  }, [assets, subjectByAsset, ideaByAsset, ratings, targets, coveringByAsset, weights, exposure, sparklines, colorFor, ids])
 }

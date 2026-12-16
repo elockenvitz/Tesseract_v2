@@ -123,6 +123,10 @@ const EMPTY_SIGNAL: ListRowSignal = {
   state: null, subject: null, weightPct: null, closes: null,
   bookName: null, bookCount: 0,
   ratingValue: null, ratingColor: null, conviction: null, targetPrice: null,
+  // The list now RESOLVES the ladder instead of taking one row out of it,
+  // so a signal carries how many cases the number spans and why it is absent
+  // when it is. See useListRowSignals and list-row-valuation.test.ts.
+  targetCaseCount: 0, targetAuthority: null, targetRefusal: null,
   work: { tier: 'clear', label: '', count: 0, secondary: null },
   idea: null,
 }

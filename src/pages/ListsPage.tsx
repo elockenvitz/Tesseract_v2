@@ -577,7 +577,19 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
         <div className="w-full flex items-baseline pb-3 border-b border-gray-900/[0.07] dark:border-white/[0.09]">
           {[
             { n: summary.universes, l: `universe${summary.universes === 1 ? '' : 's'}` },
-            { n: summary.collaborative, l: 'collaborative' },
+            /*
+             * Dropped when zero, like the attention figure below.
+             *
+             * An organisation with no collaborative universes -- which is
+             * every organisation on staging -- got a permanent "0
+             * collaborative" occupying a slot in a three-figure header. A
+             * metric that can only ever read zero is not a measurement; it is
+             * a gap where one should be. The attention count already follows
+             * this rule two blocks down.
+             */
+            ...(summary.collaborative > 0
+              ? [{ n: summary.collaborative, l: 'collaborative' }]
+              : []),
             { n: summary.distinct, l: `distinct securit${summary.distinct === 1 ? 'y' : 'ies'}` },
           ].map((m, i) => (
             <span

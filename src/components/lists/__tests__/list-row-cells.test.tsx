@@ -64,6 +64,10 @@ const empty: ListRowSignal = {
   state: null, subject: null, weightPct: null, closes: null,
   bookName: null, bookCount: 0,
   ratingValue: null, ratingColor: null, conviction: null, targetPrice: null,
+  // The list now RESOLVES the ladder instead of taking one row out of it,
+  // so a signal carries how many cases the number spans and why it is absent
+  // when it is. See useListRowSignals and list-row-valuation.test.ts.
+  targetCaseCount: 0, targetAuthority: null, targetRefusal: null,
   work: { tier: 'clear', label: '', count: 0, secondary: null },
   idea: null,
 }
@@ -612,7 +616,7 @@ describe('what the conceptual cells say when they do know', () => {
 
   it('marks every conceptual datum with the mode it opens', () => {
     const sig = {
-      ...empty, ratingValue: 'BUY', conviction: 'medium', targetPrice: 178,
+      ...empty, ratingValue: 'BUY', conviction: 'medium' as const, targetPrice: 178,
       weightPct: 1.2, bookName: 'Vision Fund 10K', bookCount: 1,
       closes: [163, 160, 158, 154],
       work: { tier: 'decision' as const, label: 'BUY · Recommendation ready', count: 0, secondary: null },
