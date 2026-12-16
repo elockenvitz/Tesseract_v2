@@ -40,3 +40,35 @@ ai-chat
 # carry its as-of label into the answer. The measurement to watch is latency on
 # "summarize the recommendations waiting for a decision", which previously paid
 # for three extra tool calls.
+#
+# ── 2026-12-15  ai-chat again, for #597 ─────────────────────────────────────
+#
+# #597 squashed onto staging as 2e36a2a1 and is therefore NOT deployed. Same
+# reason as every entry above: this workflow fires only on a change to THIS
+# file, and a merge to `staging` deploys nothing.
+#
+# What #597 adds: get_asset now reads analyst_price_targets directly, with
+# scenarios(name) embedded, and returns `valuation_scenarios` plus
+# `valuation_weighted` -- a probability-weighted value computed SERVER-side by
+# the new _shared/valuation-scenarios.ts, which returns a named reason rather
+# than a number when the weights do not sum to 100 or a case carries none. Two
+# prompt rules forbid the model from computing a weighted value itself and
+# require it to check the record before saying a weight is not recorded.
+#
+# Why it matters: the deployed pane reads the LEGACY `price_targets` table,
+# which holds zero rows on staging. Asked about the NVDA cases it reached the
+# prices sideways and told a PM to go and ask a colleague for weights the firm
+# already holds -- all 68 analyst_price_targets rows carry a probability.
+#
+# What to measure after the deploy, from the Brightwater PM seat:
+#   1. Ask for the NVDA valuation cases. Expect 159.50 named as the
+#      probability-weighted value across Base 150 at 55%, Bull 240 at 25% and
+#      Bear 85 at 20% -- and expect it NOT to present the bull case as the view.
+#   2. Ask the same of a name whose official weights do NOT sum to 100. Expect
+#      the named refusal and which input is missing, not a blended number.
+#   3. Watch output tokens and cost in ai_usage_log against the 778 tokens and
+#      $0.0312 measured for the budget fix: get_asset now carries up to twelve
+#      more rows per asset.
+#
+# Budget: Brightwater is entitled to $2 and 40 requests a month, with roughly
+# 28 left as of 2026-12-13. Two of those are reserved for checks 1 and 2.
