@@ -3106,7 +3106,11 @@ function OrganizationContent({ isOrgAdmin, onUserClick, initialTab, initialAcces
     profile: currentUserMembership?.profile,
   })
 
-  // Compute visible tabs — Access tab is visible for canViewAccessSection (includes COMPLIANCE role)
+  // Compute visible tabs. `profile` is still passed above for call-site
+  // compatibility and is deliberately not read by the resolver: as of
+  // 2026-12-16 governance resolves from GRANTED authority only, so the Access
+  // tab reaches org admins. COMPLIANCE would also qualify but is currently
+  // unreachable -- see the gap table on resolveOrgRole.
   const visibleTabs = _baseTabs.filter(t => {
     if (t.id === 'access') return orgPerms.canViewAccessSection
     return true
