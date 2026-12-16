@@ -482,6 +482,31 @@
 #
 # Staging only. Production is NOT authorised and is covered by
 # docs/security/ant-production-remediation-plan.md.
+#
+# DRY RUN RESULT (run 49713462783, success): the declared version was confirmed
+# ABSENT from the staging ledger and PENDING_SET resolved to exactly
+# 20261215210000, so only that one applies. "DRY RUN. Nothing was changed."
+#
+# BEFORE-STATE on staging, read immediately before this apply:
+#   has_any_column_privilege(authenticated, assets, INSERT/UPDATE) = true, true
+#   has_table_privilege(authenticated, assets, DELETE)             = true
+#   policies: "Users can create assets" (a), "Users can delete their own
+#             assets" (d), "Users can update their own assets" (w),
+#             "Users can read all assets" (r)
+#   assets_sector_not_blank: absent
+#   sector DEFAULT ''::text, industry DEFAULT NULL
+#   1 row with sector = '', 0 with industry = '', 39 rows total
+#
+# NOTE THE POLICY NAMES. They are NOT production's names. That is the whole
+# point of applying here first: the first draft of this migration dropped
+# policies BY NAME using production's spellings, and IF EXISTS turned the
+# mismatch into a silent success -- it applied green having dropped nothing.
+# The rewritten version discovers them by pol.polcmd, and staging is the only
+# real instance where that discovery can be tested against different names.
+#
+# EXPECTED AFTER: all three write policies gone, "Users can read all assets"
+# ALIVE (every org must still read the universe), the three privileges false,
+# assets_sector_not_blank present, 0 blank rows, and sector's DEFAULT dropped.
 
 {
   "version": "20261215210000",
@@ -491,5 +516,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
