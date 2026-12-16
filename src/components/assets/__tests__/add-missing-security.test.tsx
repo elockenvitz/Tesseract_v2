@@ -22,9 +22,10 @@ const rpc = vi.fn()
  *
  * The previous mock was `rpc: (...a) => fn(...a)`. An arrow function ignores
  * `this`, so a caller that detached the method -- `const f = supabase.rpc` --
- * worked perfectly in the test and threw a TypeError in the browser before any
- * request was built. That shipped. The form reported "the security could not
- * be added" with ZERO requests in the network log.
+ * works in the test and is wrong in the browser. That is worth enforcing on
+ * its own merits; it was NOT, however, the defect that reached the user. That
+ * one was in the SQL and no amount of mocking could have found it, which is
+ * what `scripts/test-register-research-subject.mjs` now exists for.
  *
  * A mock that cannot distinguish a bound call from a detached one cannot test
  * a method at all, so this one throws the same class of error the real client
