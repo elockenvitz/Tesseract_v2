@@ -70,6 +70,13 @@ export const GATED_DIRS = [
   // asset. Nothing threw, both surfaces looked confident, and the comment
   // claiming a mirror test existed was itself false for two releases.
   'src/lib/valuation',
+  // What All Assets shows by default. Gated because both of its properties
+  // fail INVISIBLY and in opposite directions: a column with no cell renderer
+  // looks like a field the firm holds no data for, and a preset with no
+  // version cannot reach anyone who already has saved column state while
+  // looking perfectly correct to anyone testing with a cleared browser. The
+  // second one is how a default column change shipped to nobody.
+  'src/lib/assets',
   // The same feature's rendered half. Gated because its load-bearing
   // property is a negative one: the component is mounted INSIDE the Trade
   // Idea form, so a control that submits, or an Enter key that bubbles,

@@ -5,14 +5,23 @@
  * This is the default "All Assets" list available to all users.
  */
 
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { AssetTableView } from '../components/table/AssetTableView'
+import { AssetTableView, type ColumnConfig } from '../components/table/AssetTableView'
 import { MobileAssetsList } from '../components/mobile/MobileAssetsList'
 import { useIsMobile } from '../hooks/useMediaQuery'
 import { ListSkeleton } from '../components/common/LoadingSkeleton'
 import { ASSET_REFERENCE_SELECT } from '../lib/assets/asset-columns'
+import { useAssetPortfolioPresence } from '../hooks/useAssetPortfolioPresence'
+import {
+  ALL_ASSETS_COLUMN_PRESET,
+  ALL_ASSETS_COLUMN_PRESET_VERSION,
+  PORTFOLIO_COLUMNS,
+  compareByWeight,
+  compareByBooks,
+} from '../lib/assets/all-assets-columns'
 
 interface AssetsListPageProps {
   onAssetSelect?: (asset: any) => void
@@ -102,6 +111,89 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
     staleTime: 30 * 1000, // 30 seconds
   })
 
+  /*
+   * Which books hold each name. One extra request, in parallel with the asset
+   * read rather than after it, so it adds a request and no waterfall.
+   */
+  const { presence, failed: presenceFailed } = useAssetPortfolioPresence()
+
+  const extraColumns = useMemo(
+    () => [...PORTFOLIO_COLUMNS, OPEN_COLUMN] as ColumnConfig[],
+    [],
+  )
+
+  /* Must be referentially stable: the filtered list memoises on it. */
+  const comparators = useMemo(() => ({
+    weight: compareByWeight(presence),
+    held: compareByBooks(presence),
+  }), [presence])
+
+  /*
+   * The two portfolio cells.
+   *
+   * `presenceFailed` renders NOTHING rather than "not held". An absent entry
+   * means not held, and a failed read also produces absent entries -- so
+   * without this branch a dropped request would tell a PM the firm owns none
+   * of the twenty names it owns. An empty cell is honestly uninformative; a
+   * dash in the Held column is a false statement about the book.
+   */
+  const renderExtraCell = useMemo(() => (columnId: string, asset: any) => {
+    if (columnId !== 'held' && columnId !== 'weight') return null
+    if (presenceFailed) return null
+
+    const entry = presence.get(String(asset?.id ?? ''))
+
+    if (columnId === 'held') {
+      if (!entry) {
+        return (
+          <span
+            className="text-gray-300 dark:text-gray-600 tabular-nums"
+            title="Not held in any of this organization's books"
+            aria-label="Not held"
+          >
+            &ndash;
+          </span>
+        )
+      }
+      const label = entry.bookCount === 1
+        ? entry.books[0].portfolioName
+        : `${entry.bookCount} books: ${entry.books.map(b => b.portfolioName).join(', ')}`
+      return (
+        <span
+          className="inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+          title={`Held in ${label}`}
+        >
+          {entry.bookCount > 1 ? entry.bookCount : 'Yes'}
+        </span>
+      )
+    }
+
+    // weight
+    if (!entry || entry.topWeightPct == null) {
+      return <span className="text-gray-300 dark:text-gray-600 tabular-nums">&ndash;</span>
+    }
+    /*
+     * The LARGEST single-book weight, never a sum across books: two books'
+     * weights have different denominators. The tooltip names each book and
+     * its own weight, so a multi-book figure is attributable rather than
+     * merely plausible.
+     */
+    const detail = entry.books
+      .map(b => `${b.portfolioName}: ${b.weightPct == null ? 'no weight recorded' : `${b.weightPct.toFixed(2)}%`}`)
+      .join(' | ')
+    return (
+      <span
+        className="tabular-nums text-gray-900 dark:text-gray-100"
+        title={entry.bookCount > 1 ? `Largest of ${entry.bookCount} books. ${detail}` : detail}
+      >
+        {entry.topWeightPct.toFixed(1)}%
+        {entry.bookCount > 1 && (
+          <span className="text-gray-400 ml-0.5" aria-hidden="true">*</span>
+        )}
+      </span>
+    )
+  }, [presence, presenceFailed])
+
   if (isLoading && !assets) {
     return (
       <div className="p-6">
@@ -127,7 +219,17 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
           assets={assets || []}
           isLoading={isLoading}
           onAssetSelect={onAssetSelect}
-          extraColumns={[OPEN_COLUMN]}
+          extraColumns={extraColumns}
+          renderExtraCell={renderExtraCell}
+          extraSortComparators={comparators}
+          columnPreset={ALL_ASSETS_COLUMN_PRESET}
+          columnPresetVersion={ALL_ASSETS_COLUMN_PRESET_VERSION}
+          /* The positions first, largest first.
+             Was `updated_at` desc, which read "19h ago" on every row because
+             the universe was bulk-loaded -- the most prominent ordering on the
+             surface conveyed nothing. */
+          initialSortBy="weight"
+          initialSortOrder="desc"
           renderRowActions={(asset) => (
             <button
               type="button"
