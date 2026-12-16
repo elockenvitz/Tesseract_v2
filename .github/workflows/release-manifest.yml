@@ -51,6 +51,13 @@ on:
           # invalidate that approval and drag the whole release back through
           # authorization -- the opposite of expediting this.
           - supabase/release/coverage-admin-remediation-manifest.json
+          # Expedited single-migration fix closing the client write surface on
+          # the global `assets` universe, added 2026-12-16. A separate manifest
+          # for the same reason as the one above: the stabilization manifest is
+          # frozen and sha256-approved, so appending a thirteenth entry would
+          # invalidate that approval and drag the whole release back through
+          # authorization.
+          - supabase/release/assets-write-surface-manifest.json
       acknowledge_manifest_sha:
         description: >-
           Paste the sha256 of the CHOSEN manifest from the approval request.
