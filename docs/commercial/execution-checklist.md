@@ -4,7 +4,7 @@ Live state of the approved commercial-readiness and pilot-readiness backlog.
 Updated as work lands. One row per task; evidence is a command, a PR, or a
 measured figure, never "verified".
 
-Session of 2026-12-15 / overnight 16 Dec. Last updated after PR #618.
+Session of 2026-12-15 / overnight 16 Dec. Last updated after PR #623.
 
 ---
 
@@ -186,8 +186,8 @@ Both found by RUNNING it, not by reading it:
 
 | # | Task | Status | Evidence |
 |---|---|---|---|
-| H1 | NOW / BKNG corporate actions | `BLOCKED` | Production-only. A split-adjusted series without discontinuities does NOT prove no action occurred |
-| H2 | Production sector remediation tiers | `TODO` | Staging done (13 rows). `assets.sector` is not the only copy — Trade Lab reads `portfolio_holdings_positions.sector` |
+| H1 | NOW / BKNG corporate actions | `DONE` (prepared) | PR #621. **`corporate_actions` exists on production and holds ZERO rows** -- the infrastructure for authoritative records with no record of any corporate action. That is the blocker, and adjusting a basis without one is fabricating financial history. **BKNG needs NOTHING**: one basis value, 199.4000, zero rows otherwise -- carrying it as outstanding was wrong. **NOW** is 33 rows at 815.70 across 28 orgs, blocked on one verified `corporate_actions` row. The other nine symbols must NOT be screened by magnitude: the high/low ratio runs 6.12 → 1.26 with no break, and AAPL carries SEVEN distinct basis values |
+| H2 | Production sector remediation tiers | `DONE` (prepared) | PR #623. **The Tier 1 SQL would have ABORTED on production.** One `V` position row carries `sector = NULL`; the UPDATE guard skips it (`NULL is not distinct from 'Consumer Staples'` is false) while the assertion flags it (`NULL is distinct from 'Financials'` is true), so the transaction raises and none of the 13 corrections lands. Found by running the plan's own guards as READS. Fixed with `or p.sector is null`. Scope: of 119 rows, 112 already correct, 6 to update, 1 the NULL. Tier 2 verified clear of the same trap and needs no second-copy update |
 
 ---
 
@@ -231,3 +231,43 @@ Both found by RUNNING it, not by reading it:
 - Merges go to `staging` via a PR with required checks. A merge to `staging`
   deploys **no** edge function — that needs a touch to
   `.github/deploy-staging-functions.request`.
+
+## Adjacent problems
+
+### Found tonight, fixed as separate changes
+
+- **A deploy under an open tab crashed the app.** PR #622 → `fa1b34de`.
+  Observed during this session's own merges: a lazy chunk 404s when a deploy
+  rewrites its hash, and the boundary rendered "Oops! Something went wrong.
+  We encountered an unexpected error." It is the most PREDICTABLE crash the
+  product has -- every user with a tab open, every time we ship, during the
+  working day. Now recognised, reloaded once, and failing to a message that
+  names the cause. The reload is one-shot per tab and FAILS CLOSED when
+  storage throws, because an unguarded reload turns one crash into an infinite
+  refresh. Four injections by name.
+
+### Found tonight, NOT fixed
+
+- ~~**Global search** renders its error state on load.~~ **RETRACTED, and it
+  was mine.** `GlobalSearch` mounts all three state panels at once and hides
+  the inactive ones with `opacity-0` rather than unmounting them.
+  `document.body.innerText` reports text inside an `opacity-0` element, so
+  every page read all session appeared to contain "Search is unavailable
+  right now". Checked properly -- `checkVisibility({opacityProperty: true})`,
+  hit-testing with `elementFromPoint`, and whether the dropdown was open at
+  all -- **all three say zero visible, and the dropdown was closed.** There is
+  no defect here. `innerText` is not a visibility oracle, and I used it as one.
+- **`selectCurrentLadders` picks the superseding row per scenario with no
+  author restriction**, so a ladder COULD mix two analysts. No staging asset
+  triggers it today -- verified by SQL, and the query proven non-vacuous.
+- **The same one-arbitrary-row pattern** is inlined in `usePortfolioLenses`,
+  `useGlobalDecisionEngine`, `useDecisionEngine`, `useTodayEnrichment` and
+  `useSignalCards`. `useSignalCards` selects only `asset_id` (safe);
+  `useTodayEnrichment` uses `selectCurrentLadders` (whole ladder);
+  `usePortfolioLenses` selects the ladder but NO `probability`. Not audited to
+  completion.
+- **NVDA's Overview** says nobody has rated it and nobody has written what the
+  company does; the price line reads "Delivery unstated". All three are on
+  camera in Video 4.
+- **Seven older PRs** (#550, #552-#556, #585) are all failing or conflicting
+  against the now much-advanced staging branch. Stale, not quick wins.
