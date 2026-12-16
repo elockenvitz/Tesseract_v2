@@ -116,12 +116,82 @@ describe('AssetContextStrip — target, upside, exposure attribution, freshness'
       ...EMPTY_WS,
       target: 159.5,
       targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      // The real $NVDA position: Mitchell covers it and nobody else has
+      // published, so the number IS the current coverage case.
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 1,
     }
     renderStrip(125.18)
-    expect(screen.getByText('weighted across 3 cases')).toBeTruthy()
+    expect(screen.getByText('coverage view, weighted across 3 cases')).toBeTruthy()
     // The old label would be a lie here, so it must be gone.
     expect(screen.queryByText('firm target')).toBeNull()
     expect(screen.getByText('+27.4%')).toBeTruthy()
+    // One author: nothing to say about anyone else.
+    expect(screen.queryByText(/other analyst/)).toBeNull()
+  })
+
+  it('says COVERAGE, never FIRM, and never implies an authority the schema lacks', () => {
+    /*
+     * The distinction the whole contract turns on.
+     *
+     * A complete weighted set from the current coverer is the current
+     * coverage case. It is not the firm's target, because
+     * `analyst_price_targets` has no column that expresses firm-level
+     * authority -- `is_official` is set by a trigger from
+     * `is_covering_analyst` and records who wrote the row, not who endorsed
+     * it. Any surface printing "firm" is claiming an authority that does not
+     * exist in the data.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+    }
+    renderStrip(250)
+    expect(screen.getByText('coverage view, weighted across 3 cases')).toBeTruthy()
+    /*
+     * Scoped to the price-target sub-label on purpose. A blanket /firm/i here
+     * matched "Firm rating", which is a DIFFERENT and legitimate fact: a
+     * rating is an established firm-level position, a probability-weighted
+     * valuation is not. The claim under test is about this cell only.
+     */
+    expect(screen.queryByText(/firm target/i)).toBeNull()
+    expect(screen.queryByText(/firm view/i)).toBeNull()
+    expect(screen.queryByText(/firm.*weighted|weighted.*firm/i)).toBeNull()
+  })
+
+  it('tells the reader that another analyst is on the record, rather than hiding them', () => {
+    /*
+     * $AMZN and $GOOGL. The contract preserves the stale coverer's case
+     * instead of deleting it to make the weights sum to 100 -- and preserving
+     * a row the reader never sees is the same as hiding it, which is the one
+     * outcome this work was told not to produce.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+    }
+    renderStrip(250)
+    expect(screen.getByText('1 other analyst on record')).toBeTruthy()
+  })
+
+  it('drops to the lower authority when coverage is unknown, rather than claiming the higher one', () => {
+    // A failed or empty coverage read must not promote a number. `analyst`
+    // is the honest word when nothing says who covers the name.
+    ws.data = {
+      ...EMPTY_WS,
+      target: 159.5,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'individual_analyst',
+      targetAuthorCount: 1,
+    }
+    renderStrip(125.18)
+    expect(screen.getByText('analyst view, weighted across 3 cases')).toBeTruthy()
   })
 
   it('names WHICH case is on screen when several are official and unweighted', () => {

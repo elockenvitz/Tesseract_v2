@@ -75,8 +75,13 @@ describe('selectPublishedTarget', () => {
     const r = selectPublishedTarget(AMZN)
     // 195*0.20 + 285*0.55 + 330*0.25
     expect(r.value).toBe(278.25)
+    // authorCount on a basis is how many people the NUMBER came from, which is
+    // 1 by construction. How many are on the record is the top-level count,
+    // and the stale author's row is preserved rather than deleted.
     expect(r.basis).toEqual({ kind: 'probability_weighted', caseCount: 3, authorCount: 1 })
     expect(r.cases).toHaveLength(3)
+    expect(r.authorCount).toBe(2)
+    expect(r.superseded).toHaveLength(1)
   })
 
   it('does NOT report four cases for an asset that has three', () => {
@@ -92,16 +97,30 @@ describe('selectPublishedTarget', () => {
     expect(r.cases.find(c => c.scenarios?.name === 'Bear')?.user_id).toBe('analyst')
   })
 
-  it('still refuses to blend when two authors hold DIFFERENT cases', () => {
-    // Collapse only merges versions of the SAME case. Two people splitting a
-    // framework between them is not one framework, and the weights say so.
+  it('takes ONE author\'s framework when two people split the cases between them', () => {
+    /*
+     * This assertion changed deliberately when case resolution moved into
+     * `lib/valuation/case-resolution`, and the new behaviour is the stricter
+     * one. Two people holding one case each is not a two-case framework: it is
+     * two one-case frameworks. Previously this reported `one_of_many` with
+     * `authorCount: 2` -- a shape that still invited a reader to think the two
+     * cases belonged together. Now one author is resolved, their single case
+     * is published as `single`, and the other person's case is PRESERVED in
+     * `superseded` with its attribution so a surface can show that a
+     * conflicting view exists.
+     */
     const split = [
       { id: 'x1', scenario_id: 's-base', user_id: 'a', price: 285, probability: 55, is_official: true, scenarios: { name: 'Base' } },
       { id: 'x2', scenario_id: 's-bull', user_id: 'b', price: 330, probability: 25, is_official: true, scenarios: { name: 'Bull' } },
     ]
     const r = selectPublishedTarget(split)
-    expect(r.basis?.kind).toBe('one_of_many')
-    expect(r.basis).toMatchObject({ authorCount: 2 })
+    expect(r.basis?.kind).toBe('single')
+    expect(r.basis).toMatchObject({ authorCount: 1 })
+    expect(r.cases).toHaveLength(1)
+    // Two people are still on the record, and the other one is not deleted.
+    expect(r.authorCount).toBe(2)
+    expect(r.superseded).toHaveLength(1)
+    expect(r.superseded[0].user_id).not.toBe(r.cases[0].user_id)
   })
 
   it('surfaces how many people have published, so a blend of one desk is not read as consensus', () => {
@@ -109,8 +128,23 @@ describe('selectPublishedTarget', () => {
       { id: 'y1', scenario_id: 's-base', user_id: 'a', price: 200, probability: 50, is_official: true, scenarios: { name: 'Base' } },
       { id: 'y2', scenario_id: 's-bull', user_id: 'b', price: 300, probability: 50, is_official: true, scenarios: { name: 'Bull' } },
     ]
-    expect(selectPublishedTarget(twoAuthorsOneCaseEach).basis?.authorCount).toBe(2)
-    expect(selectPublishedTarget(NVDA).basis?.authorCount).toBe(1)
+    /*
+     * The count moved, and this is the test that says where to.
+     *
+     * `basis.authorCount` used to carry it, which conflated two questions: how
+     * many people the shown number came from, and how many have published at
+     * all. Resolution now guarantees the first is always 1, so the second
+     * needs its own field or it is simply lost -- and losing it is precisely
+     * the "silently hiding a conflicting perspective" this contract forbids.
+     */
+    const two = selectPublishedTarget(twoAuthorsOneCaseEach)
+    expect(two.authorCount).toBe(2)
+    expect(two.basis?.authorCount).toBe(1)
+    expect(two.superseded).toHaveLength(1)
+
+    const one = selectPublishedTarget(NVDA)
+    expect(one.authorCount).toBe(1)
+    expect(one.superseded).toEqual([])
   })
 
   /* ── The unweighted fallbacks ────────────────────────────────────────── */
@@ -156,7 +190,17 @@ describe('selectPublishedTarget', () => {
   })
 
   it('publishes nothing when no case is official', () => {
-    const empty = { value: null, basis: null, freshnessRow: null, cases: [] }
+    const empty = {
+      value: null,
+      basis: null,
+      freshnessRow: null,
+      cases: [],
+      superseded: [],
+      // Never 'firm_established': no column in analyst_price_targets expresses
+      // firm-level authority, so the lowest claim is the only honest default.
+      authority: 'individual_analyst',
+      authorCount: 0,
+    }
     expect(selectPublishedTarget([{ price: 200, is_official: false }])).toEqual(empty)
     expect(selectPublishedTarget([])).toEqual(empty)
     expect(selectPublishedTarget(null)).toEqual(empty)

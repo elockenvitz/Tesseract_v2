@@ -1,11 +1,19 @@
-/* The src-side copy of the weighting rule. The edge module holding the same
-   rule is a DENO module: it is outside the app's tsconfig graph and does not
-   resolve from here. Importing it is what broke twelve unrelated suites -- an
-   unresolved import fails in everything that reaches it, not in one file.
-   `lib/valuation/__tests__/weighted-scenarios-mirror.test.ts` runs both
-   copies over the same inputs so they cannot drift. */
+/* The src-side copies of the valuation rule. The edge modules holding the
+   same rules are DENO modules: they are outside the app's tsconfig graph and
+   do not resolve from here. Importing one is what broke twelve unrelated
+   suites -- an unresolved import fails in everything that reaches it, not in
+   one file.
+
+   `lib/valuation/__tests__/valuation-mirror.test.ts` runs both copies of BOTH
+   rules over the same inputs, including the real AMZN, GOOGL and NVDA
+   ladders, and requires identical output. An earlier version of this comment
+   claimed such a test existed when it did not; it exists now. */
 import { weightedScenarioValue } from '../valuation/weighted-scenarios'
-import { supersedes, type TargetRow } from '../signals/current-ladder'
+import {
+  resolveValuationCases,
+  type CaseAuthority,
+  type ValuationCaseRow,
+} from '../valuation/case-resolution'
 
 /**
  * Which number the asset header publishes, and what that number means.
@@ -89,9 +97,20 @@ export interface OfficialTargetRow {
   scenarios?: { name?: string | null } | null
 }
 
+/**
+ * `authorCount` on a basis is how many people contributed to THE NUMBER SHOWN,
+ * and it is 1 by construction: resolution picks one author and takes their
+ * whole set, so a published number is never a blend of two people. It is kept
+ * rather than dropped because a reader of a basis would otherwise have to know
+ * that invariant to be sure of it.
+ *
+ * How many people are on the record AT ALL is `PublishedTarget.authorCount`,
+ * which is the number a surface needs in order to say that somebody else has
+ * published a conflicting case.
+ */
 export type TargetBasis =
-  | { kind: 'probability_weighted'; caseCount: number; authorCount: number }
-  | { kind: 'one_of_many'; caseCount: number; caseName: string | null; authorCount: number }
+  | { kind: 'probability_weighted'; caseCount: number; authorCount: 1 }
+  | { kind: 'one_of_many'; caseCount: number; caseName: string | null; authorCount: 1 }
   | { kind: 'single'; caseCount: 1; caseName: string | null; authorCount: 1 }
 
 export interface PublishedTarget {
@@ -114,54 +133,67 @@ export interface PublishedTarget {
    * the raw rows, which may still hold a superseded author's version.
    */
   cases: OfficialTargetRow[]
+  /**
+   * Official priced rows that are NOT in `cases`: another analyst's view, or
+   * an older version of one of this author's own cases.
+   *
+   * Returned so a surface can say that somebody else is on the record. The one
+   * thing that must not happen is deleting these to make the arithmetic tidy
+   * -- a previous valuation and its attribution are part of the record, and a
+   * conflicting perspective is information, not noise.
+   */
+  superseded: OfficialTargetRow[]
+  /**
+   * What the published number is entitled to be called.
+   *
+   * Never `firm_established`: `analyst_price_targets` has no column expressing
+   * firm-level authority, and `is_official` records only that the covering
+   * analyst wrote the row. See `lib/valuation/case-resolution`.
+   */
+  authority: CaseAuthority
+  /** Distinct authors across every official priced row, `cases` included. */
+  authorCount: number
 }
-
-const priced = (r: OfficialTargetRow): boolean =>
-  Number.isFinite(Number(r?.price)) && Number(r.price) > 0
 
 /**
- * One official row per case.
+ * Which case set the header publishes, and what it is allowed to call it.
  *
- * Keyed by `scenario_id`, falling back to something unique per row: a target
- * with no scenario cannot be a newer version OF anything, so it stands alone.
- * That matches `selectCurrentLadders`, which keys the same way for the same
- * reason.
- *
- * The fallback uses the row's POSITION, not its id. `selectCurrentLadders`
- * can use `row:${id}` because every row it sees came from the database with
- * one; a caller here may pass a literal without an id, and `row:undefined`
- * would then be the same key for every such row -- collapsing a whole ladder
- * into its first rung. The index is always distinct.
+ * The collapse and the author rule now come from
+ * `lib/valuation/case-resolution`, shared with ACT AI through a pinned mirror,
+ * because the header and the assistant publishing different numbers for the
+ * same asset is exactly what happens when each owns its own copy of "which
+ * rows are the cases".
  */
-function currentOfficialCases(rows: readonly OfficialTargetRow[]): OfficialTargetRow[] {
-  const winners = new Map<string, OfficialTargetRow>()
-  rows.forEach((r, i) => {
-    const key = r.scenario_id ?? `row:${String(r.id ?? `@${i}`)}`
-    const held = winners.get(key)
-    if (!held || supersedes(r as TargetRow, held as TargetRow)) winners.set(key, r)
-  })
-  return [...winners.values()]
-}
-
-const countAuthors = (rows: readonly OfficialTargetRow[]): number =>
-  new Set(rows.map((r) => r.user_id ?? '')).size
-
 export function selectPublishedTarget(
   rows: readonly OfficialTargetRow[] | null | undefined,
+  opts?: { coveringUserId?: string | null },
 ): PublishedTarget {
-  const official = (rows || []).filter((r) => r?.is_official && priced(r))
+  const resolved = resolveValuationCases(rows as readonly ValuationCaseRow[], opts)
+  const cases = resolved.cases as OfficialTargetRow[]
+  const superseded = resolved.superseded as OfficialTargetRow[]
 
-  if (official.length === 0) {
-    return { value: null, basis: null, freshnessRow: null, cases: [] }
+  if (cases.length === 0) {
+    return {
+      value: null,
+      basis: null,
+      freshnessRow: null,
+      cases: [],
+      superseded,
+      authority: resolved.authority,
+      authorCount: resolved.authorCount,
+    }
   }
 
-  /* Collapse BEFORE counting or weighting. Counting first would report "4
-     cases" for an asset that has three, and weighting first is defect 2. */
-  const cases = currentOfficialCases(official)
-  const authorCount = countAuthors(cases)
+  const shared = {
+    cases,
+    superseded,
+    authority: resolved.authority,
+    authorCount: resolved.authorCount,
+  }
 
   if (cases.length === 1) {
     return {
+      ...shared,
       value: Number(cases[0].price),
       basis: {
         kind: 'single',
@@ -170,7 +202,6 @@ export function selectPublishedTarget(
         authorCount: 1,
       },
       freshnessRow: cases[0],
-      cases,
     }
   }
 
@@ -181,31 +212,36 @@ export function selectPublishedTarget(
 
   if (weighted.value != null) {
     return {
+      ...shared,
       value: weighted.value,
-      basis: { kind: 'probability_weighted', caseCount: cases.length, authorCount },
+      basis: {
+        kind: 'probability_weighted',
+        caseCount: cases.length,
+        authorCount: 1,
+      },
       freshnessRow: null,
-      cases,
     }
   }
 
-  /* Several official cases, no usable weights. Showing one is the only option
-     left; naming it is what keeps that from reading as the firm's number.
-     Sorted so the case shown does not depend on the order PostgREST returned
-     the rows in. */
+  /* Several cases from ONE author and still no usable set of weights -- the
+     analyst left a probability off, or their own weights do not sum. Showing
+     one is the only option left; naming it is what keeps that from reading as
+     a considered view. Sorted so the case shown does not depend on the order
+     PostgREST returned the rows in. */
   const shown = [...cases].sort((a, b) =>
     Number(b.price) - Number(a.price)
     || String(a.id ?? '').localeCompare(String(b.id ?? '')),
   )[0]
 
   return {
+    ...shared,
     value: Number(shown.price),
     basis: {
       kind: 'one_of_many',
       caseCount: cases.length,
       caseName: shown.scenarios?.name ?? null,
-      authorCount,
+      authorCount: 1,
     },
     freshnessRow: shown,
-    cases,
   }
 }
