@@ -55,6 +55,7 @@
     "test:migration-coverage-admin-scope": "node scripts/test-coverage-admin-org-scope.mjs",
     "test:migration-coverage-admin-org-authority": "node scripts/test-coverage-admin-org-scoped-authority.mjs",
     "test:migration-register-research-subject": "node scripts/test-register-research-subject.mjs",
+    "test:migration-assets-write-surface": "node scripts/test-assets-write-surface.mjs",
     "test:migration-holdings-write-authority": "node scripts/test-holdings-write-authority.mjs",
     "test:migration-accepted-trade-authority": "node scripts/test-accepted-trade-authority.mjs",
     "test:staging-migration-guards": "node scripts/test-staging-migration-guards.mjs",
