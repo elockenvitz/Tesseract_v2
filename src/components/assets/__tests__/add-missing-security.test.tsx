@@ -17,9 +17,37 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const rpc = vi.fn()
-vi.mock('../../../lib/supabase', () => ({
-  supabase: { rpc: (...args: unknown[]) => rpc(...args) },
-}))
+/*
+ * `rpc` is a real METHOD here, not an arrow function, and it checks `this`.
+ *
+ * The previous mock was `rpc: (...a) => fn(...a)`. An arrow function ignores
+ * `this`, so a caller that detached the method -- `const f = supabase.rpc` --
+ * worked perfectly in the test and threw a TypeError in the browser before any
+ * request was built. That shipped. The form reported "the security could not
+ * be added" with ZERO requests in the network log.
+ *
+ * A mock that cannot distinguish a bound call from a detached one cannot test
+ * a method at all, so this one throws the same class of error the real client
+ * throws.
+ *
+ * The client is built INSIDE the factory. `vi.mock` is hoisted, so a
+ * top-level `const supabaseMock` is in its temporal dead zone when the factory
+ * runs and the whole file fails to collect with "Cannot access 'supabaseMock'
+ * before initialization". The `rpc` spy above survives only because it is
+ * dereferenced when the method is CALLED, not while the factory builds its
+ * return value.
+ */
+vi.mock('../../../lib/supabase', () => {
+  const client = {
+    rpc(this: unknown, ...args: unknown[]) {
+      if (this !== client) {
+        throw new TypeError('supabase.rpc called detached from the client: `this` is lost')
+      }
+      return rpc(...args)
+    },
+  }
+  return { supabase: client }
+})
 
 const resolveMock = vi.fn()
 vi.mock('../../../lib/market-data/eodhd-client', () => ({
@@ -106,6 +134,33 @@ describe('AddMissingSecurity', () => {
       expect.objectContaining({ assetId: 'new-asset', symbol: 'ANT', provisional: true }),
       'Anthropic, PBC',
     ))
+  })
+
+  it('calls rpc as a METHOD, so the client keeps its `this`', async () => {
+    /*
+     * The regression that shipped. `supabase.rpc` was detached by a cast:
+     *
+     *   const rpc = supabase.rpc as unknown as (...) => ...
+     *
+     * which loses `this`, throws inside the client before a request is built,
+     * and surfaces as "the security could not be added" with NOTHING in the
+     * network log. The old mock was an arrow function, so it could not tell
+     * the two apart.
+     *
+     * This asserts the observable consequence rather than the binding: the
+     * call reached the mock at all, and no failure was rendered. Remove the
+     * `.bind(supabase)` and the mock throws a TypeError, `commit` catches it,
+     * and the generic failure appears -- which is exactly what a user saw.
+     */
+    renderIn()
+    fireEvent.click(screen.getByText('Add ANT'))
+    fireEvent.change(await screen.findByPlaceholderText(/Security name/), {
+      target: { value: 'Anthropic, PBC' },
+    })
+    fireEvent.click(screen.getByText('Add ANT'))
+
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(/could not be added/)).toBeNull()
   })
 
   it('sends NO price, sector or classification the user did not supply', async () => {
