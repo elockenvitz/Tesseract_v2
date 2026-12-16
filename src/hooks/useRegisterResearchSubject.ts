@@ -133,17 +133,14 @@ export async function registerResearchSubject(
    *
    * Remove this once the migration is applied and the types are regenerated.
    *
-   * `.bind(supabase)` is NOT optional, and leaving it off is how this shipped
-   * broken. `rpc` is a METHOD: detaching it loses `this`, the client throws a
-   * TypeError before any request is built, and the UI reports "the security
-   * could not be added" having never spoken to the server. Verified from the
-   * live PM seat -- zero requests to /rest/v1/rpc/register_research_subject in
-   * the network log while the form showed a failure.
-   *
-   * The tests could not see it: the mock was `{ rpc: (...a) => fn(...a) }`, an
-   * arrow function that ignores `this`, so a detached call worked in the test
-   * and only in the test. The mock is now a real method that throws when it is
-   * called detached.
+   * `.bind(supabase)` because `rpc` is a METHOD, and a detached method loses
+   * `this`. This is correct practice and the test now enforces it, but it was
+   * NOT the bug that reached the user: I added the bind believing the request
+   * was never sent, having patched `window.fetch` and seen nothing. The
+   * Supabase client does not go through `window.fetch` -- Resource Timing
+   * showed the call leaving, 677 ms, every time. The real cause was in the SQL
+   * (see 20261215200000), and the binding is kept because it is right, not
+   * because it fixed anything.
    */
   const rpc = supabase.rpc.bind(supabase) as unknown as (
     fn: 'register_research_subject',
