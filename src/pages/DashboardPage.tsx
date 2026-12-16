@@ -100,6 +100,7 @@ import { PilotOutcomesPreview } from '../components/pilot/PilotOutcomesPreview'
 import { hideBootLoader, showBootLoader } from '../lib/boot-loader'
 import { useToast } from '../components/common/Toast'
 import { PageLoader } from '../components/ui/PageLoader'
+import { WorkspaceSkeleton } from '../components/layout/WorkspaceSkeleton'
 
 /** Suspense fallback for lazy-loaded tabs (Outcomes, Trade Book,
  *  Trade Lab, etc.). Visually matches every other in-app spinner so
@@ -1980,23 +1981,67 @@ export function DashboardPage() {
       bootCompletedRef.current = true
       return
     }
-    // Gate is blocking. Show boot loader only when it makes sense:
-    //   - boot is still in its initial window (loader hasn't faded yet), OR
-    //   - the user explicitly triggered an org switch
-    if (!bootCompletedRef.current || isOrgTransitioning) {
-      showBootLoader(isOrgTransitioning ? 'Switching workspace…' : 'Loading…')
+    /*
+     * ── The boot loader no longer waits for the pilot decision ──────────
+     *
+     * It used to stay up for the whole of `stillBlocking`, which is why FCP
+     * and LCP were the same event at 10,608 ms: the overlay was opaque at
+     * `z-index: 2147483647` and the page behind it rendered `null`, so the
+     * application arrived all at once when the last of three gates settled.
+     *
+     * Only `isOrgTransitioning` genuinely needs a full-screen overlay, and
+     * for a concrete reason: a reload IS imminent, so painting chrome that
+     * is about to be thrown away is worse than covering it. The pilot
+     * decision needs no overlay at all -- the chrome does not depend on it,
+     * and the two regions that DO depend on it now hold their own space.
+     *
+     * The invariant is unchanged and worth restating, because it is the
+     * thing a performance change here would quietly break: no pilot-gated
+     * tab may paint before the decision is known. It still cannot. Below,
+     * `chromeLoading` renders a placeholder bar and a placeholder body, so
+     * there is nothing real for the route guard to swap away.
+     */
+    if (isOrgTransitioning) {
+      showBootLoader('Switching workspace…')
+      return
     }
+    hideBootLoader()
   }, [stillBlocking, isOrgTransitioning])
 
-  // Gates still blocking. During the cold-boot window the boot loader
-  // covers the screen; after first paint we render an in-flow spinner
-  // so the rest of the app chrome stays visible (header, tabs).
+  /*
+   * Gates still blocking.
+   *
+   * An org switch keeps the old behaviour -- `null` behind the overlay --
+   * because a reload is imminent and chrome that is about to be discarded is
+   * worse than a cover. Everything else now paints the chrome and holds the
+   * two pilot-dependent regions open.
+   */
   if (stillBlocking) {
-    if (!bootCompletedRef.current || isOrgTransitioning) {
+    if (isOrgTransitioning) {
       return null
     }
     return (
-      <PageLoader loading className="h-screen bg-gray-50 dark:bg-gray-900" />
+      <Layout
+        /*
+         * Empty, not `visibleTabs`. `visibleTabs` is filtered by the pilot
+         * decision, so passing it here is exactly the regression this guard
+         * exists to prevent: tabs that appear and then vanish. The bar is a
+         * placeholder and these handlers are unreachable while it is.
+         */
+        tabs={[]}
+        chromeLoading
+        activeTabId={undefined}
+        onTabReorder={handleTabReorder}
+        onTabsReorder={handleTabsReorder}
+        onTabChange={handleTabChange}
+        onTabClose={handleTabClose}
+        onCloseTabs={handleCloseTabs}
+        onNewTab={handleNewTab}
+        onSearchResult={handleSearchResult}
+        onFocusSearch={handleFocusSearch}
+      >
+        <WorkspaceSkeleton />
+      </Layout>
     )
   }
 
