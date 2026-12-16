@@ -171,6 +171,33 @@ inventing.
 
 ## Tier 2 — the 43 remaining `Financial Services` rows
 
+### Verified clear of the Tier 1 trap, 2026-12-16
+
+Checked deliberately, because the Tier 1 SQL aborted on a NULL and the same
+class of bug was the obvious thing to look for here.
+
+**Tier 2 is safe, for two independent reasons.**
+
+1. Its guard is `sector = 'Financial Services'`, an equality. An equality never
+   matches NULL, so a NULL row is out of scope for the UPDATE *and* for the
+   assertion, which checks what still carries that exact value. The two cannot
+   contradict each other the way Tier 1's `is distinct from` pair did.
+2. **Tier 2 needs no second-copy update**, and is right to omit one. Read from
+   production:
+
+| Check | Production |
+|---|---|
+| `assets` rows at `Financial Services` | **44** |
+| `portfolio_holdings_positions` rows at `Financial Services` | **0** |
+| Position rows belonging to Tier 2 assets | 16 |
+| What those 16 already say | **`Financials`** — the target value |
+
+So unlike Tier 1, where the second copy was 119 rows and one of them NULL,
+Tier 2's second copy is already entirely correct. Adding an update for it
+would be a no-op with a non-trivial chance of introducing a new guard bug.
+
+
+
 **Separate decision. Do not bundle it with Tier 1.**
 
 41 further assets (44 total, minus `BLK`/`JPM`/`SPGI` already in Tier 1, minus
