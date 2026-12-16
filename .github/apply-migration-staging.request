@@ -397,14 +397,57 @@
 #             Authorised for staging. Production is NOT authorised and is a
 #             different workflow with its own frozen manifest and required
 #             reviewers.
+#
+#             OUTCOME: SUCCEEDED, run 49680561704. Verified independently
+#             afterwards with one read: the function exists, prosecdef = true,
+#             search_path pinned to 'public, pg_temp', EXECUTE held by
+#             authenticated and service_role only -- anon CANNOT execute it --
+#             and one ledger row.
+#
+#             AND IT DID NOT WORK. Driving the real form from the PM seat
+#             returned "The security could not be added. Try again." and wrote
+#             nothing. `ON CONFLICT (symbol)` raises 42702 on every call:
+#             `RETURNS TABLE (... symbol text ...)` declares a PL/pgSQL
+#             variable of that name, so the conflict target is ambiguous. The
+#             function compiled cleanly and failed on every execution, and a
+#             successful apply proved only that it parsed. Fixed in #605.
+#
+# 2026-12-15  20261215200000  dry_run=true   the ambiguity fix (#605, merged at
+#             5c056b67). Replaces register_research_subject with the same
+#             signature, changing exactly two things: the conflict target names
+#             `assets_symbol_key` rather than the bare column, and
+#             `#variable_conflict use_column` removes the CLASS of the error --
+#             `created` and `conflict` are declared the same way and a future
+#             bare reference to either would fail identically.
+#
+#             PROVEN THIS TIME, which the original was not. The original was
+#             applied here without ever being run against a real Postgres,
+#             unlike every other migration in this log.
+#             scripts/test-register-research-subject.mjs now builds a
+#             disposable PostgreSQL 17 cluster, applies the ORIGINAL, and
+#             REPRODUCES the 42702 before applying the fix -- a run where the
+#             original does not fail is reported as a failure, because a
+#             fixture in which that query resolves is a fixture whose assets
+#             table has no `symbol` column. 13/13 with --inject, four
+#             weakenings each failing by name.
+#
+#             EXPECT A VISIBLE CHANGE: adding a missing security starts
+#             working. Nothing else moves.
+#
+#             RLS: UNCHANGED. CREATE OR REPLACE over the same signature, so the
+#             REVOKE/GRANT already applied still stand and none is re-issued.
+#             public.assets is global reference data, the documented CLAUDE.md
+#             section 5 exception, and no policy is touched.
+#
+#             Staging only. PRODUCTION IS NOT AUTHORISED.
 
 {
-  "version": "20261215190000",
+  "version": "20261215200000",
   "expect_versions": [
-    "20261215190000"
+    "20261215200000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }
