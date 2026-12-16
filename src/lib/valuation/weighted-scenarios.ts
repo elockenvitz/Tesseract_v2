@@ -13,13 +13,18 @@
  * So this repository duplicates and pins instead, as
  * `src/lib/market-data/eodhd-series.ts` already does for `_shared/eodhd.ts`.
  *
- * THE MIRROR TEST IS NOT HERE YET, and that is a real gap, not a decision.
- * It belongs with whichever copy lands second: the edge copy is in the ACT AI
- * valuation change, which has not merged. A test file may import both (only
- * production `src` code may not), so once that lands,
- * `__tests__/weighted-scenarios-mirror.test.ts` runs both over the same
- * inputs and requires identical output. Until then these two copies are
- * unpinned against each other and could drift silently.
+ * The mirror test LANDED in #606: `__tests__/valuation-mirror.test.ts` imports
+ * both copies of this rule AND both copies of the case-resolution rule, runs
+ * them over the same fixtures, and requires identical output. Four injections
+ * against it fail by name; two of them initially PASSED and exposed real gaps
+ * (no fixture tied on timestamp, nothing near the tolerance line), which is
+ * why there are now `TIED` and 104% / 100.5% fixtures.
+ *
+ * This paragraph previously said the test did not exist. It is corrected
+ * rather than deleted: a comment asserting the absence of a gate is as
+ * load-bearing as one asserting its presence, and this file's own history is
+ * that the opposite claim -- a comment promising a mirror test that was never
+ * written -- survived two releases.
  *
  * ── Why the rule exists ────────────────────────────────────────────────────
  *
