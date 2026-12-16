@@ -72,3 +72,46 @@ ai-chat
 #
 # Budget: Brightwater is entitled to $2 and 40 requests a month, with roughly
 # 28 left as of 2026-12-13. Two of those are reserved for checks 1 and 2.
+
+# ===========================================================================
+# 2026-12-15 — deploy the valuation case-resolution contract (#606, squashed
+# to 77997c4d).
+#
+# WHY A DEPLOY IS NEEDED AT ALL: a merge to `staging` deploys NO edge
+# function. This workflow fires only on a change to this file. #606 is merged
+# and its frontend half is live on Netlify; its ai-chat half is not, and
+# until this runs the asset header and ACT AI are running DIFFERENT versions
+# of the valuation rule — which is the precise failure the change exists to
+# end.
+#
+# WHAT CHANGED IN ai-chat:
+#   * get_asset's analyst_price_targets select gained `user_id` and
+#     `scenario_id`. It had NEITHER, so the function could not tell two
+#     analysts apart or a newer version of a case from a second case.
+#   * One new read of `coverage`, in the batch already issued in parallel,
+#     deliberately excluded from badStage: a coverage outage must weaken a
+#     label, not refuse the whole asset answer.
+#   * valuation_weighted now receives the RESOLVED cases, not the raw rows.
+#   * A new case_resolution block: authority, author_count, and the
+#     superseded cases WITH attribution.
+#   * Three prompt rules forbidding the words "the firm's".
+#
+# WHAT TO MEASURE AFTER THE DEPLOY, from the Brightwater PM seat:
+#   1. $AMZN. BEFORE this deploy the deployed function says: "The firm has no
+#      probability-weighted value on $AMZN right now, because the official
+#      cases carry 125% of weight in total." That answer is arithmetically
+#      correct and factually wrong — the fourth row belongs to Emily Thompson,
+#      who stopped covering the name in 2025. EXPECT AFTER: 278.25, presented
+#      as the current coverage case, with Thompson's superseded Bear named and
+#      attributed and NOT folded into the weights. Expect the words "the
+#      firm's" to appear NOWHERE.
+#   2. $NVDA. One author, three cases, weights summing to 100. Expect 159.50
+#      and no change from the pre-deploy answer except the authority wording.
+#      This is the control: if NVDA moves, the resolution is wrong.
+#   3. Token cost against the 778 output tokens / $0.0312 measured for the
+#      budget fix. get_asset now carries two extra columns per target row and
+#      one extra query, so a small rise is expected and a large one is a
+#      finding.
+#
+# Budget: roughly 27 requests left this month. Checks 1 and 2 cost two.
+# ===========================================================================
