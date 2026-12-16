@@ -1,0 +1,179 @@
+# Commercial MVP execution checklist
+
+Live state of the approved commercial-readiness and pilot-readiness backlog.
+Updated as work lands. One row per task; evidence is a command, a PR, or a
+measured figure, never "verified".
+
+Session of 2026-12-15 / overnight 16 Dec.
+
+---
+
+## Legend
+
+| Status | Meaning |
+|---|---|
+| `DONE` | Complete and verified against a running system |
+| `DEPLOY` | Complete, merged, awaiting a deploy to be observable |
+| `UNVERIF` | Implemented and merged, not yet verified on the deployed app |
+| `WIP` | In progress now |
+| `BLOCKED` | Needs the founder, or needs something outside this session's authority |
+| `TODO` | Approved, not started |
+
+---
+
+## A. Valuation consistency (P0)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| A1 | One case-resolution contract, shared src + Deno | `DONE` | PR #606 → `77997c4d`. `src/lib/valuation/case-resolution.ts` + `supabase/functions/_shared/valuation-cases.ts` |
+| A2 | Mirror test pinning the two copies | `DONE` | `valuation-mirror.test.ts`, 34 tests. 4 injections caught by name; 2 initially PASSED and exposed real holes (no tied-timestamp fixture, no fixture near the tolerance line) |
+| A3 | Never blend probabilities across analysts | `DONE` | Injection 1 (edge copy blends) → 10 tests fail by name |
+| A4 | Never call a coverage case a firm target | `DONE` | `firm_established` documented unreachable; injection 4 → 9 fail. DOM check on 3 assets: `firm target`/`firm view`/`the firm's` ABSENT |
+| A5 | Preserve superseded cases and attribution | `DONE` | `superseded[]` on the contract; header shows "1 other analyst on record" |
+| A6 | Asset Page verified on the deployed app | `DONE` | AMZN `$278 +10.9%`, GOOGL `$280 +6.5%`, NVDA `$160 +33.8%`, all "coverage view, weighted across 3 cases" |
+| A7 | ACT AI verified on the deployed function | `DONE` | ai-chat v8. AMZN went from refusing at 125% of weight to "278.25 … the current coverage case … Another Bear mark is on record and superseded … It is not in the 278.25" |
+| A8 | NVDA control did not move | `DONE` | `$160 / +33.8% / 3 cases`, no other-analyst line, before and after |
+| A9 | Cost measured, not assumed | `DONE` | `ai_usage_log`: input 6,009→7,902 (+31.5%), cost $0.04553→$0.04954 (+8.8%), latency 9,328→7,283 ms (2.0 s FASTER), no truncation |
+| A10 | **Superseded author has no NAME** | `TODO` | ACT AI said "I can't name either author from what I have". `case_resolution` carries `author_user_id` (a UUID) only. The header has the same limit. Attribution is preserved but not legible |
+| A11 | Dashboard signals + Lists use the contract | `TODO` | Neither surface was touched. The SQL census showed only AMZN/GOOGL diverge, so no wrong number is expected — but this is unchecked, not proven |
+| A12 | Contextual Asset Workspace | `TODO` | Not inspected against the contract |
+
+---
+
+## B. ANT / asset registration (P0)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| B1 | Audit every writer to `assets` | `DONE` | Repo-wide: **no `src` code inserts into the table**. The 3 `.from('assets')` hits are the storage BUCKET of the same name. Only writer is `scripts/staging/seed-staging.mjs` (service_role, staging) |
+| B2 | Audit the authenticated INSERT policy on production | `DONE` | SELECT `USING(true)`; INSERT `WITH CHECK (auth.uid()=created_by)`; UPDATE/DELETE on `created_by` — all to `authenticated`. Grants are **column-level**: `has_table_privilege(INSERT)` reads FALSE while `has_any_column_privilege` reads TRUE, on **22 of 34 columns** including `identity_source`, `lifecycle_status`, `current_price` |
+| B3 | Close the bypass | `DONE` (prepared) | PR #608 → `32056a16`. REVOKEs, policy drop discovered by `polcmd`, blank-sector constraint. **Not applied anywhere** |
+| B4 | Prove nothing legitimate breaks | `DONE` | Production census: 912 rows, all `yahoo_chart_v8:*`, 406 service_role + 506 from one 2025 account, **0 provisional rows** |
+| B5 | Regression suite, red before / green after | `DONE` | `npm run test:migration-assets-write-surface` 9/9; `--inject` 14/14, five injections by name |
+| B6 | Empty sector is not a classification | `DONE` | `UPDATE … SET sector = NULL WHERE sector = ''` + `CHECK (sector <> '')`, both columns |
+| B7 | Rate limits, concurrency, idempotency | `TODO` | Deliberately excluded from #608 and recorded as excluded in its body |
+| B8 | Bare-symbol uniqueness limitation | `TODO` | Not yet documented; the brief asks for the smallest safe mitigation only |
+| B9 | Provisional rows must not pollute other orgs | `TODO` | Production has 0 provisional rows, so there is no live exposure. The visibility model itself is unaddressed |
+| B10 | No financial calculation on an unverified identity | `TODO` | Not audited |
+| B11 | EODHD discovery within current entitlement | `TODO` | Not investigated this session |
+
+### The two migration defects the suite caught
+
+Both found by RUNNING it, not by reading it:
+
+1. Policies were dropped **by production's names**; the fixture names them
+   differently, so `IF EXISTS` made it a **silent no-op** — the migration
+   applied green having dropped nothing.
+2. The blank-string DEFAULT was cleared on `sector` but **not `industry`**, so
+   the new CHECK rejected **every insert including `register_research_subject`'s
+   own**. That reproduces the original user incident by another route.
+
+---
+
+## C. ACT AI commercial readiness (P0/P1)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| C1 | Token budget starvation fixed | `DONE` | Prior session: +1.6% cost, 435 ms faster |
+| C2 | Valuation consistency in ACT AI | `DONE` | A7 above |
+| C3 | Demonstration conversations 1–8 | `WIP` | 1 verified live this session (valuation + current price, on AMZN). ~26 requests remain this month |
+| C4 | Author names in `case_resolution` | `TODO` | = A10 |
+| C5 | Presentation review on rendered output | `TODO` | |
+
+---
+
+## D. Lists and All Assets (P1)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| D1 | All Assets: held status + portfolio weights | `UNVERIF` | PR #609. Two columns through `renderExtraCell`; no table change needed |
+| D2 | All Assets: default-column preset that reaches a reader | `UNVERIF` | PR #609. The surface passed **no `columnPreset`**, so version was null on both sides of `mergeSavedColumns` → stored layout won in full → **no `DEFAULT_COLUMNS` change could reach any existing user** |
+| D3 | Preserve existing customisation | `UNVERIF` | Three-way merge; tests prove a chosen width and a deliberate hide both survive the bump |
+| D4 | Useful default sort | `UNVERIF` | `initialSortBy="weight"` desc. Was `updated_at`, which read "19h ago" on every row |
+| D5 | No blank columns exposed | `UNVERIF` | `RENDERABLE` + `assertPresetIsRenderable`. 19 of ~40 declared columns render |
+| D6 | Holdings collapse avoided | `UNVERIF` | Latest snapshot per portfolio; weights never summed across books |
+| D7 | Asset Page access preserved | `DONE` | `OPEN_COLUMN` untouched |
+| D8 | Missing cell renderers implemented | `TODO` | `price_target`, `upside`, `rating`, `market_cap`, fundamentals. Separate change by design |
+| D9 | Lists pass | `TODO` | Not started |
+| D10 | Verify on the deployed app from the PM seat | `TODO` | After #609 deploys |
+
+---
+
+## E. Asset Page finishing (P1)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| E1 | Assess whether it is already presentable | `TODO` | |
+
+---
+
+## F. Commercial video package (P1)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| F1 | Package corrected against the deployed app | `DONE` | PR #607 → `0856b636` |
+| F2 | NVDA replaces AMZN/GOOGL | `DONE` | Video 4 retitled "The coverage case, not the best case"; a blockquote forbids filming AMZN/GOOGL |
+| F3 | Blockers cleared | `DONE` | #600 cleared with the measured header; Video 1's #602 and Video 5's ANT blocker cleared |
+| F4 | Recording order requires both ANT migrations | `DONE` | |
+| F5 | Capture actual footage | `BLOCKED` | **Entering a password to authenticate is prohibited.** Filming from the analyst/CIO seats needs the founder to sign in |
+
+---
+
+## G. Authenticated security acceptance (P0)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| G1 | coverage_admin org-scoped authority | `TODO` | Shipped to staging; authenticated acceptance not run |
+| G2 | Holdings / trade authorization matrix | `TODO` | |
+| G3 | AI + registration authorization | `TODO` | |
+
+---
+
+## H. Financial correctness (P0)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| H1 | NOW / BKNG corporate actions | `BLOCKED` | Production-only. A split-adjusted series without discontinuities does NOT prove no action occurred |
+| H2 | Production sector remediation tiers | `TODO` | Staging done (13 rows). `assets.sector` is not the only copy — Trade Lab reads `portfolio_holdings_positions.sector` |
+
+---
+
+## I. Performance (P1)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| I1 | Request coalescing | `DONE` | Prior session, 8x→1x |
+| I2 | PR #585 progressive paint | `BLOCKED` | Measured to buy **nothing**: chrome already painted at 1.2 s. Still open |
+| I3 | Bundle / route splitting | `TODO` | |
+
+---
+
+## J. Production release preparation (P0)
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| J1 | Isolated ANT remediation plan | `WIP` | #608 merged to staging; the written release plan does not exist yet |
+| J2 | Isolated security remediation | `TODO` | |
+| J3 | Financial data remediation | `TODO` | = H1, H2 |
+| J4 | Coordinated MVP release manifest | `TODO` | |
+
+---
+
+## K. Pilot onboarding docs
+
+| # | Task | Status | Evidence |
+|---|---|---|---|
+| K1 | Onboarding guide | `TODO` | |
+
+---
+
+## Standing constraints
+
+- **No production changes.** Production is read-only through MCP; verified by
+  one read, `current_setting('transaction_read_only')` = `on`. Never by
+  attempting a write.
+- **No new spending**, no AI budget increase.
+- **A credential must never enter the transcript.**
+- Entering a password to authenticate is prohibited, which is what blocks F5.
+- Merges go to `staging` via a PR with required checks. A merge to `staging`
+  deploys **no** edge function — that needs a touch to
+  `.github/deploy-staging-functions.request`.
