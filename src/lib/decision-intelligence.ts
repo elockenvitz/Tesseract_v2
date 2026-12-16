@@ -559,7 +559,25 @@ export function buildProcessHealth(rows: AccountabilityRow[]): ProcessHealth {
   const breakdowns = [
     { area: 'Execution', score: counts.stalled + counts.awaiting },
     { area: 'Outcome quality', score: counts.hurting * 2 },
-    { area: 'Review discipline', score: counts.needsReview + counts.needsEvaluation },
+    /*
+     * Two areas, not one sum.
+     *
+     * These were added together as `Review discipline`, so the banner fired
+     * on that area whenever EITHER count was non-zero and then led its
+     * narrative with the other one. On staging, Brightwater: needsReview 0,
+     * needsEvaluation 3, and the PM's screen read "0 decisions are missing
+     * context and 3 are still being monitored" under the headline "Your
+     * decisions aren't being fully reviewed" -- a warning opening with a zero,
+     * accusing the reader of a lapse that is not theirs.
+     *
+     * They are also different things. A decision with no recorded context is
+     * a gap in the record. A decision whose outcome is still being monitored
+     * is the system working: the thesis has not resolved yet. Scoring them
+     * separately means each branch has exactly one count to name, so neither
+     * can lead with nothing.
+     */
+    { area: 'Review discipline', score: counts.needsReview },
+    { area: 'Outcome monitoring', score: counts.needsEvaluation },
     { area: 'Trade matching', score: counts.unmatched * 2 },
   ].filter(b => b.score > 0).sort((a, b) => b.score - a.score)
   const primaryBreakdown = breakdowns.length > 0 ? breakdowns[0].area : null
@@ -599,10 +617,22 @@ export function buildProcessHealth(rows: AccountabilityRow[]): ProcessHealth {
     headline = 'Outcome quality problem: executed decisions are underperforming.'
     narrative = `${counts.hurting} decision${counts.hurting !== 1 ? 's are' : ' is'} hurting the portfolio.${counts.needsReview > 0 ? ` ${counts.needsReview} need review.` : ''}`
   } else if (primaryBreakdown === 'Review discipline') {
-    headline = 'Your decisions aren\'t being fully reviewed.'
-    narrative = counts.needsEvaluation > 0
-      ? `Tesseract can track what happened and surface what to consider, but ${counts.needsReview} decision${counts.needsReview !== 1 ? 's are' : ' is'} missing context and ${counts.needsEvaluation} ${counts.needsEvaluation !== 1 ? 'are' : 'is'} still being monitored. Missing reflection makes the feedback loop weaker.`
-      : `Tesseract can track what happened and surface what to consider, but ${counts.needsReview} decision${counts.needsReview !== 1 ? 's are' : ' is'} missing context. Missing reflection makes the feedback loop weaker.`
+    /* Reached only when `needsReview > 0`, so the count it names is never
+       zero. The monitoring count is mentioned only when there is one. */
+    headline = `${counts.needsReview} decision${counts.needsReview !== 1 ? 's have' : ' has'} no recorded context.`
+    narrative = `Tesseract can track what happened, but it cannot say why the call was made where nothing was written down.${
+      counts.needsEvaluation > 0
+        ? ` A further ${counts.needsEvaluation} ${counts.needsEvaluation !== 1 ? 'are' : 'is'} still being monitored.`
+        : ''
+    }`
+  } else if (primaryBreakdown === 'Outcome monitoring') {
+    /*
+     * Not a lapse. The thesis has not resolved yet, which is the ordinary
+     * state of a recent decision -- so the headline states the position
+     * rather than accusing the reader of failing to review anything.
+     */
+    headline = `${counts.needsEvaluation} outcome${counts.needsEvaluation !== 1 ? 's are' : ' is'} still open.`
+    narrative = `Every decision has its context recorded. ${counts.needsEvaluation !== 1 ? 'These' : 'This one'} ${counts.needsEvaluation !== 1 ? 'have' : 'has'} not resolved far enough to judge, so there is nothing to conclude yet.`
   } else if (primaryBreakdown === 'Trade matching') {
     headline = 'Trade matching problem: approved decisions have no matched trades.'
     narrative = `${counts.unmatched} decision${counts.unmatched !== 1 ? 's' : ''} unmatched after 30+ days.`
