@@ -70,6 +70,14 @@ export const GATED_DIRS = [
   // asset. Nothing threw, both surfaces looked confident, and the comment
   // claiming a mirror test existed was itself false for two releases.
   'src/lib/valuation',
+  // Recovery from a deploy that landed under an open tab. Gated because both
+  // directions fail badly and neither throws: recognising too little leaves a
+  // red "unexpected error" screen in front of a PM mid-session every time we
+  // ship, and recognising too much reloads the app on an ordinary dropped
+  // request, hiding a real bug behind a refresh. The reload guard is the
+  // sharper one -- if it ever stops being one-shot, the result is a refresh
+  // loop in front of a customer, which is worse than the crash it replaces.
+  'src/lib/app',
   // What All Assets shows by default. Gated because both of its properties
   // fail INVISIBLY and in opposite directions: a column with no cell renderer
   // looks like a field the firm holds no data for, and a preset with no
