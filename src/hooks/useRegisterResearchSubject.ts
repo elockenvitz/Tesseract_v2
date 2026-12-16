@@ -132,8 +132,20 @@ export async function registerResearchSubject(
    * pins to the migration file.
    *
    * Remove this once the migration is applied and the types are regenerated.
+   *
+   * `.bind(supabase)` is NOT optional, and leaving it off is how this shipped
+   * broken. `rpc` is a METHOD: detaching it loses `this`, the client throws a
+   * TypeError before any request is built, and the UI reports "the security
+   * could not be added" having never spoken to the server. Verified from the
+   * live PM seat -- zero requests to /rest/v1/rpc/register_research_subject in
+   * the network log while the form showed a failure.
+   *
+   * The tests could not see it: the mock was `{ rpc: (...a) => fn(...a) }`, an
+   * arrow function that ignores `this`, so a detached call worked in the test
+   * and only in the test. The mock is now a real method that throws when it is
+   * called detached.
    */
-  const rpc = supabase.rpc as unknown as (
+  const rpc = supabase.rpc.bind(supabase) as unknown as (
     fn: 'register_research_subject',
     args: Record<string, string | null>,
   ) => Promise<{ data: unknown; error: { message?: string; hint?: string } | null }>
