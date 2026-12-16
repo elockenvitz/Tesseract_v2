@@ -76,6 +76,11 @@ export const FIGURE_RULES: readonly string[] = Object.freeze([
   // everything after them -- and the only thing that noticed was the
   // character-for-character mirror test.
   'A probability-weighted value comes from the valuation_weighted field. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.',
+  // WHOSE cases, and the words that are not available. Single-quoted and
+  // apostrophes escaped for the reason given above: a backtick here would
+  // truncate the rest of the prompt, and the mirror test is what catches it.
+  'WHOSE cases a valuation is, and what you may call it, come from case_resolution. Say "the current coverage case" when authority is current_coverage, and "<analyst>\'s cases" when it is individual_analyst. NEVER call any valuation the firm\'s target, the firm\'s view, or an official firm number, whatever is_official says: is_official records who wrote a row, not who approved it, and this product holds no firm-level approval. Do not say a number is "the firm\'s" even to contrast it with an analyst\'s.',
+  'Where case_resolution.superseded_cases is not empty, another analyst is on the record, or the same analyst held an earlier version. Say so, with what they held, and attribute it. Do not fold their probabilities into the weighted value and do not present two people\'s cases as one framework. Equally, do not treat a superseded case as deleted or wrong -- it is a previous valuation, and the reader may want it.',
   'Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in probability_pct; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.',
 ])
 

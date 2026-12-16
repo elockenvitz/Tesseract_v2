@@ -107,6 +107,7 @@ import {
   manifestLogLine,
 } from "../_shared/context-manifest.ts";
 import { weightedScenarioValue } from "../_shared/valuation-scenarios.ts";
+import { resolveValuationCases } from "../_shared/valuation-cases.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -1400,6 +1401,8 @@ Figures:
 - Keep the unit you were given. Do not convert, round further or rescale a figure from a record.
 - Never write a number that is not in a record or derivable from one in a stated step.
 - A probability-weighted value comes from the valuation_weighted field. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.
+- WHOSE cases a valuation is, and what you may call it, come from case_resolution. Say "the current coverage case" when authority is current_coverage, and "<analyst>'s cases" when it is individual_analyst. NEVER call any valuation the firm's target, the firm's view, or an official firm number, whatever is_official says: is_official records who wrote a row, not who approved it, and this product holds no firm-level approval. Do not say a number is "the firm's" even to contrast it with an analyst's.
+- Where case_resolution.superseded_cases is not empty, another analyst is on the record, or the same analyst held an earlier version. Say so, with what they held, and attribute it. Do not fold their probabilities into the weighted value and do not present two people's cases as one framework. Equally, do not treat a superseded case as deleted or wrong -- it is a previous valuation, and the reader may want it.
 - Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in probability_pct; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.
 - Write a company as its ticker in the form $AAPL so the reader can open it.
 
@@ -2386,7 +2389,7 @@ async function executeResearchTool(
 
       // Destructure order follows the array order below: contributions,
       // price_targets, valuation_scenarios, notes.
-      const [contribs, targets, scenarios, notes] = await Promise.all([
+      const [contribs, targets, scenarios, notes, covering] = await Promise.all([
         runQuery<any[]>("get_asset", "contributions",
           supabase.from("asset_contributions").select("id, section, content, updated_at, created_at")
             .eq("asset_id", asset.id).eq("is_archived", false)
@@ -2423,8 +2426,18 @@ async function executeResearchTool(
          */
         runQuery<any[]>("get_asset", "valuation_scenarios",
           supabase.from("analyst_price_targets")
+            /* `user_id` and `scenario_id` were NOT selected here, and their
+               absence is the whole reason this tool and the asset header
+               published different numbers for $AMZN. Without `user_id` the
+               function cannot tell two analysts apart, so a previous coverer's
+               official row counted as a case; without `scenario_id` it cannot
+               tell a newer version of the Bear case from a second Bear case.
+               The result was four official rows carrying 125% of weight, and a
+               correct refusal to blend them -- correct about rows that were
+               never one framework. See `_shared/valuation-cases.ts`. */
             .select("id, price, probability, timeframe, timeframe_type, target_date, " +
-              "reasoning, is_official, updated_at, created_at, scenarios(name)")
+              "reasoning, is_official, updated_at, created_at, user_id, scenario_id, " +
+              "scenarios(name)")
             .eq("asset_id", asset.id)
             .order("price", { ascending: false })
             .limit(12)),
@@ -2440,6 +2453,26 @@ async function executeResearchTool(
             .eq("asset_id", asset.id).eq("is_deleted", false)
             .or(`created_by.eq.${userId},is_shared.eq.true`)
             .order("created_at", { ascending: false }).limit(5)),
+        /*
+         * WHO currently covers this name.
+         *
+         * Needed to tell the current coverage analyst's cases from a previous
+         * coverer's, which is the distinction the valuation contract turns on.
+         * `coverage` SELECT is `organization_id = current_org_id()`, so this
+         * is read with the caller's own rights and widens nothing.
+         *
+         * Deliberately NOT in `badStage` below. A coverage outage must not
+         * make the whole asset answer refuse: without it the resolver still
+         * picks the right rows by precedence and reports the lower
+         * `individual_analyst` authority, which is a weaker claim, not a
+         * wrong one.
+         */
+        runQuery<any[]>("get_asset", "coverage",
+          supabase.from("coverage")
+            .select("user_id")
+            .eq("asset_id", asset.id)
+            .eq("is_active", true)
+            .limit(1)),
       ]);
 
       // Any failed stage makes the whole answer untrustworthy. Naming the
@@ -2500,6 +2533,50 @@ async function executeResearchTool(
           id: t.id, type: t.type, price: t.price, timeframe: t.timeframe,
           reasoning: truncate(t.reasoning, 200), created_at: t.created_at ?? null,
         })),
+        /*
+         * WHOSE cases these are, resolved before anything is weighted.
+         *
+         * Shared with the asset header through `_shared/valuation-cases.ts`
+         * and its `src` twin, pinned by
+         * `src/lib/valuation/__tests__/valuation-mirror.test.ts`. The two
+         * surfaces disagreed about $AMZN while BOTH did the arithmetic
+         * correctly, because they disagreed about which rows were the cases.
+         * Sharing only the arithmetic could never have fixed that.
+         */
+        case_resolution: ((): Record<string, unknown> => {
+          const coveringUserId = covering.failed
+            ? null
+            : ((covering.data || [])[0]?.user_id ?? null);
+          const r = resolveValuationCases(scenarios.data || [], { coveringUserId });
+          return {
+            /*
+             * NEVER "firm_established". `analyst_price_targets` has no column
+             * that expresses firm-level authority -- `is_official` is set by a
+             * trigger from `is_covering_analyst` and records who WROTE the
+             * row, not who endorsed it. An answer calling any of this the
+             * firm's target is claiming an authority the data cannot support.
+             */
+            authority: r.authority,
+            coverage_known: coveringUserId != null,
+            case_count: r.cases.length,
+            author_count: r.authorCount,
+            /*
+             * Preserved, with attribution, rather than dropped. A previous
+             * coverer's valuation is part of the record: the answer may say a
+             * second analyst is on the record and what they held, and must
+             * not fold their weights into the number above.
+             */
+            superseded_cases: r.superseded.map((x: any) => ({
+              id: x.id,
+              scenario: x.scenarios?.name ?? null,
+              price: x.price,
+              probability_pct: x.probability ?? null,
+              author_user_id: x.user_id ?? null,
+              same_author_newer_version: x.user_id === r.authorId,
+              updated_at: x.updated_at ?? x.created_at ?? null,
+            })),
+          };
+        })(),
         valuation_scenarios: (scenarios.data || []).map((s: any) => ({
           id: s.id,
           scenario: s.scenarios?.name ?? null,
@@ -2529,7 +2606,26 @@ async function executeResearchTool(
          * quietly reporting the bull case as the view.
          */
         valuation_weighted: weightedScenarioValue(
-          scenarios.data || [],
+          /*
+           * The RESOLVED cases, not the raw rows.
+           *
+           * Passing the raw rows is what produced "the official cases carry
+           * 125% of weight in total" on $AMZN -- a refusal that was right
+           * about the arithmetic and wrong about the firm, because the fourth row belonged to
+           * an analyst who stopped covering the name in 2025. One author's
+           * complete set sums to 100 and yields 278.25.
+           *
+           * Resolution runs twice in this payload (here and in
+           * `case_resolution` above) rather than being hoisted into a shared
+           * local. It is a pure function over rows already in memory, and the
+           * alternative -- a variable declared far from both uses -- is how
+           * one of them ends up reading the raw rows again after an edit.
+           */
+          resolveValuationCases(scenarios.data || [], {
+            coveringUserId: covering.failed
+              ? null
+              : ((covering.data || [])[0]?.user_id ?? null),
+          }).cases,
           hasPrice(resolvedPrice) ? Number(resolvedPrice.price) : null,
         ),
         recent_notes: (notes.data || []).map((n: any) => ({

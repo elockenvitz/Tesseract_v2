@@ -187,9 +187,26 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
    * target for one scenario; calling it the firm's is the original defect with
    * a smaller denominator.
    */
+  /*
+   * WHOSE cases, and whether anyone else is on the record.
+   *
+   * A number resolved from the current coverer's complete set is the current
+   * coverage case. It is NOT the firm's target -- `analyst_price_targets` has
+   * no column that expresses firm-level authority, so no honest surface can
+   * claim one. Saying "coverage" rather than "firm" is the whole distinction.
+   *
+   * `otherAuthors` exists because the contract preserves a previous or
+   * conflicting analyst's cases rather than deleting them, and preserving a
+   * row the reader never sees is the same as hiding it. On $AMZN and $GOOGL
+   * this is the line that says a second person published.
+   */
+  const authority = ws?.targetAuthority ?? null
+  const otherAuthors = Math.max(0, (ws?.targetAuthorCount ?? 0) - 1)
+  const whose = authority === 'current_coverage' ? 'coverage' : 'analyst'
+
   const targetSub =
     basis?.kind === 'probability_weighted'
-      ? `weighted across ${basis.caseCount} cases`
+      ? `${whose} view, weighted across ${basis.caseCount} cases`
       : basis?.kind === 'one_of_many'
         ? `${basis.caseName ?? 'one case'} of ${basis.caseCount}, unweighted`
         : basis?.kind === 'single'
@@ -288,6 +305,14 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
               )}
             </div>
             {targetSub ? <div className={SUB_C}>{targetSub}</div> : null}
+            {/* Somebody else published against this name. Shown, not hidden:
+                the contract keeps a superseded or conflicting analyst's cases
+                precisely so a reader is told they exist. */}
+            {otherAuthors > 0 ? (
+              <div className={SUB_C}>
+                {otherAuthors === 1 ? '1 other analyst on record' : `${otherAuthors} other analysts on record`}
+              </div>
+            ) : null}
           </>
         ) : (
           <>

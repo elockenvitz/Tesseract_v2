@@ -61,7 +61,10 @@ import {
   type TargetBasis,
 } from '../lib/asset-workspace/published-target'
 
+import type { CaseAuthority } from '../lib/valuation/case-resolution'
+
 export type { TargetBasis }
+export type { CaseAuthority }
 import {
   CORE_SECTIONS, type ThesisSection, type EvidenceItem,
 } from '../lib/desktop-research/model'
@@ -236,6 +239,17 @@ export interface AssetWorkspaceData {
    */
   targetBasis?: TargetBasis | null
   /**
+   * What the published number is entitled to be called, and how many people
+   * have published against the name.
+   *
+   * Optional for the same reason `targetBasis` is: this interface is consumed
+   * by nine literal fallbacks and a required field is nine edits in a change
+   * about something else. `AssetContextStrip` reads `?? null` and degrades to
+   * the lower authority, which is the safe direction.
+   */
+  targetAuthority?: CaseAuthority | null
+  targetAuthorCount?: number
+  /**
    * Whether the number in `target` still stands, and as of when.
    *
    * From `price_target_outcomes` through the shared `targetFreshness` rule,
@@ -354,7 +368,7 @@ export function useAssetWorkspace(
      */
     gcTime: ASSET_SURFACE_GC_TIME,
     queryFn: async () => {
-      const [contribs, notes, mine, targets, outcomes, ideas, decisions] = await Promise.all([
+      const [contribs, notes, mine, targets, outcomes, ideas, decisions, covering] = await Promise.all([
         supabase.from('asset_contributions')
           .select('section, content, supporting_detail, updated_at, users:created_by(first_name, last_name, email)')
           .eq('organization_id', currentOrgId!)
@@ -435,6 +449,35 @@ export function useAssetWorkspace(
           .select('id, status, requested_action, reviewed_at, decision_note, portfolio_id, portfolios(name), trade_queue_items!inner(id, asset_id)')
           .eq('trade_queue_items.asset_id', assetId!)
           .order('created_at', { ascending: false }).limit(8),
+        /*
+         * WHO currently covers this asset.
+         *
+         * Needed to tell the current coverage analyst's cases from a previous
+         * coverer's, which is the distinction the whole valuation contract
+         * turns on. Without it, `resolveValuationCases` still picks the right
+         * rows -- precedence resolves to the most current author -- but it
+         * cannot say the set IS the current coverer's, and reports the lower
+         * `individual_analyst` authority rather than claiming the higher one
+         * on an assumption.
+         *
+         * One more request in a batch this hook already issues in parallel,
+         * so it adds a request and no waterfall.
+         *
+         * RLS: `coverage` SELECT is `organization_id = current_org_id()`, so
+         * the server already scopes these rows. The explicit filter is kept
+         * anyway -- unlike `price_target_outcomes` above, a zero-row result
+         * here is harmless: "nobody covers this" and "we cannot tell" both
+         * land on the lower `individual_analyst` authority, which weakens a
+         * label rather than blanking a number. So the org filter costs
+         * nothing and the read stays inside the tenant scan without an
+         * exemption.
+         */
+        supabase.from('coverage')
+          .select('user_id')
+          .eq('organization_id', currentOrgId!)
+          .eq('asset_id', assetId!)
+          .eq('is_active', true)
+          .limit(1),
       ])
 
       if (contribs.error) throw new Error(contribs.error.message)
@@ -506,9 +549,21 @@ export function useAssetWorkspace(
        * is judged, and `scenarioFreshness` reports `mixed` rather than
        * picking a winner when its rungs disagree.
        */
-      const published = selectPublishedTarget(targetRows as OfficialTargetRow[])
+      /* A coverage read that FAILED is not "nobody covers this": it is "we do
+         not know". Both land on the same conservative authority, so the error
+         is not thrown -- a coverage outage must not blank the valuation. */
+      const coveringUserId = covering.error
+        ? null
+        : ((covering.data as Array<{ user_id?: string | null }> | null)?.[0]?.user_id ?? null)
+
+      const published = selectPublishedTarget(
+        targetRows as OfficialTargetRow[],
+        { coveringUserId },
+      )
       out.target = published.value
       out.targetBasis = published.basis
+      out.targetAuthority = published.authority
+      out.targetAuthorCount = published.authorCount
       /* Null where the number is a blend: a horizon belongs to a case, and
          three cases with three dates have no single answer to "does this
          still stand". The ladder is judged instead, just below. */

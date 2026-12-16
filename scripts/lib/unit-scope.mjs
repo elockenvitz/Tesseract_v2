@@ -63,6 +63,13 @@ export const GATED_DIRS = [
   // offer made while the local search is still in flight creates a SECOND row
   // for a security that was about to appear. Neither throws.
   'src/lib/asset-discovery',
+  // The pin between the `src` and Deno copies of the valuation rule. Gated
+  // because the failure is exactly what it already did once: the two copies
+  // agreed on the arithmetic, diverged on WHICH ROWS the arithmetic ran over,
+  // and the asset header and ACT AI published different numbers for the same
+  // asset. Nothing threw, both surfaces looked confident, and the comment
+  // claiming a mirror test existed was itself false for two releases.
+  'src/lib/valuation',
   // The same feature's rendered half. Gated because its load-bearing
   // property is a negative one: the component is mounted INSIDE the Trade
   // Idea form, so a control that submits, or an Enter key that bubbles,
