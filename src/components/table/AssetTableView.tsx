@@ -359,6 +359,26 @@ interface AssetTableViewProps {
    * afterwards sticks.
    */
   columnPresetVersion?: string
+  /**
+   * The sort a surface opens on.
+   *
+   * Defaults to `updated_at` descending, which was the only option and is a
+   * poor one for a reference list: every row in All Assets read "19h ago",
+   * because the universe was bulk-loaded, so the most prominent ordering on
+   * the surface conveyed nothing and the first screen was arbitrary.
+   *
+   * Accepts an id from `extraSortComparators` as well as a built-in field, so
+   * a surface can open on a column the table knows nothing about -- which is
+   * the point: "the positions first, largest first" is the useful default for
+   * All Assets and the table cannot compute it.
+   *
+   * Initial state only. The reader's first click on a header takes over, and
+   * this is deliberately NOT persisted: a sort is a question being asked right
+   * now, not a layout preference, and a remembered sort is the thing that
+   * makes a reader wonder why the list looks wrong on Monday.
+   */
+  initialSortBy?: string | null
+  initialSortOrder?: 'asc' | 'desc'
   /** Replace the default expanded-row detail panel with custom content.
    *  When provided, takes over rendering inside the expanded row (the close
    *  button + outer container remain AssetTableView's). Gets the asset and
@@ -530,6 +550,8 @@ export function AssetTableView({
   renderExtraCell,
   columnPreset,
   columnPresetVersion,
+  initialSortBy,
+  initialSortOrder,
   expansionEntryColumns,
   initialExpanded,
   expandedRowHeights,
@@ -664,9 +686,14 @@ export function AssetTableView({
   const [selectedSectors, setSelectedSectors] = useState<string[]>([])
   const [selectedStages, setSelectedStages] = useState<string[]>([])
 
-  // Sort state
-  const [sortBy, setSortBy] = useState<string | null>('updated_at')
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
+  /* Sort state.
+     `initialSortBy === undefined` keeps the historical default; an explicit
+     `null` means "no sort", which is not the same thing and a surface may want
+     it. So the check is for undefined, not for falsiness. */
+  const [sortBy, setSortBy] = useState<string | null>(
+    initialSortBy === undefined ? 'updated_at' : initialSortBy,
+  )
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(initialSortOrder ?? 'desc')
 
   // UI state
   const [viewMode, setViewMode] = useState<ViewMode>('table')
