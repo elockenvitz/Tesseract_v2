@@ -157,3 +157,30 @@ ai-chat
 # so neither ACT AI nor the header ("1 other analyst on record") can say WHO.
 # Attribution is preserved but not legible. Tracked as a follow-up; it needs a
 # join the valuation read does not currently make.
+#
+# -- 2026-12-16: ai-chat, the case-attribution change (#612, squash 60ff55ed) --
+#
+# WHAT TO MEASURE after this run, on $AMZN from the Brightwater PM seat, which
+# is the asset that produced the gap:
+#
+#   Before this deploy the answer said, correctly, "Its author is a different
+#   one from the current bear's. I can't name either author from what I have."
+#
+#   After it, case_resolution carries author_name on the resolved author and
+#   on each superseded case, and the prompt tells the model to use them. The
+#   answer should name DAVID MITCHELL as the current coverage author and EMILY
+#   THOMPSON as the author of the superseded 10 Oct 2025 Bear at 195.
+#
+#   Both were verified ACTIVE Brightwater members by read before relying on
+#   the embed, because public.users is readable only under "Users can read
+#   users in current org" and a superseded case belongs by definition to a
+#   PREVIOUS coverer, who may have left. If a name ever comes back as "name
+#   not readable", that is the handled branch working, not a bug.
+#
+# THE CONTROL: the NUMBER must not move. $AMZN stays at 278.25 and NVDA at
+# 159.50. This change adds an embed and a payload field; if a figure shifts,
+# the resolution was touched and it should not have been.
+#
+# Also worth a look: the answer must not print a user id. The prompt rule
+# forbids it explicitly, and a UUID in a reply is the failure this change
+# exists to remove.
