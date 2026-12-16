@@ -1,0 +1,210 @@
+# Pre-launch product refinement backlog
+
+Window: **2026-12-16 → 2026-12-22** for material user-facing change, then a UI
+freeze for video production. Commercial readiness **2027-01-01**.
+
+Scope, as set by the founder on 2026-12-16: improve the commercial quality,
+usability, correctness and coherence of the EXISTING core investment surfaces.
+Not a feature freeze on the user experience. No speculative expansion, no
+architectural redesign, no cosmetic churn.
+
+---
+
+## How to read the evidence column
+
+The distinction matters more than the ranking, because an item whose evidence is
+"code" may evaporate on contact with the running app — that has already happened
+once in this engagement, when a reported global-search defect turned out to be a
+measurement error and had to be retracted from three documents.
+
+| Level | Means |
+|---|---|
+| **DB** | Read from the staging or production database this session |
+| **LIVE** | Observed in the deployed app from a named authenticated seat |
+| **CI** | Read from a GitHub Actions log of a real run |
+| **CODE** | Read from source only. Not yet observed running. |
+
+Surfaces audited live this session: **Asset Page** (NVDA, from all three
+Brightwater seats), **Dashboard** (PM seat), **Ops client console** (platform
+admin). Everything else below is CODE or carried forward from earlier verified
+work, and is marked as such. **This is a first tranche, not a complete audit of
+all thirteen surfaces.**
+
+---
+
+## Rank 1 — Correctness defects
+
+### 1.1 `users.user_type` is client-writable and the code calls it authoritative
+
+**Evidence: DB (staging and production) + CI.** `has_column_privilege(
+'authenticated','public.users','user_type','UPDATE')` is **true on both**.
+`enforce_user_authority_columns` guards `current_organization_id` (P0031),
+`coverage_admin` (P0032), `is_active` and `is_pilot_user` (P0033) — and not
+`user_type`. No RLS policy and no function anywhere reads the column, so the
+only consumer is the frontend: `src/lib/permissions/orgGovernance.ts:10` calls
+`profile.user_type` *authoritative* for OPS and COMPLIANCE.
+
+All three demo seats set their own to `"Compliance"` in the 2026-12-13 run of
+`verify-seat-access.mjs`. Production already carries `Compliance` and
+`Operations` on 4 rows, so this is a live governance distinction there.
+
+**Bounded:** `resolveOrgRole` tests `isOrgAdmin` first, and that comes from
+membership, so the self-grant cannot reach ORG_ADMIN. No widened database read
+was found. The defect is that a compliance role label is self-assertable.
+
+**Fix:** guard `user_type` in that trigger exactly as `coverage_admin` is
+guarded. Four lines. **Autonomous** to prepare; needs approval to apply.
+**Effort: S. Impact: high (institutional credibility). Dependencies: none.**
+
+### 1.2 The Ops client console under-reports every organization but your own
+
+**Evidence: DB + LIVE (platform admin seat).** `/ops/clients/<kestrel>` renders
+**Portfolios 0**. `public.portfolios` holds **Kestrel Opportunities**,
+`is_active = true`. The query at `OpsClientDetailPage.tsx:171` is a plain
+`.eq('organization_id', orgId)` with no privileged path, and the SELECT policy
+is `organization_id = current_org_id() OR team_id IN (teams of current_org)`.
+The operator's `current_org_id()` is their own organization, so **every client
+org except the operator's own renders as empty**.
+
+The failure shape is the worst available: invisible when you inspect your own
+organization, total when you inspect a client's.
+
+**Fix:** read these counts through a platform-admin-authorized path rather than
+the operator's own RLS. Needs care — this is privileged code, so it needs a
+verified authorization gate and a runtime authorization test per CLAUDE.md §6.
+**Effort: M. Impact: high for pilot operations, nil for the six videos.
+Dependencies: none. Needs product judgment on the authorization model.**
+
+### 1.3 Outcomes renders `—` for P&L and RETURN on committed-trade matches
+
+**Evidence: carried forward, previously verified.** A committed trade carries no
+execution price, so the product declines to print a number it cannot source.
+That is the correct behaviour and the wrong presentation: two empty columns on
+the surface Video 1 opens on.
+
+**Fix is presentational, not arithmetical:** say why the cell is empty rather
+than printing an em dash, or drop the columns from the default view when no row
+in the set can populate them. **Do not invent an execution price.**
+**Effort: S. Impact: medium (Video 1 is on this screen). Needs product
+judgment on which of the two.**
+
+### 1.4 `selectCurrentLadders` picks the superseding row per scenario with no author restriction
+
+**Evidence: CODE + DB.** Carried forward. No staging asset currently triggers
+it, confirmed by SQL, so it is latent rather than visible. The same
+one-arbitrary-row pattern is inlined in five further hooks. Priority 2 of the
+governing brief elevates this to pilot-critical: Tesseract must never silently
+combine scenarios from different analysts and present the result as a coherent
+valuation.
+
+**Effort: L. Impact: high. Dependencies: needs a product decision on the
+semantics before code — see "Requires your judgment" below.**
+
+### 1.5 NFLX feed card shows `TARGET PRICE $67.05`
+
+**Evidence: LIVE, unverified.** Seen on the dashboard feed from the PM seat
+beside an `ADD NFLX` idea by Margaret Chen. Not yet traced to its source row, so
+it may be correct and merely unfamiliar. **Open question, not yet a defect.**
+**Effort: S to investigate.**
+
+---
+
+## Rank 2 — Presentation and information hierarchy
+
+### 2.1 The feed card renders its rationale twice
+
+**Evidence: LIVE.** On the NFLX card, the rationale text has **two painted
+copies** 105px apart: a full `<p class="whitespace-pre-line …">` at 91px tall
+and a clamped `<p class="cursor-pointer line-clamp-2">` at 42px. Both return
+true from `checkVisibility({opacityProperty: true, visibilityProperty: true})`.
+
+That last clause is the whole evidential point, and the reason this is not the
+global-search mistake repeated: there, the hidden panels returned **false** from
+the same call. Here both copies return true.
+
+**Not yet confirmed by on-screen hit-test** — the feed's scroll container did
+not respond to `scrollIntoView`, so `elementFromPoint` could not be aimed at
+either copy. Confirm by eye before fixing.
+
+**Effort: S. Impact: medium — it is on screen in Videos 1, 2 and 6.**
+
+### 2.2 NVDA's Overview is empty from every seat, including the covering analyst's
+
+**Evidence: LIVE, all three seats.** `FIRM RATING — / No rating yet` and
+`Nobody has written what this company does` render identically from Emily
+Thompson (PM), David Mitchell (analyst, who *is* the coverer, shown as "Our view
+by David Mitchell (you)") and Margaret Chen (CIO).
+
+**This corrects `video-recording-package.md`,** which advises framing around it
+or "record from the analyst seat, where coverage fills them". Seat-switching
+does not fill them. Somebody has to type the two fields, and the analyst seat is
+where the `Record a rating →` link lives.
+
+**Effort: S (data entry, not code). Impact: high — it is on screen in Video 4.
+Requires your judgment:** writing a rating and a company description into
+Brightwater is authoring content in an organization record, which the governing
+brief restricts.
+
+### 2.3 The price line reads "Delivery unstated"
+
+**Evidence: LIVE.** `Delivery unstated · Dec 16, 4:00 PM · yahoo` on the NVDA
+header from all three seats. Honest provenance, institutionally odd phrasing on
+a screen a CIO is watching.
+
+**Effort: S. Impact: medium. Needs a wording decision, not a code decision.**
+
+---
+
+## Rank 3 — Not yet audited
+
+These surfaces have had no live pass this session and carry no verified findings
+beyond what is recorded elsewhere. Listing them as unaudited is deliberate:
+claiming a clean bill for a surface nobody opened is how the retracted
+global-search defect got into three documents.
+
+Lists · All Assets · Portfolio · Research · Notes · Investment Pipeline ·
+Decision Inbox · Workflows · Projects · ACT AI
+
+Known carried-forward item: **Lists and All Assets have outstanding cell
+renderers** (CODE, Priority 5 of the governing brief). All Assets and the Asset
+Page were put on one weight helper by PR #615, which is in the deployed build —
+so the 7.0% / 7.2% split named in the recording package should be closed.
+**Verify on screen before trusting that.**
+
+---
+
+## Can be executed autonomously
+
+- 1.1 — prepare the `user_type` trigger migration, with a deliberate-injection
+  test proving the guard refuses the self-grant. Apply needs approval.
+- 1.5 — investigate the NFLX target price to a verdict.
+- 2.1 — confirm the duplicate by eye, then remove the redundant copy.
+- Rank 3 — the live audit pass itself.
+- Any defect found in that pass whose fix is local, small, and does not change
+  an investment semantic.
+
+## Requires your product judgment
+
+| Item | The question |
+|---|---|
+| 1.2 | What authorization model should the Ops console read client data under? |
+| 1.3 | Explain the empty P&L cell, or hide the columns when nothing can fill them? |
+| 1.4 | When two analysts hold overlapping scenarios on one asset, what does the product show? **Do not let me invent this rule.** |
+| 2.2 | May I write a rating and a company description into Brightwater's NVDA record on staging? |
+| 2.3 | What should the price line say instead of "Delivery unstated"? |
+
+---
+
+## Sequencing against the deadline
+
+| Date | Gate |
+|---|---|
+| **Dec 17–19** | Rank 3 live audit; 1.1 prepared; 2.1 and 1.5 closed |
+| **Dec 20–21** | Rank 1 and 2 fixes batched into ONE release package |
+| **Dec 22** | UI freeze. One staging deployment, approved, for video production |
+| **Dec 23–31** | Recording. Critical defects, security and financial correctness only |
+| **Jan 1** | Commercial readiness |
+
+One staging deployment is budgeted for the Dec 22 freeze. At 15 credits against
+a 221-credit balance that is affordable; a per-refinement deploy cadence is not,
+which is why everything above accumulates locally first.
