@@ -56,6 +56,19 @@ import path from 'node:path'
 export const GATED_DIRS = [
   'src/lib/org-scope',
   'src/lib/ideas',
+  // Which securities a user may add to the global master, and what the
+  // dropdown offers when nothing local matched. Gated because both failure
+  // modes are silent: a client looser than the function promises a
+  // registration the server then refuses with a raw Postgres error, and an
+  // offer made while the local search is still in flight creates a SECOND row
+  // for a security that was about to appear. Neither throws.
+  'src/lib/asset-discovery',
+  // The same feature's rendered half. Gated because its load-bearing
+  // property is a negative one: the component is mounted INSIDE the Trade
+  // Idea form, so a control that submits, or an Enter key that bubbles,
+  // posts a half-filled idea and loses everything the user typed. Nothing
+  // throws when that regresses.
+  'src/components/assets',
   // The outcome-eligibility rule: whether an investment outcome may be
   // recorded at all. Gated because getting it wrong either fabricates
   // decisions that never happened or blocks real ones, and neither failure

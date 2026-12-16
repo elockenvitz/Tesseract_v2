@@ -9,6 +9,7 @@ import { useOrgMembers } from '../../hooks/useOrgMembers'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { ContextTagsInput, type ContextTag } from '../ui/ContextTagsInput'
+import { AddMissingSecurity } from '../assets/AddMissingSecurity'
 import { inferProvenance, type Provenance } from '../../lib/provenance'
 import type { TradeAction, PairLegType } from '../../types/trading'
 import { clsx } from 'clsx'
@@ -420,7 +421,7 @@ export function AddTradeIdeaModal({
   }, [showPortfolioDropdown])
 
   // Search assets - prioritize exact ticker matches
-  const { data: assets } = useQuery({
+  const { data: assets, isFetching: isSearchingAssets } = useQuery({
     queryKey: ['assets-search', assetSearch],
     queryFn: async () => {
       if (!assetSearch || assetSearch.length < 1) return []
@@ -1124,9 +1125,12 @@ export function AddTradeIdeaModal({
                       onKeyDown={handleAssetSearchKeyDown}
                       className="pl-10"
                     />
-                    {showAssetSearch && assets && assets.length > 0 && (
-                      <div className="absolute z-10 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                        {assets.map((asset, index) => {
+                    {/* Opens on any typed query. `assets.length > 0` meant a
+                        ticker the universe does not hold rendered nothing, with
+                        no way to add it -- the ANT failure. */}
+                    {showAssetSearch && assetSearch.trim().length > 0 && (
+                      <div className="absolute z-10 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg max-h-64 overflow-y-auto">
+                        {(assets ?? []).map((asset, index) => {
                           const isHighlighted = index === assetSearchHighlightIndex
                           const isExactMatch = asset.symbol.toLowerCase() === assetSearch.trim().toLowerCase()
                           return (
@@ -1162,6 +1166,18 @@ export function AddTradeIdeaModal({
                             </button>
                           )
                         })}
+                        <AddMissingSecurity
+                          query={assetSearch}
+                          localCount={assets?.length ?? 0}
+                          isSearching={isSearchingAssets}
+                          onRegistered={(subject, companyName) => {
+                            selectAsset({
+                              id: subject.assetId,
+                              symbol: subject.symbol,
+                              company_name: companyName,
+                            })
+                          }}
+                        />
                       </div>
                     )}
                   </div>
