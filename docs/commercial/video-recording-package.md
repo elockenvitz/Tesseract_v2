@@ -117,9 +117,12 @@ DEFERRED on DE, WITHDRAWN on CRM and REJECTED on MSFT.
   trade carries no execution price, so the product leaves the cell blank
   rather than printing a number it cannot source. Say so if it is noticed; do
   not linger on those columns.
-- Until the fix in this session's Outcomes change deploys, a row badged
-  REVIEWED may also say "This decision has no recorded reasoning". Check that
-  the row you open does not, or film after the deploy.
+- ~~Until the fix in this session's Outcomes change deploys~~ **Fixed and
+  deployed** (#602). A row badged REVIEWED that has no rationale now says "This
+  decision has been reviewed, but the reasoning at the time was never
+  recorded", which is a different and true statement: a review written after
+  the fact is not the same evidence. The banner's counts were also split so it
+  can no longer print a bare "0" in a sentence.
 
 ---
 
@@ -329,9 +332,17 @@ listed 2026-11-19. Deliberately absent from both universes.
 pipeline.
 
 **Known limitations.**
-- **Blocked until the ANT change deploys AND the migration is applied to
-  staging.** Both are required: the UI without the function cannot register,
-  and the function without the UI has no caller.
+- ~~**Blocked until the ANT change deploys AND the migration is applied.**~~
+  **Unblocked, and verified end to end from the PM seat on 2026-12-15.** ANT
+  landed in `assets` as `user_provisional` / `unresolved` with a null price,
+  and the idea's rationale persisted verbatim into `trade_queue_items`.
+  TWO migrations are required, not one: `20261215190000` applied green and
+  then raised `42702 column reference "symbol" is ambiguous` on every
+  execution, and `20261215200000` is the fix. Both are applied to staging.
+- **Typing ANT a second time shows no add offer** — it renders
+  `ANT  Anthropic, PBC · Active idea` instead, because the security now
+  exists. If you need a second take, either use a different ticker or remove
+  the row first (see the data note below).
 - The PM demo seat is almost certainly not on the EODHD allowlist, which is
   per user. So step 3 goes to the manual form rather than showing provider
   candidates. That is the honest common case and the script says so. Do not
