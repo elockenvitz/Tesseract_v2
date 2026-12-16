@@ -117,9 +117,12 @@ DEFERRED on DE, WITHDRAWN on CRM and REJECTED on MSFT.
   trade carries no execution price, so the product leaves the cell blank
   rather than printing a number it cannot source. Say so if it is noticed; do
   not linger on those columns.
-- Until the fix in this session's Outcomes change deploys, a row badged
-  REVIEWED may also say "This decision has no recorded reasoning". Check that
-  the row you open does not, or film after the deploy.
+- ~~Until the fix in this session's Outcomes change deploys~~ **Fixed and
+  deployed** (#602). A row badged REVIEWED that has no rationale now says "This
+  decision has been reviewed, but the reasoning at the time was never
+  recorded", which is a different and true statement: a review written after
+  the fact is not the same evidence. The banner's counts were also split so it
+  can no longer print a bare "0" in a sentence.
 
 ---
 
@@ -211,37 +214,59 @@ eight-name AI complex 52.6% inferred.
 
 ---
 
-## Video 4 — The firm's valuation, not the best case
+## Video 4 — The coverage case, not the best case
 
 **Audience.** CIO, and anyone who has been handed a bull case as a target.
 
-**Value proposition.** A price target that says what it is: a blend of the
-firm's own cases at the firm's own weights, or one case named as one case.
+**Value proposition.** A price target that says what it is, and whose it is:
+the covering analyst's complete set of cases at their own weights, or one case
+named as one case.
+
+> **Corrected 2026-12-15.** This scene said "the firm's valuation" and "the
+> firm's own cases at the firm's own weights". The product cannot say that, and
+> after PR #606 it does not: `analyst_price_targets` has **no column that
+> expresses firm-level authority**. `is_official` is set by a trigger from
+> `is_covering_analyst` and records who *wrote* a row, not who approved it. So
+> there is no firm target to show, the header says `coverage view`, and the
+> narration must not promise one on camera.
 
 **Account.** PM seat.
 
-**Entry point.** Asset Page for NVDA, then AMZN.
+**Entry point.** Asset Page for NVDA. **NVDA only.**
 
-**Records.** NVDA: Base 150 at 55%, Bull 240 at 25%, Bear 85 at 20%, all
-official, all by the covering analyst. Weighted value **159.50**. AMZN: Bear
-195 at 20%, Base 285 at 55%, Bull 330 at 25% after the stale 2025 row is
-superseded. Weighted value **278.25**.
+**Records.** NVDA: Base 150 at 55%, Bull 240 at 25%, Bear 85 at 20% — three
+cases, one author, the current coverer, weights summing to 100. Weighted value
+**159.50** against a 125.18 close, so **+27.4%**. Verified on the rendered
+header from the PM seat on 2026-12-15.
 
 **Interactions.**
 1. Open NVDA's Asset Page. Point at the header: the target and the sub-label
-   `weighted across 3 cases`.
+   `coverage view, weighted across 3 cases`.
 2. Open the case ladder and show the three cases and their weights.
-3. Open AMZN and show the same.
+3. **Stop there.** Do not open a second asset in this video.
+
+> **Do not film AMZN or GOOGL in this scene.** Step 3 used to say "Open AMZN and
+> show the same", and AMZN is not the same. Both AMZN and GOOGL carry a
+> **second, stale author** — Emily Thompson, who stopped covering them — whose
+> official row survives because `is_official` is never cleared when coverage
+> moves. Raw weights sum to **125% on AMZN** and **155% on GOOGL**. After PR
+> #606 both resolve correctly (AMZN 278.25, GOOGL 279.75) and the header adds a
+> second line, `1 other analyst on record`. That line is correct and worth
+> having, but it is a second idea to explain inside a 70-second scene, and the
+> header and ACT AI openly disagreed about AMZN until #606. **NVDA has one
+> author and needs no explaining. Use it.**
 
 **Narration.**
-> A hundred and fifty-nine fifty, and underneath it: weighted across three
-> cases. Not the bull case. The firm records a bear at eighty-five, a base at
-> a hundred and fifty and a bull at two forty, with weights that sum to a
-> hundred, and this is what those three add up to. The bull case is on this
-> screen too, where it belongs, labelled as one case out of three. Across this
-> book the bull case sits an average of a hundred and thirty dollars above the
-> weighted value. Publishing it as the firm's number is how a research process
-> talks itself into a position.
+> A hundred and fifty-nine fifty, and underneath it: the coverage view,
+> weighted across three cases. Not the bull case. The analyst covering this
+> name records a bear at eighty-five, a base at a hundred and fifty and a bull
+> at two forty, with weights that sum to a hundred, and this is what those
+> three add up to. The bull case is on this screen too, where it belongs,
+> labelled as one case out of three. Across this book the bull case sits an
+> average of a hundred and thirty dollars above the weighted value. Publishing
+> it as the firm's number is how a research process talks itself into a
+> position — and notice this screen does not call it the firm's number either.
+> It tells you whose cases these are.
 
 **Duration.** 70 to 85 seconds.
 
@@ -249,9 +274,17 @@ superseded. Weighted value **278.25**.
 sub-label; the case ladder.
 
 **Known limitations.**
-- **Blocked until PR #600 deploys.** Before it, the header reads `$240`,
-  `+94.1%`, `firm target` on NVDA. Filming this before the deploy would film
-  the defect.
+- ~~**Blocked until PR #600 deploys.**~~ **Unblocked.** #600 is deployed and
+  the NVDA header was verified on the rendered page from the PM seat on
+  2026-12-15: `PRICE TARGET $160 / +33.8% / weighted across 3 cases`. (The
+  header rounds the 159.50 to $160 and computes upside against the live price
+  at the moment of the read, which is why it showed +33.8% then and +27.4%
+  against the 125.18 close used above. Narrate the sub-label, not the
+  percentage, or re-read the percentage on the day.)
+- **The sub-label gains a prefix in PR #606**, which is open at the time of
+  writing: `weighted across 3 cases` becomes `coverage view, weighted across 3
+  cases`. Re-check the rendered header against the deploy before filming and
+  use whichever wording is live.
 - NVDA's FIRM RATING cell reads "No rating yet" from the PM seat, and the
   company description is empty. Frame to avoid them or record from the analyst
   seat, where coverage fills them.
@@ -299,9 +332,17 @@ listed 2026-11-19. Deliberately absent from both universes.
 pipeline.
 
 **Known limitations.**
-- **Blocked until the ANT change deploys AND the migration is applied to
-  staging.** Both are required: the UI without the function cannot register,
-  and the function without the UI has no caller.
+- ~~**Blocked until the ANT change deploys AND the migration is applied.**~~
+  **Unblocked, and verified end to end from the PM seat on 2026-12-15.** ANT
+  landed in `assets` as `user_provisional` / `unresolved` with a null price,
+  and the idea's rationale persisted verbatim into `trade_queue_items`.
+  TWO migrations are required, not one: `20261215190000` applied green and
+  then raised `42702 column reference "symbol" is ambiguous` on every
+  execution, and `20261215200000` is the fix. Both are applied to staging.
+- **Typing ANT a second time shows no add offer** — it renders
+  `ANT  Anthropic, PBC · Active idea` instead, because the security now
+  exists. If you need a second take, either use a different ticker or remove
+  the row first (see the data note below).
 - The PM demo seat is almost certainly not on the EODHD allowlist, which is
   per user. So step 3 goes to the manual form rather than showing provider
   candidates. That is the honest common case and the script says so. Do not
@@ -352,9 +393,17 @@ assets have prices and nothing else. Stay on the held names.
 1. **Video 1** and **Video 6** can be filmed now. They depend on nothing
    outstanding.
 2. **Video 2** can be filmed now, if you do not approve anything on camera.
-3. **Video 4** needs PR #600 deployed.
-4. **Video 5** needs the ANT change deployed and
-   `20261215190000_register_research_subject` applied to staging.
+3. **Video 4** — #600 is deployed and the NVDA header is verified. Film NVDA
+   only; do not film AMZN or GOOGL in this scene (see the scene's own note).
+   PR #606 changes the sub-label to `coverage view, weighted across 3 cases`,
+   so re-read the live header before filming and narrate whichever is there.
+4. **Video 5** — the ANT change is deployed and BOTH migrations are applied to
+   staging: `20261215190000_register_research_subject` and the fix that made it
+   actually work, `20261215200000_register_research_subject_fix_ambiguity`.
+   The first applied green and raised `42702 column reference "symbol" is
+   ambiguous` on every execution, so a green apply of the first alone is not
+   the thing to check for. ANT was registered end to end from the PM seat on
+   2026-12-15 and the idea's rationale persisted verbatim.
 5. **Video 3** needs its two ACT AI answers verified against the deployed
    function first, and costs the most budget. Film it last.
 
