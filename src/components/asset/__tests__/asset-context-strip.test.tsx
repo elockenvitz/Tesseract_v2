@@ -180,6 +180,80 @@ describe('AssetContextStrip — target, upside, exposure attribution, freshness'
     expect(screen.getByText('1 other analyst on record')).toBeTruthy()
   })
 
+  it('NAMES the other analyst when the name is readable', () => {
+    /*
+     * "1 other analyst on record" is the least useful half of the fact. On
+     * $AMZN the other analyst is the PM, and whether a dissenting view is the
+     * PM's or a junior's changes what the reader does next.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+      targetOtherAuthors: ['Emily Thompson'],
+    }
+    renderStrip(250)
+    expect(screen.getByText('Also on record: Emily Thompson')).toBeTruthy()
+    // The bare count is GONE -- the name replaces it, it does not join it.
+    expect(screen.queryByText('1 other analyst on record')).toBeNull()
+  })
+
+  it('names two, and counts beyond two', () => {
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 3,
+      targetOtherAuthors: ['Emily Thompson', 'Sarah Chen'],
+    }
+    const { unmount } = renderStrip(250)
+    expect(screen.getByText('Also on record: Emily Thompson and Sarah Chen')).toBeTruthy()
+    unmount()
+
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 4,
+      targetOtherAuthors: ['Emily Thompson', 'Sarah Chen', 'James Park'],
+    }
+    renderStrip(250)
+    expect(screen.getByText('Also on record: Emily Thompson and 2 others')).toBeTruthy()
+  })
+
+  it('falls back to the COUNT when no name is readable, rather than dropping the fact', () => {
+    /*
+     * A departed member's row is not visible under the current-org policy, so
+     * the hook can report an author count it cannot name. The disagreement is
+     * still real and must still be stated -- silence here would hide exactly
+     * what the contract preserves these rows to surface.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+      targetOtherAuthors: [],
+    }
+    renderStrip(250)
+    expect(screen.getByText('1 other analyst on record')).toBeTruthy()
+  })
+
+  it('says nothing when nobody else is on the record', () => {
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 1,
+      targetOtherAuthors: [],
+    }
+    renderStrip(250)
+    expect(screen.queryByText(/other analyst/)).toBeNull()
+    expect(screen.queryByText(/Also on record/)).toBeNull()
+  })
+
   it('drops to the lower authority when coverage is unknown, rather than claiming the higher one', () => {
     // A failed or empty coverage read must not promote a number. `analyst`
     // is the honest word when nothing says who covers the name.

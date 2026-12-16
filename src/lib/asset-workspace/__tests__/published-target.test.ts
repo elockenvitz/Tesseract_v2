@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { selectPublishedTarget } from '../published-target'
+import { selectPublishedTarget, otherAuthorsOf } from '../published-target'
+import { UNREADABLE_AUTHOR } from '../../valuation/case-resolution'
 
 /**
  * The number the asset header prints, and the two cases it must stop printing.
@@ -226,5 +227,65 @@ describe('selectPublishedTarget', () => {
     const r = selectPublishedTarget(noIds)
     expect(r.basis?.caseCount).toBe(3)
     expect(r.value).toBe(159.5)
+  })
+})
+
+/**
+ * These exist because an injection replacing `authorNameOf` with
+ * `String(row.user_id)` PASSED all 565 component tests. Those feed the
+ * finished name array into the strip and never exercise the step that builds
+ * it, so a UUID in the header would have shipped unobserved.
+ */
+describe('otherAuthorsOf', () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    id: 'r1', asset_id: 'a1', scenario_id: 's1', price: 195, probability: 20,
+    is_official: true, created_at: '2025-10-10', updated_at: '2025-10-10',
+    ...over,
+  })
+
+  it('names the author, and never their user id', () => {
+    const out = otherAuthorsOf([
+      row({ user_id: 'u-thompson', users: { first_name: 'Emily', last_name: 'Thompson' } }),
+    ], 'u-mitchell')
+    expect(out).toEqual(['Emily Thompson'])
+    expect(out.join('')).not.toContain('u-thompson')
+  })
+
+  it('excludes the covering analyst -- they are the one already on screen', () => {
+    const out = otherAuthorsOf([
+      row({ user_id: 'u-mitchell', users: { first_name: 'David', last_name: 'Mitchell' } }),
+    ], 'u-mitchell')
+    expect(out).toEqual([])
+  })
+
+  it('de-duplicates a LADDER: three superseded rungs are one analyst', () => {
+    const them = { user_id: 'u-thompson', users: { first_name: 'Emily', last_name: 'Thompson' } }
+    const out = otherAuthorsOf([
+      row({ ...them, id: 'r1', scenario_id: 'bull' }),
+      row({ ...them, id: 'r2', scenario_id: 'base' }),
+      row({ ...them, id: 'r3', scenario_id: 'bear' }),
+    ], 'u-mitchell')
+    expect(out).toEqual(['Emily Thompson'])
+  })
+
+  it('falls back to email, then to the prose sentinel -- never a blank or an id', () => {
+    const byEmail = otherAuthorsOf([
+      row({ user_id: 'u-x', users: { email: 'a.analyst@example.com' } }),
+    ], null)
+    expect(byEmail).toEqual(['a.analyst@example.com'])
+
+    /* A departed member: the embed comes back null under the current-org
+       policy. The reader is told the name is not readable, which is true. */
+    const departed = otherAuthorsOf([row({ user_id: 'u-gone', users: null })], null)
+    expect(departed).toHaveLength(1)
+    expect(departed[0]).toBe(UNREADABLE_AUTHOR)
+    expect(departed[0]).not.toBe('')
+    expect(departed[0]).not.toContain('u-gone')
+  })
+
+  it('skips a row with no author rather than rendering a blank name', () => {
+    expect(otherAuthorsOf([row({ user_id: null })], null)).toEqual([])
+    expect(otherAuthorsOf(null, null)).toEqual([])
+    expect(otherAuthorsOf(undefined, 'u-1')).toEqual([])
   })
 })

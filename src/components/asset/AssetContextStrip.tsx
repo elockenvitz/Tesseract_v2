@@ -202,6 +202,28 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
    */
   const authority = ws?.targetAuthority ?? null
   const otherAuthors = Math.max(0, (ws?.targetAuthorCount ?? 0) - 1)
+  /*
+   * NAME them where the hook could read the names.
+   *
+   * "1 other analyst on record" tells a reader a disagreement exists and
+   * withholds who holds it, which is the least useful half of the fact: on
+   * $AMZN the other analyst is the PM, and whether the dissenting view is the
+   * PM's or a junior's changes what the reader does next.
+   *
+   * Falls back to the count when no name is readable -- a departed member's
+   * row is not visible under the current-org policy, and a count is still
+   * true. Two names are listed; beyond that the count reads better than a
+   * queue, and the full list is on the targets section the cell links to.
+   */
+  const otherAuthorNames = ws?.targetOtherAuthors ?? []
+  const otherAuthorLabel =
+    otherAuthorNames.length === 0
+      ? otherAuthors === 1
+        ? '1 other analyst on record'
+        : `${otherAuthors} other analysts on record`
+      : otherAuthorNames.length <= 2
+        ? `Also on record: ${otherAuthorNames.join(' and ')}`
+        : `Also on record: ${otherAuthorNames[0]} and ${otherAuthorNames.length - 1} others`
   const whose = authority === 'current_coverage' ? 'coverage' : 'analyst'
 
   const targetSub =
@@ -309,8 +331,8 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
                 the contract keeps a superseded or conflicting analyst's cases
                 precisely so a reader is told they exist. */}
             {otherAuthors > 0 ? (
-              <div className={SUB_C}>
-                {otherAuthors === 1 ? '1 other analyst on record' : `${otherAuthors} other analysts on record`}
+              <div className={SUB_C} title={otherAuthorNames.join(', ') || undefined}>
+                {otherAuthorLabel}
               </div>
             ) : null}
           </>
