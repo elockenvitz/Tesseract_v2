@@ -9,6 +9,10 @@ import React, { Component, ErrorInfo, ReactNode } from 'react'
 import * as Sentry from '@sentry/react'
 import { AlertCircle, RefreshCw, Home } from 'lucide-react'
 import { Button } from '../ui/Button'
+import {
+  isStaleChunkError,
+  shouldReloadForStaleChunk,
+} from '../../lib/app/stale-chunk'
 
 interface ErrorBoundaryProps {
   children: ReactNode
@@ -23,6 +27,31 @@ interface ErrorBoundaryState {
   errorInfo: ErrorInfo | null
   /** Feedback for the copy button — there is no other signal on a phone. */
   copied: boolean
+  /**
+   * This crash is a deploy that landed under an open tab, not a fault.
+   *
+   * Tracked separately from `error` because the two need different words: an
+   * unexpected error asks the user to contact support, and a stale chunk asks
+   * them to reload. Telling someone their data might be at risk when we simply
+   * shipped while their tab was open is the wrong message.
+   */
+  staleChunk: boolean
+}
+
+/**
+ * `sessionStorage`, or null where it throws.
+ *
+ * Reading it is not safe everywhere: Safari private browsing and some
+ * embedded/third-party contexts throw on ACCESS, not on use. A throw here
+ * would crash the error boundary itself, which is the worst possible place
+ * for one.
+ */
+function safeSessionStorage(): Storage | null {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -33,6 +62,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       error: null,
       errorInfo: null,
       copied: false,
+      staleChunk: false,
     }
   }
 
@@ -40,6 +70,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return {
       hasError: true,
       error,
+      staleChunk: isStaleChunkError(error),
     }
   }
 
@@ -72,6 +103,19 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       errorInfo,
     })
 
+    /*
+     * A deploy landed under this tab: recover instead of accusing the app.
+     *
+     * The reload happens at most ONCE per tab -- see `lib/app/stale-chunk` for
+     * why an unguarded reload is worse than the crash. Returning here skips
+     * the Sentry report too: a stale chunk is a deploy artefact, not a
+     * defect, and reporting one per user per release buries the real ones.
+     */
+    if (shouldReloadForStaleChunk(error, safeSessionStorage())) {
+      window.location.reload()
+      return
+    }
+
     // Report to Sentry with React's component stack attached so we can
     // see which component crashed (not just the JS stack). No-op when
     // Sentry isn't initialized (local dev without a DSN).
@@ -97,6 +141,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     window.location.href = '/'
   }
 
+  /** A hard reload, which is what fetches the new index and its new chunks. */
+  handleReload = () => {
+    window.location.reload()
+  }
+
   render() {
     if (this.state.hasError) {
       // Use custom fallback if provided
@@ -118,10 +167,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             {/* Error Message */}
             <div className="text-center mb-6">
               <h2 className="text-2xl font-bold text-gray-900 mb-2 dark:text-white">
-                Oops! Something went wrong
+                {this.state.staleChunk
+                  ? 'A new version was released'
+                  : 'Oops! Something went wrong'}
               </h2>
               <p className="text-gray-600 dark:text-gray-400">
-                We encountered an unexpected error. Don't worry, your data is safe.
+                {this.state.staleChunk
+                  ? 'This tab is running an older version of Tesseract. Reload to pick up the new one. Nothing was lost.'
+                  : "We encountered an unexpected error. Don't worry, your data is safe."}
               </p>
             </div>
 
@@ -169,12 +222,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
             {/* Action Buttons */}
             <div className="flex flex-col sm:flex-row gap-3">
+              {/* On a stale chunk "Try Again" re-renders the same missing
+                  import and fails identically. Only a reload fetches the new
+                  index, so that is the primary action and the only one
+                  offered first. */}
               <Button
-                onClick={this.handleReset}
+                onClick={this.state.staleChunk ? this.handleReload : this.handleReset}
                 className="flex-1 flex items-center justify-center"
               >
                 <RefreshCw className="w-4 h-4 mr-2" />
-                Try Again
+                {this.state.staleChunk ? 'Reload' : 'Try Again'}
               </Button>
               <Button
                 onClick={this.handleGoHome}
@@ -188,7 +245,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
             {/* Help Text */}
             <p className="text-xs text-gray-500 text-center mt-6 dark:text-gray-400">
-              If this problem persists, please contact support.
+              {this.state.staleChunk
+                ? 'If reloading does not help, please contact support.'
+                : 'If this problem persists, please contact support.'}
             </p>
           </div>
         </div>
