@@ -407,6 +407,99 @@ assets have prices and nothing else. Stay on the held names.
 5. **Video 3** needs its two ACT AI answers verified against the deployed
    function first, and costs the most budget. Film it last.
 
+## Re-verified 2026-12-16, against the deployed app
+
+Four things changed since this package was written, and two of them change what
+you should film.
+
+### 1. Lists and the dashboard were 65 points wrong on NVDA, the "safe" asset
+
+Until PR #611 (`875bd409`) the Lists table and the dashboard feed published a
+single SCENARIO as the firm's view. NVDA showed **$85.00 / −28.7%** — the BEAR
+case — where the coverage case is $159.50 / +33.8%. MSFT and UNH showed their
+BULL cases.
+
+NVDA is the asset this package designates as the safe one to film, precisely
+because the Asset Page and ACT AI were verified to agree on it. They did. The
+list did not, and the list is on screen in Videos 1, 2 and 4.
+
+| | Before #611 | After, verified on the deployed app |
+|---|---|---|
+| **NVDA** | **$85.00 (−28.7%)** | **$159.50 (+33.8%)** |
+| **MSFT** | **$620.00 (+46.8%)** | **$506.00 (+19.8%)** |
+| **UNH** | **$470.00 (+39.2%)** | **$365.50 (+8.2%)** |
+| PG | $165.00 (−4.0%) | $166.50 (−3.1%) |
+| META (control) | $720.00 | $720.00, unmoved |
+
+**So: do not record from a build earlier than `875bd409`.** Check the footer
+build SHA before you start. A clip made from an older build shows the Asset
+Page saying +33.8% and the list beside it saying −28.7% for the same name.
+
+### 2. AMZN is now the BEST asset for the disagreement scene, not a banned one
+
+The scene note above says do not film AMZN. That was right at the time. After
+PRs #606 and #612 it is wrong, and AMZN is now the strongest record in the
+corpus for "differing analyst perspectives" — scene 7 of Video 3.
+
+Verified on the deployed function (ai-chat v10) from the PM seat, asking
+*"On AMZN, whose investment case is the current one and is any other analyst's
+view on record? Name them."*:
+
+> The current coverage case is David Mitchell's. One other analyst's view is on
+> record: Emily Thompson's. [...] David's Bear has the same 195 price but a
+> different rationale: capex landing without the AWS revenue. His weight is
+> 20%, and I left her 25% out of the weighted value.
+
+It names both analysts, keeps the number at **278.25**, prints no user id, and
+distinguishes two Bears that agree on price and disagree on the risk. That is a
+better scene than anything scripted here, because it shows the product refusing
+to average two people together — which is the whole argument for a decision
+ontology over a spreadsheet.
+
+The Asset Page header carries the same fact after PR #616: it now says
+**"Also on record: Emily Thompson"** rather than "1 other analyst on record".
+
+### 3. NVDA's header figures, re-read live
+
+The scene above pins "159.50 against a 125.18 close, so +27.4%". The close
+moves daily; the percentage in this document will be stale by the time you
+record. As read on 2026-12-16:
+
+| Field | On screen |
+|---|---|
+| Price | **$119.22**, −$4.40 (−3.56%) |
+| Price target | **$160** (the 159.50 weighted value, rounded) |
+| Upside | **+33.8%** |
+| Sub-label | **`coverage view, weighted across 3 cases`** |
+| Exposure | **7.2%**, Brightwater Global Equity |
+| Case freshness | This month |
+| Our view | by **David Mitchell**, written this month |
+
+Narrate the weighted value and the sub-label, not a memorised percentage.
+
+### 4. All Assets is now worth filming in Video 4
+
+It previously listed every security with no indication of whether the firm
+owned any of them. It now opens with **Held** and **Weight** columns and sorts
+by weight descending, so the opening screen is the book's largest positions:
+MSFT, AAPL, NVDA, GOOGL, AMZN, LLY.
+
+One caveat with a deadline: until PR #615 deploys, All Assets reads the STORED
+snapshot weight (NVDA **7.0%**) while the Asset Page header reads the computed
+one (**7.2%**). #615 puts both on the same helper. **Check that NVDA reads
+7.2% in both places before filming a shot containing both.**
+
+### Still unfixed, and visible on camera
+
+These are not blockers, but they will be on screen in Video 4's NVDA scene:
+
+- NVDA's Overview says **"Nobody has rated NVDA yet"** and **"Nobody has
+  written what this company does"**. The thesis below it is written. Either
+  fill those two fields or scroll past them.
+- Global search renders **"No results for """ and "Search is unavailable right
+  now"** on load, before anything is typed. Do not open search on camera.
+- The price line reads **"Delivery unstated"** next to the timestamp.
+
 ## What cannot be captured without a decision from you
 
 - **The analyst and CIO seats.** Signing into them needs the
