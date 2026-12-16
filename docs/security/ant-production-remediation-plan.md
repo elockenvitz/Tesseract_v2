@@ -1,6 +1,7 @@
 # ANT: the isolated production remediation
 
-Prepared 2026-12-15. **Nothing in here has been applied to production.**
+Prepared 2026-12-15, updated 2026-12-16 after the staging apply.
+**Nothing in here has been applied to production.**
 
 A real user could not create a Trade Idea for ANT, the newly listed Anthropic
 stock. This plan resolves that, and separately closes a privilege escalation
@@ -170,6 +171,55 @@ Asserts the suite is RED before the migration and GREEN after, reproduces the
 bypass itself first, and treats a non-reproducing fixture as a failure.
 **9/9**, and **14/14 with `--inject`**, five injections each caught by name.
 Runs against a disposable local cluster on port 55452, never production.
+
+### Proven on staging, on a real Supabase instance
+
+Applied to staging on 2026-12-16 through
+`.github/apply-migration-staging.request` (dry run 49713462783, apply
+49713711055, both success). The before-state was recorded by read first, so
+the after-state is checked against something rather than merely looked at.
+
+**Staging's policy names are NOT production's** -- `Users can create assets`,
+not `assets_insert`. That is exactly the case the first draft of this migration
+got wrong, where a name-based `DROP ... IF EXISTS` turned a mismatch into a
+silent success and the migration applied green having dropped nothing. Staging
+is the only real instance where the rewritten `polcmd` discovery could be
+tested against different names, and it is why this step was worth taking before
+asking for production approval.
+
+| | Before | After | Expected |
+|---|---|---|---|
+| `has_any_column_privilege(authenticated, assets, INSERT)` | `true` | **`false`** | false |
+| `... UPDATE` | `true` | **`false`** | false |
+| `has_table_privilege(authenticated, assets, DELETE)` | `true` | **`false`** | false |
+| Write policies | **3** | **0** | 0 |
+| SELECT policies | 1 | **1** (`Users can read all assets`) | survives |
+| `assets_sector_not_blank` | absent | **present** | present |
+| `assets_industry_not_blank` | absent | **present** | present |
+| Rows with `sector = ''` or `industry = ''` | 1 | **0** | 0 |
+| `sector` column DEFAULT | `''::text` | **dropped** | dropped |
+| `register_research_subject` | present | **present** | survives |
+| Total rows | 39 | **39** | unchanged |
+| Ledger head | `20261215200000` | **`20261215210000`** | advanced |
+
+And the RPC's own authority is intact and correctly narrow:
+
+| Check | Result |
+|---|---|
+| `authenticated` may EXECUTE | **true** |
+| `anon` may EXECUTE | **false** |
+| `prosecdef` (SECURITY DEFINER) | **true** |
+
+ANT's row survived the close and carries no invented data:
+`identity_source = user_provisional`, `lifecycle_status = unresolved`,
+`sector = NULL` (not `''`), `current_price = NULL`.
+
+**Still not proven on staging:** an authenticated end-to-end registration
+through the UI, and an authenticated direct-insert attempt being denied. Both
+are covered by the isolated suite against a disposable cluster; neither was
+exercised here, because the first writes a row into the demo universe before
+filming and the second is a deliberate write attempt. Noted rather than
+claimed.
 
 ### Post-apply verification on production (read-only)
 
