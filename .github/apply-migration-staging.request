@@ -460,14 +460,36 @@
 #             Expect one row, user_provisional, unresolved, and a NULL price.
 #
 #             Authorised for staging. Production is NOT authorised.
+#
+# -- 2026-12-15: 20261215210000_close_assets_client_write_surface -------------
+#
+# DRY RUN FIRST, deliberately.
+#
+# This migration REVOKEs client INSERT/UPDATE/DELETE on `assets` and drops its
+# write policies. Staging currently has the write surface OPEN -- verified by
+# read: has_any_column_privilege('authenticated','public.assets','INSERT') is
+# true, three write policies exist, and assets_sector_not_blank is absent. The
+# ledger is at 20261215200000, so 210000 is the only pending version and
+# expect_versions names exactly it.
+#
+# Two defects in this migration were already caught by RUNNING its suite
+# against a disposable cluster rather than by reading it: a policy drop that
+# was a silent no-op against differently-named policies, and a blank-DEFAULT
+# fix applied to `sector` but not `industry`, which made the new CHECK reject
+# register_research_subject's OWN insert. A dry run here is the next
+# independent check, against a real Supabase instance carrying staging's
+# actual policy names.
+#
+# Staging only. Production is NOT authorised and is covered by
+# docs/security/ant-production-remediation-plan.md.
 
 {
-  "version": "20261215200000",
+  "version": "20261215210000",
   "expect_versions": [
-    "20261215200000"
+    "20261215210000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }
