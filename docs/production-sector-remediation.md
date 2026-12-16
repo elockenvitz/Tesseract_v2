@@ -112,6 +112,10 @@ latter is not a key, which is the whole of the second defect.
 Each row verified individually against a source on 2026-12-15. Production's
 current values were read back and match this table exactly.
 
+Re-verified against production on 2026-12-16: **all 13 still hold exactly the
+"Current" value below** -- no drift since the plan was written, so the
+before-value guards still match.
+
 | Ticker | Current (production) | Corrected | Basis | Holdings rows |
 |---|---|---|---|---|
 | `V` | Consumer Staples | **Financials** | Transaction & Payment Processing Services (2023 GICS) | 4 |
@@ -245,13 +249,24 @@ where  a.symbol = f.symbol
   and  a.sector is not distinct from f.expected_from;
 
 -- The SECOND COPY. Without this, Trade Lab keeps showing the old sectors.
+--
+-- `or p.sector is null` is LOAD BEARING. Verified on production 2026-12-16:
+-- one V position row carries sector = NULL. Without this clause the pair of
+-- guards below contradict each other on exactly that row -- the UPDATE skips
+-- it (NULL is not distinct from 'Consumer Staples' is FALSE) while the
+-- assertion flags it (NULL is distinct from 'Financials' is TRUE) -- so the
+-- whole transaction raises and nothing is corrected. See the note below.
+--
+-- A NULL sector is missing data, not a correction somebody else made, so
+-- writing the GICS value over it is the intended outcome and not an
+-- overwrite of anyone's work.
 update public.portfolio_holdings_positions p
 set    sector = f.correct_to
 from   _sector_fix f, public.assets a
 where  a.id = p.asset_id
   and  a.symbol = f.symbol
   and  p.sector is distinct from f.correct_to
-  and  p.sector is not distinct from f.expected_from;
+  and  (p.sector is not distinct from f.expected_from or p.sector is null);
 
 -- Refuse to commit a partial correction, in EITHER table.
 do $$
@@ -276,6 +291,45 @@ end $$;
 
 commit;
 ```
+
+### The Tier 1 SQL aborted on production as first written
+
+Found on 2026-12-16 by running the plan's own guards as READS against
+production, before proposing the run. Worth recording because the SQL looked
+correct and its two guards were individually right.
+
+**One `portfolio_holdings_positions` row for `V` carries `sector = NULL.`**
+Three-valued logic then pulls the two guards apart:
+
+| | Expression on the NULL row | Result | Effect |
+|---|---|---|---|
+| UPDATE guard | `NULL is not distinct from 'Consumer Staples'` | **false** | row is **skipped** |
+| Final assertion | `NULL is distinct from 'Financials'` | **true** | row is **counted bad** |
+
+So the UPDATE declines to fix the row and the assertion then refuses to commit
+because the row is not fixed. `bad = 1`, the transaction raises, and **none of
+the 13 corrections lands.**
+
+It fails loudly rather than silently, which is the right direction and the
+reason the assertion is there. But a release that cannot commit is not a
+release, and this would have been discovered during a production window rather
+than before one.
+
+Exact scope of the second-copy update, read from production on 2026-12-16:
+
+| | Rows |
+|---|---|
+| Already carry the corrected value | **112** |
+| Will be updated | **6** |
+| **NULL, and would have aborted the run** | **1** |
+| Total in scope | **119** |
+
+Fixed above by adding `or p.sector is null` to the UPDATE guard. With it, the
+NULL row is corrected and the assertion passes.
+
+For context, 27 position rows across the whole table carry a NULL sector; the
+other 26 belong to assets outside Tier 1 and are untouched by this plan.
+`assets.sector` itself has no NULLs.
 
 **Note on the snapshot guard against production specifically.** On staging every
 snapshot row was written from `assets.sector`, so the before-value guard matches
