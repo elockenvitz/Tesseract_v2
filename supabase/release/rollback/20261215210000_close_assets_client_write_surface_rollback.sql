@@ -27,19 +27,52 @@
 -- narrow grant is genuinely needed, write it explicitly from a fresh reading
 -- of the live column ACLs, not from here.
 --
--- ── WHAT IT CANNOT UNDO ───────────────────────────────────────────────────
+-- ── THE DML, AND WHY IT IS EXACTLY REVERSIBLE ─────────────────────────────
 --
 -- Statement 3a of the migration is DML:
 --
 --   UPDATE public.assets SET sector = NULL WHERE sector = '';
 --   UPDATE public.assets SET industry = NULL WHERE industry = '';
 --
--- On production that was ONE row for sector and ZERO for industry (measured
--- 2026-12-16, when production held zero null-sector rows). The blank strings
--- are gone. The affected row is identifiable only as a row where sector IS
--- NULL, so it is recoverable by hand ONLY for as long as production still has
--- exactly one such row. This script does not attempt to restore it: writing
--- an empty string back into a classification column is not a repair.
+-- An earlier version of this header said the affected row was "identifiable
+-- only as a row where sector IS NULL". That was too weak, and measuring
+-- production settled it. The row is identified here by primary key.
+--
+-- MEASURED ON PRODUCTION, 2026-12-16:
+--
+--   rows with sector = ''        1   -- the only row statement 3a touches
+--   rows with sector IS NULL     0   -- so after the migration, that row is
+--                                    -- the ONLY null-sector row on production
+--   rows with industry = ''      0   -- statement 3a's second UPDATE is a no-op
+--   rows with industry IS NULL 507
+--
+--   The row:
+--     id           34ef916d-2b62-4fea-9aa5-3dd478530e2c
+--     symbol       DUOL
+--     company_name Duolingo, Inc.
+--     sector       ''            (empty string)
+--     industry     NULL
+--     exchange     NULL
+--     created_at   2026-08-18 20:56:58+00
+--     created_by   NULL
+--
+-- PROVENANCE OF THE BLANK. Nobody typed it. `created_by` is NULL, so the row
+-- was not written by a signed-in user, and production's column default for
+-- `sector` is `''::text` -- an insert that names no sector gets an empty
+-- string, not NULL. `industry` has no such default on production, which is
+-- why it is already NULL on the same row. So the empty string is an artifact
+-- of the default, not a classification anybody recorded. Setting it to NULL
+-- destroys no information: it replaces "the default fired" with "unknown",
+-- which is what it always meant.
+--
+-- WHY THE DML CANNOT BE DROPPED FROM THE RELEASE. Statement 3b adds
+-- `CHECK (sector <> '')`. For this row `'' <> ''` is FALSE, so ADD CONSTRAINT
+-- raises and the whole migration aborts. The normalisation is a precondition
+-- of the constraint, not a cleanup bundled beside it.
+--
+-- The restore below is therefore exact, and it is pinned to the primary key
+-- rather than to `sector IS NULL`, so it stays correct no matter how many
+-- null-sector rows production acquires later.
 --
 -- ── POLICY NAMES ──────────────────────────────────────────────────────────
 --
@@ -56,6 +89,21 @@ BEGIN;
 -- 1. Drop the constraints added by the migration.
 ALTER TABLE public.assets DROP CONSTRAINT IF EXISTS assets_sector_not_blank;
 ALTER TABLE public.assets DROP CONSTRAINT IF EXISTS assets_industry_not_blank;
+
+-- 1a. Restore the one value statement 3a overwrote.
+--
+--     Pinned to the primary key, and guarded on `sector IS NULL` so a re-run
+--     after a partial rollback is a no-op rather than an overwrite of a real
+--     classification somebody entered in between. Runs AFTER the constraints
+--     are dropped, because the value it writes back is the one they forbid.
+--
+--     The empty string carries no information (see the header): this exists
+--     so that the rollback restores the measured pre-migration state exactly,
+--     not because a blank sector is worth having.
+UPDATE public.assets
+   SET sector = ''
+ WHERE id = '34ef916d-2b62-4fea-9aa5-3dd478530e2c'
+   AND sector IS NULL;
 
 -- 2. Restore the write grants. TABLE level -- see the header.
 GRANT INSERT, UPDATE, DELETE ON TABLE public.assets TO authenticated;
