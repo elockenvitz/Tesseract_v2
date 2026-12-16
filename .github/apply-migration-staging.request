@@ -316,14 +316,81 @@
 #             the data must be there before the code that looks for it.
 #
 #             Authorised for staging. Production is NOT authorised.
+#
+# 2026-12-15  20261215190000  dry_run=true   register_research_subject (#601,
+#             merged at afcfa4eb). DDL: one new SECURITY DEFINER function. No
+#             table, column, policy or grant on an existing object changes.
+#
+#             WHY. A real user could not raise a Trade Idea on ANT -- Anthropic,
+#             PBC Class A, listed on Nasdaq on 2026-11-19. Reproduced from the
+#             Brightwater PM seat: typing NVDA renders a row, typing ANT
+#             renders NOTHING, because the dropdown is `{results.length > 0 &&
+#             ...}`. That field is the only way to set asset_id and submit
+#             needs one.
+#
+#             The cause is not permissions and not provider coverage.
+#             REGISTRATION DOES NOT EXIST. Every asset search reads
+#             public.assets and stops; no path in src/ or in any Edge Function
+#             inserts into it. holdings-api and holdings-sftp-sync resolve
+#             symbols and warn on the unresolved; seed-pilot-data is the only
+#             writer. A security nobody seeded cannot be researched.
+#
+#             WHAT THE FUNCTION DOES. Derives the caller from auth.uid() and
+#             their org from current_org_id() and takes NEITHER from the
+#             client -- no organization_id, user_id or asset_id parameter
+#             exists. Validates ticker, name, currency, MIC and ISIN with named
+#             exceptions. Rate limits to ten new securities per user per 24
+#             hours, counted off the assets rows themselves. `on conflict
+#             (symbol) do nothing` then reads the row back, so two users
+#             registering ANT in the same second get one asset id and neither
+#             sees an error. REVOKEd from PUBLIC and anon, GRANTed to
+#             authenticated -- a new function in this project is born
+#             anon-executable.
+#
+#             WHAT IT WILL NOT DO. It writes NO price, sector, industry,
+#             country, market cap or classification a provider did not state.
+#             A row nothing verified is identity_source='user_provisional',
+#             lifecycle_status='unresolved', and the server OVERWRITES any
+#             provider name the caller claims, so a direct RPC call cannot
+#             label its own row verified.
+#
+#             EXPECT NO VISIBLE CHANGE FROM THIS MIGRATION ALONE, and no
+#             change at all to any existing row or surface: it adds a function
+#             nothing calls until the frontend is deployed. The frontend half
+#             is in the same #601 squash and reaches staging on the next
+#             Netlify build. Ordering does not matter here -- the UI without
+#             the function reports a failure to the user instead of
+#             registering, and the function without the UI has no caller --
+#             but the function first means the UI is never the broken half.
+#
+#             RLS: UNCHANGED. public.assets is global reference data, the
+#             documented CLAUDE.md section 5 exception -- RLS on, SELECT
+#             USING(true) to authenticated, writes gated on auth.uid() =
+#             created_by. The function inserts with created_by = auth.uid(),
+#             so a row it creates is governed by the policies that already
+#             govern every other row. Residual exposure is stated in the
+#             migration header: a provisional row is GLOBAL like every row in
+#             this table, so a ticker one firm registers is visible to the
+#             others. Two follow-ups are named there and neither is closed by
+#             this: the pre-existing client INSERT policy on assets, and
+#             assets_symbol_key being unique on bare symbol rather than
+#             (symbol, exchange).
+#
+#             ROLLBACK: DROP FUNCTION IF EXISTS
+#             public.register_research_subject(text, text, text, text, text,
+#             text, text, text); -- nothing depends on it.
+#
+#             Staging only. PRODUCTION IS NOT AUTHORISED. The affected user is
+#             on production and a narrowly scoped production release is
+#             prepared for approval separately.
 
 {
-  "version": "20261215120000",
+  "version": "20261215190000",
   "expect_versions": [
-    "20261215120000"
+    "20261215190000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }
