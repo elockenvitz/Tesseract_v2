@@ -30,10 +30,10 @@
 import { describe, it, expect } from 'vitest'
 
 import { weightedScenarioValue as srcWeighted } from '../weighted-scenarios'
-import { resolveValuationCases as srcResolve } from '../case-resolution'
+import { resolveValuationCases as srcResolve, authorNameOf as srcAuthorName, UNREADABLE_AUTHOR as SRC_UNREADABLE } from '../case-resolution'
 
 import { weightedScenarioValue as edgeWeighted } from '../../../../supabase/functions/_shared/valuation-scenarios'
-import { resolveValuationCases as edgeResolve } from '../../../../supabase/functions/_shared/valuation-cases'
+import { resolveValuationCases as edgeResolve, authorNameOf as edgeAuthorName, UNREADABLE_AUTHOR as EDGE_UNREADABLE } from '../../../../supabase/functions/_shared/valuation-cases'
 
 const MITCHELL = 'mitchell-user-id'
 const THOMPSON = 'thompson-user-id'
@@ -276,5 +276,52 @@ describe('the resolved cases are the current coverer\'s, never a blend', () => {
     const r = srcResolve(mixed, { coveringUserId: MITCHELL })
     expect(r.cases.map((c) => c.id).sort()).toEqual(['n1', 'n2', 'n3'])
     expect(r.superseded).toEqual([])
+  })
+})
+
+/**
+ * The author-name helper, pinned across both copies.
+ *
+ * Added because ACT AI, asked about $AMZN, said "I can't name either author
+ * from what I have" -- it held `author_user_id` and no name. A UUID is a
+ * reference, not an attribution.
+ *
+ * The null case is the load-bearing one: `public.users` is readable only for
+ * an ACTIVE member of the current org, and a superseded case belongs by
+ * definition to a PREVIOUS coverer. The embed returns null with no error, so
+ * the helper must say WHY rather than return something that reads as "no
+ * author".
+ */
+describe('authorNameOf, in both copies', () => {
+  const CASES: Array<[string, unknown, string]> = [
+    ['a full name', { users: { first_name: 'Emily', last_name: 'Thompson' } }, 'Emily Thompson'],
+    ['a first name only', { users: { first_name: 'Emily', last_name: null } }, 'Emily'],
+    ['a last name only', { users: { first_name: null, last_name: 'Thompson' } }, 'Thompson'],
+    ['blank names fall back to the email', { users: { first_name: '  ', last_name: '', email: 'a@b.c' } }, 'a@b.c'],
+  ]
+
+  for (const [label, row, expected] of CASES) {
+    it(`agrees on ${label}`, () => {
+      expect(srcAuthorName(row)).toBe(expected)
+      expect(edgeAuthorName(row)).toBe(expected)
+    })
+  }
+
+  it('agrees that an unreadable profile SAYS SO rather than reading as unattributed', () => {
+    for (const row of [null, undefined, {}, { users: null }, { users: { first_name: null, last_name: null, email: null } }]) {
+      expect(srcAuthorName(row)).toBe(SRC_UNREADABLE)
+      expect(edgeAuthorName(row)).toBe(EDGE_UNREADABLE)
+      // Never empty, and never something a reader could mistake for a name.
+      expect(srcAuthorName(row)).not.toBe('')
+      expect(srcAuthorName(row)).toMatch(/not readable/)
+    }
+  })
+
+  it('both copies carry the IDENTICAL sentinel string', () => {
+    /* Character for character: the two copies are duplicated-and-pinned, and a
+       sentinel that differs between them would make the edge answer and any
+       future src surface describe the same absence in two ways. */
+    expect(SRC_UNREADABLE).toBe(EDGE_UNREADABLE)
+    expect(SRC_UNREADABLE).toContain('no longer an active member')
   })
 })

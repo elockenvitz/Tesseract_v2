@@ -107,7 +107,7 @@ import {
   manifestLogLine,
 } from "../_shared/context-manifest.ts";
 import { weightedScenarioValue } from "../_shared/valuation-scenarios.ts";
-import { resolveValuationCases } from "../_shared/valuation-cases.ts";
+import { resolveValuationCases, authorNameOf } from "../_shared/valuation-cases.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -1403,6 +1403,7 @@ Figures:
 - A probability-weighted value comes from the valuation_weighted field. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.
 - WHOSE cases a valuation is, and what you may call it, come from case_resolution. Say "the current coverage case" when authority is current_coverage, and "<analyst>'s cases" when it is individual_analyst. NEVER call any valuation the firm's target, the firm's view, or an official firm number, whatever is_official says: is_official records who wrote a row, not who approved it, and this product holds no firm-level approval. Do not say a number is "the firm's" even to contrast it with an analyst's.
 - Where case_resolution.superseded_cases is not empty, another analyst is on the record, or the same analyst held an earlier version. Say so, with what they held, and attribute it. Do not fold their probabilities into the weighted value and do not present two people's cases as one framework. Equally, do not treat a superseded case as deleted or wrong -- it is a previous valuation, and the reader may want it.
+- Name the analyst. case_resolution.author_name is whose the cases are, and every entry in superseded_cases carries its own author_name. Use them: "David Mitchell's cases", "an earlier Bear from Emily Thompson". Where an author_name says the name is not readable, say that the author is no longer an active member of this organization rather than omitting the attribution or printing an id. Never show a user id to the reader.
 - Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in probability_pct; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.
 - Write a company as its ticker in the form $AAPL so the reader can open it.
 
@@ -2435,9 +2436,26 @@ async function executeResearchTool(
                The result was four official rows carrying 125% of weight, and a
                correct refusal to blend them -- correct about rows that were
                never one framework. See `_shared/valuation-cases.ts`. */
+            /* `users:user_id(...)` names the author.
+               Without it this tool held `author_user_id` and nothing else, so
+               asked about $AMZN it answered "Another Bear mark is on record
+               and superseded ... I can't name either author from what I have."
+               A UUID is a reference, not an attribution, and preserving a
+               previous valuation WITHOUT saying whose it is satisfies the
+               letter of "preserve attribution" and none of its purpose.
+
+               The embed resolves through `analyst_price_targets_user_id_fkey`
+               to `public.users`, so it costs no extra round trip. It can come
+               back NULL and does so SILENTLY: the readable policy is "Users
+               can read users in current org", which requires an ACTIVE
+               membership -- and a superseded case belongs, by definition, to
+               a PREVIOUS coverer, who may well have left. Both of staging's
+               AMZN authors are still active members, so this resolves there;
+               the null case is handled explicitly below rather than rendered
+               as an absent author. */
             .select("id, price, probability, timeframe, timeframe_type, target_date, " +
               "reasoning, is_official, updated_at, created_at, user_id, scenario_id, " +
-              "scenarios(name)")
+              "scenarios(name), users:user_id(first_name, last_name, email)")
             .eq("asset_id", asset.id)
             .order("price", { ascending: false })
             .limit(12)),
@@ -2566,12 +2584,24 @@ async function executeResearchTool(
              * second analyst is on the record and what they held, and must
              * not fold their weights into the number above.
              */
+            author_name: authorNameOf(
+              (scenarios.data || []).find((x: any) => x?.user_id === r.authorId),
+            ),
             superseded_cases: r.superseded.map((x: any) => ({
               id: x.id,
               scenario: x.scenarios?.name ?? null,
               price: x.price,
               probability_pct: x.probability ?? null,
               author_user_id: x.user_id ?? null,
+              /*
+               * The name, or an explicit statement that it could not be read.
+               *
+               * Never silently absent: a missing name here means the author is
+               * no longer an active member of this organisation, which is
+               * itself worth saying, and is a different fact from "there is no
+               * author".
+               */
+              author_name: authorNameOf(x),
               same_author_newer_version: x.user_id === r.authorId,
               updated_at: x.updated_at ?? x.created_at ?? null,
             })),
