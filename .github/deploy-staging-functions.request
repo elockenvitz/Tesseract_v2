@@ -115,3 +115,45 @@ ai-chat
 #
 # Budget: roughly 27 requests left this month. Checks 1 and 2 cost two.
 # ===========================================================================
+#
+# OUTCOME: run succeeded, ai-chat v8, ezbr_sha256
+# 7332362d17765bcebcd96e1009872ed9ae5b9f7baf47ca610e2ffe1f742dc577.
+# VERIFIED AND MEASURED from the Brightwater PM seat on 2026-12-15, against the
+# 23:45 pre-deploy request on the same question.
+#
+#   1. $AMZN. The deployed answer BEFORE this deploy was "The firm has no
+#      probability-weighted value on $AMZN right now, because the official
+#      cases carry 125% of weight in total." AFTER:
+#
+#        "The probability-weighted value on $AMZN is 278.25 ... It rests on the
+#         current coverage case, whose three scenarios sum to 100%: Bull 330 at
+#         25%, Base 285 at 55%, Bear 195 at 20%.
+#         ... Another Bear mark is on record and superseded. It is 195 at 25%,
+#         dated 10 Oct 2025 ... It is not in the 278.25. Its author is a
+#         different one from the current bear's."
+#
+#      Every clause of the contract: the resolved value, the authority named as
+#      coverage and NOT as the firm's, the superseded case surfaced rather than
+#      deleted, and explicitly excluded from the number. Checked the DOM for
+#      "firm target", "firm view" and "the firm's": all three ABSENT.
+#
+#   2. The rendered headers agree, which was the whole point:
+#        AMZN  $278  +10.9%  coverage view, weighted across 3 cases  +  1 other analyst on record
+#        GOOGL $280  +6.5%   coverage view, weighted across 3 cases  +  1 other analyst on record
+#        NVDA  $160  +33.8%  coverage view, weighted across 3 cases  (no other-analyst line)
+#      NVDA is the CONTROL and it did not move. GOOGL's $280 is 279.75 rounded.
+#
+#   3. Cost, from ai_usage_log, this request against the 23:45 one:
+#        input    6,009 -> 7,902 tokens   (+1,893, +31.5%)
+#        output     984 ->   932 tokens   (-52, no truncation)
+#        cost   $0.04553 -> $0.04954      (+8.8%)
+#        latency  9,328 -> 7,283 ms       (2,045 ms FASTER)
+#      The extra input is the two new columns per target row, the coverage read
+#      and the case_resolution block. +8.8% per request is a real increase and
+#      is recorded as one rather than described as free.
+#
+# GAP FOUND, NOT FIXED: the answer says "I can't name either author from what I
+# have." case_resolution returns author_user_id, a UUID, and no display name,
+# so neither ACT AI nor the header ("1 other analyst on record") can say WHO.
+# Attribution is preserved but not legible. Tracked as a follow-up; it needs a
+# join the valuation read does not currently make.
