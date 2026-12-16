@@ -154,9 +154,10 @@ genuinely isolated.
 
 Both were found by RUNNING the regression suite, not by reading the migration.
 
-1. **The policy drop was a silent no-op.** It named production's policy names,
-   and `IF EXISTS` turned a name mismatch into success. The migration applied
-   green having dropped nothing. Now it discovers by `polcmd`.
+1. **The policy drop was a silent no-op.** It named policies by invented
+   spellings (`assets_insert` and so on) that match NEITHER database, and
+   `IF EXISTS` turned the mismatch into success. The migration applied green
+   having dropped nothing. Now it discovers by `polcmd`.
 2. **It cleared the blank DEFAULT on `sector` but not `industry`.** The new
    CHECK then rejected **every insert, including `register_research_subject`'s
    own** — reproducing the user's original incident by a different route.
@@ -179,13 +180,29 @@ Applied to staging on 2026-12-16 through
 49713711055, both success). The before-state was recorded by read first, so
 the after-state is checked against something rather than merely looked at.
 
-**Staging's policy names are NOT production's** -- `Users can create assets`,
-not `assets_insert`. That is exactly the case the first draft of this migration
-got wrong, where a name-based `DROP ... IF EXISTS` turned a mismatch into a
-silent success and the migration applied green having dropped nothing. Staging
-is the only real instance where the rewritten `polcmd` discovery could be
-tested against different names, and it is why this step was worth taking before
-asking for production approval.
+**CORRECTION.** An earlier version of this section, and the commit messages of
+PRs #613 and #615, claimed staging's policy names are NOT production's. **That
+is wrong**, verified by reading production: both carry the identical four.
+
+| Policy | Verb |
+|---|---|
+| `Users can create assets` | INSERT |
+| `Users can update their own assets` | UPDATE |
+| `Users can delete their own assets` | DELETE |
+| `Users can read all assets` | SELECT |
+
+What was true is narrower, and is stated above: the first draft named policies
+by spellings that matched neither database.
+
+The correction runs in our favour. The staging apply was a DIRECT REHEARSAL of
+the production apply -- same four policy names, same privilege shape -- rather
+than a test against different names. The evidence transfers more directly than
+was claimed, not less.
+
+What staging does NOT rehearse is scale and content: production holds **912
+assets to staging's 39**, and its single blank-classification row is a
+different row with a different history. Re-read the before-state on production
+immediately before applying; do not reuse staging's numbers.
 
 | | Before | After | Expected |
 |---|---|---|---|
