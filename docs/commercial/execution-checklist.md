@@ -4,7 +4,7 @@ Live state of the approved commercial-readiness and pilot-readiness backlog.
 Updated as work lands. One row per task; evidence is a command, a PR, or a
 measured figure, never "verified".
 
-Session of 2026-12-15 / overnight 16 Dec. Last updated after PR #613.
+Session of 2026-12-15 / overnight 16 Dec. Last updated after PR #618.
 
 ---
 
@@ -36,7 +36,7 @@ Session of 2026-12-15 / overnight 16 Dec. Last updated after PR #613.
 | A9 | Cost measured, not assumed | `DONE` | `ai_usage_log`: input 6,009→7,902 (+31.5%), cost $0.04553→$0.04954 (+8.8%), latency 9,328→7,283 ms (2.0 s FASTER), no truncation |
 | A10 | **Superseded author has no NAME** | `TODO` | ACT AI said "I can't name either author from what I have". `case_resolution` carries `author_user_id` (a UUID) only. The header has the same limit. Attribution is preserved but not legible |
 | A11 | Dashboard signals + Lists use the contract | `TODO` | Neither surface was touched. The SQL census showed only AMZN/GOOGL diverge, so no wrong number is expected — but this is unchecked, not proven |
-| A12 | Contextual Asset Workspace | `TODO` | Not inspected against the contract |
+| A12 | Contextual Asset Workspace | `DONE` | Inspected: already resolves through `selectPublishedTarget` with coverage authority, refuses to blend an unweighted ladder, and treats a FAILED coverage read as "we do not know" rather than "nobody covers this". No change needed |
 
 ---
 
@@ -46,7 +46,7 @@ Session of 2026-12-15 / overnight 16 Dec. Last updated after PR #613.
 |---|---|---|---|
 | B1 | Audit every writer to `assets` | `DONE` | Repo-wide: **no `src` code inserts into the table**. The 3 `.from('assets')` hits are the storage BUCKET of the same name. Only writer is `scripts/staging/seed-staging.mjs` (service_role, staging) |
 | B2 | Audit the authenticated INSERT policy on production | `DONE` | SELECT `USING(true)`; INSERT `WITH CHECK (auth.uid()=created_by)`; UPDATE/DELETE on `created_by` — all to `authenticated`. Grants are **column-level**: `has_table_privilege(INSERT)` reads FALSE while `has_any_column_privilege` reads TRUE, on **22 of 34 columns** including `identity_source`, `lifecycle_status`, `current_price` |
-| B3 | Close the bypass | `WIP` | PR #608 → `32056a16`. **Verified UNAPPLIED on staging too**, not just production: `has_any_column_privilege(authenticated, assets, INSERT)` is true there, 3 write policies, no `assets_sector_not_blank`, ledger at `20261215200000`. A dry run against staging is requested through `.github/apply-migration-staging.request` |
+| B3 | Close the bypass | `DONE` (staging) | PR #608 → `32056a16`, **APPLIED to staging** 2026-12-16 (dry run 49713462783, apply 49713711055). Before-state read first, so the after is checked against something: INSERT/UPDATE/DELETE all **false** (were true), **3 write policies → 0**, SELECT policy `Users can read all assets` **alive**, both blank-classification constraints **present**, the 1 blank row normalised, `sector`'s `''::text` DEFAULT dropped, RPC intact, 39 rows unchanged. **Staging's policy names are NOT production's** -- that is exactly the case the first draft got wrong, where a name-based DROP IF EXISTS applied green having dropped nothing. Production NOT authorised |
 | B4 | Prove nothing legitimate breaks | `DONE` | Production census: 912 rows, all `yahoo_chart_v8:*`, 406 service_role + 506 from one 2025 account, **0 provisional rows** |
 | B5 | Regression suite, red before / green after | `DONE` | `npm run test:migration-assets-write-surface` 9/9; `--inject` 14/14, five injections by name |
 | B6 | Empty sector is not a classification | `DONE` | `UPDATE … SET sector = NULL WHERE sector = ''` + `CHECK (sector <> '')`, both columns |
@@ -81,6 +81,33 @@ embeds the same component, so one defect, two surfaces, one fix.
 
 Four injections caught by name. The first PERSISTED through `git checkout --`
 because the test file was untracked; caught by grepping for the marker.
+
+### A14: I shipped the same defect class I had just fixed
+
+#609 added a Weight column reading `portfolio_holdings_positions.weight_pct`
+directly, on the reasoning that a stored figure is the traceable one. It is
+traceable, and it was still wrong: it is a THIRD source for a number two
+surfaces already agreed on. Caught on the deployed app, not in review.
+
+| Source | MSFT |
+|---|---|
+| `weight_pct`, as stored | **9.00%** |
+| that snapshot's own `market_value / total_market_value` | **9.38%** |
+| `largestWeightByAsset`, which Lists, Research and Ideas use | **9.32%** |
+
+The stored weights are round numbers (9, 7.5, 7) summing to 96.00 -- seeded,
+not computed. Video 4 shows both surfaces.
+
+PR #615 puts All Assets on the canonical helper. **Verified on the deployed
+app**: MSFT 9.0% → **9.3%**, AAPL 7.5% → **7.8%**, and NVDA now reads
+**7.2% on All Assets and 7.2% in the Asset Page header**. Two fewer requests,
+and a shared cache entry with every other surface asking the same question.
+
+The first test compared two helpers to each other, neither used by the hook --
+it would have stayed green through a revert. The reduction was extracted to
+`presenceFrom` so the test covers the code the page runs. Of three injections,
+the zero-weight guard one **PASSED** first: no fixture had a zero-weight book,
+so a sold-out line would have read "Yes" in the Held column.
 
 ### The two migration defects the suite caught
 
@@ -136,7 +163,8 @@ Both found by RUNNING it, not by reading it:
 
 | # | Task | Status | Evidence |
 |---|---|---|---|
-| F1 | Package corrected against the deployed app | `DONE` | PR #607 → `0856b636` |
+| F1 | Package corrected against the deployed app | `DONE` | PR #607 → `0856b636`; **re-verified** in PR #617 |
+| F7 | **Re-verification after the valuation fixes** | `DONE` | PR #617. Two findings change what to film. (1) NVDA -- the asset the package designates as SAFE -- read **$85.00 / −28.7%** in Lists until #611, beside an Asset Page saying +33.8%; the list is on screen in Videos 1, 2 and 4, so **do not record from a build earlier than `875bd409`**. (2) **AMZN went from banned to the best record for the disagreement scene**: ACT AI now names both analysts, keeps 278.25, and distinguishes two Bears that agree on price and disagree on the risk. Also replaced the pinned "+27.4% against a 125.18 close", which goes stale daily, with the live reading and an instruction to narrate the sub-label |
 | F2 | NVDA replaces AMZN/GOOGL | `DONE` | Video 4 retitled "The coverage case, not the best case"; a blockquote forbids filming AMZN/GOOGL |
 | F3 | Blockers cleared | `DONE` | #600 cleared with the measured header; Video 1's #602 and Video 5's ANT blocker cleared |
 | F4 | Recording order requires both ANT migrations | `DONE` | |
@@ -188,7 +216,7 @@ Both found by RUNNING it, not by reading it:
 
 | # | Task | Status | Evidence |
 |---|---|---|---|
-| K1 | Onboarding guide | `TODO` | |
+| K1 | Onboarding guide | `DONE` | PR #618, `docs/commercial/pilot-onboarding.md`. Seven acceptance criteria for a ~90 minute first session; coverage assignment placed THIRD because it is what makes every later surface non-empty. Names the limitations before a prospect finds them: EODHD is per-USER, holdings.price is COST, approving AUTO-EXECUTES |
 
 ---
 
