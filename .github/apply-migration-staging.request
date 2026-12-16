@@ -383,6 +383,20 @@
 #             Staging only. PRODUCTION IS NOT AUTHORISED. The affected user is
 #             on production and a narrowly scoped production release is
 #             prepared for approval separately.
+#
+#             OUTCOME: PASSED. Run 49680431680.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215190000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215190000  dry_run=FALSE   apply register_research_subject
+#             to staging for real. Same request, same single version; only
+#             this log and the flag differ.
+#
+#             Authorised for staging. Production is NOT authorised and is a
+#             different workflow with its own frozen manifest and required
+#             reviewers.
 
 {
   "version": "20261215190000",
@@ -392,5 +406,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
