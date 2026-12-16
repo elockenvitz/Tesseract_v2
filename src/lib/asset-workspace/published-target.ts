@@ -10,6 +10,7 @@
    claimed such a test existed when it did not; it exists now. */
 import { weightedScenarioValue } from '../valuation/weighted-scenarios'
 import {
+  authorNameOf,
   resolveValuationCases,
   type CaseAuthority,
   type ValuationCaseRow,
@@ -164,6 +165,36 @@ export interface PublishedTarget {
  * same asset is exactly what happens when each owns its own copy of "which
  * rows are the cases".
  */
+/**
+ * WHO else is on the record, by name.
+ *
+ * Lives here rather than inline in `useAssetWorkspace` because a derivation
+ * inline in a query hook cannot be tested without standing up the query, and
+ * an untested one is exactly how a UUID reaches a header. An injection that
+ * replaced `authorNameOf` with `String(row.user_id)` passed every strip test,
+ * because those feed the finished array in and never exercise the step that
+ * builds it.
+ *
+ * Rules, each of which the tests pin:
+ *   - the covering analyst is not an "other"; they are the one on screen
+ *   - de-duplicated, because one analyst's superseded LADDER is three rows
+ *     and naming them three times would overstate the disagreement
+ *   - a row with no author is skipped, not rendered as a blank name
+ *   - a departed author becomes `authorNameOf`'s prose sentinel, never an id
+ */
+export function otherAuthorsOf(
+  superseded: readonly ValuationCaseRow[] | null | undefined,
+  coveringUserId?: string | null,
+): string[] {
+  const seen = new Set<string>()
+  for (const row of superseded ?? []) {
+    const uid = (row as { user_id?: string | null }).user_id
+    if (!uid || uid === coveringUserId) continue
+    seen.add(authorNameOf(row))
+  }
+  return [...seen]
+}
+
 export function selectPublishedTarget(
   rows: readonly OfficialTargetRow[] | null | undefined,
   opts?: { coveringUserId?: string | null },

@@ -56,6 +56,7 @@ import {
    an arbitrary official case printed as "firm target" -- was a selection
    rule, and a selection rule inside a queryFn cannot be tested. */
 import {
+  otherAuthorsOf,
   selectPublishedTarget,
   type OfficialTargetRow,
   type TargetBasis,
@@ -250,6 +251,14 @@ export interface AssetWorkspaceData {
   targetAuthority?: CaseAuthority | null
   targetAuthorCount?: number
   /**
+   * The OTHER analysts on the record, by name, de-duplicated.
+   *
+   * Optional for the same reason `targetBasis` is. Empty where nobody else has
+   * published, and an entry may be `authorNameOf`'s sentinel where the author
+   * has left the organisation and their row is no longer readable.
+   */
+  targetOtherAuthors?: string[]
+  /**
    * Whether the number in `target` still stands, and as of when.
    *
    * From `price_target_outcomes` through the shared `targetFreshness` rule,
@@ -405,7 +414,13 @@ export function useAssetWorkspace(
              the PM's 2025 coverage sat beside the analyst's current one.
              Without `user_id` the header also cannot say how many people have
              published against the name. */
-          .select('id, asset_id, scenario_id, user_id, price, probability, is_official, created_at, updated_at, target_date, is_rolling, timeframe, timeframe_type, scenarios(name), assets(id, symbol, company_name)')
+          /* `users` is an EMBED on a select this hook already issues, so
+             naming the other analyst costs no extra request and no waterfall
+             -- the same shape #612 used to let ACT AI name a case's author.
+             The strip could previously only say "1 other analyst on record",
+             which tells a reader a disagreement exists and withholds who
+             holds it. See `authorNameOf` for the departed-member case. */
+          .select('id, asset_id, scenario_id, user_id, price, probability, is_official, created_at, updated_at, target_date, is_rolling, timeframe, timeframe_type, scenarios(name), assets(id, symbol, company_name), users:user_id(first_name, last_name, email)')
           .eq('organization_id', currentOrgId!)
           .eq('asset_id', assetId!),
         /*
@@ -564,6 +579,20 @@ export function useAssetWorkspace(
       out.targetBasis = published.basis
       out.targetAuthority = published.authority
       out.targetAuthorCount = published.authorCount
+      /*
+       * WHO else is on the record, not merely how many.
+       *
+       * Derived from `published.superseded`, which the contract preserves
+       * precisely so a conflicting or previous analyst can be surfaced rather
+       * than deleted to tidy the arithmetic. De-duplicated by name, because
+       * one analyst's superseded LADDER is three rows and naming them three
+       * times would overstate the disagreement.
+       *
+       * A departed author resolves to the prose sentinel from `authorNameOf`
+       * rather than an empty string or a user id -- the reader is told the
+       * name is not readable, which is true, instead of being shown a UUID.
+       */
+      out.targetOtherAuthors = otherAuthorsOf(published.superseded, coveringUserId)
       /* Null where the number is a blend: a horizon belongs to a case, and
          three cases with three dates have no single answer to "does this
          still stand". The ladder is judged instead, just below. */
