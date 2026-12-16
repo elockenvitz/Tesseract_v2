@@ -31,6 +31,19 @@ import {
   type PresetColumn,
 } from '../all-assets-columns'
 import { mergeSavedColumns, serializeColumns } from '../../../components/table/columnPersistence'
+import { weightsByAsset, largestWeightByAsset } from '../../portfolio/holdings'
+import { presenceFrom } from '../../../hooks/useAssetPortfolioPresence'
+import type { HoldingRow } from '../../portfolio/holdings'
+
+/**
+ * A holdings fixture, as rows.
+ *
+ * `HoldingRow` carries fields these cases do not exercise, so the cast is to
+ * `unknown` first rather than to `any` -- the fixture stays readable and the
+ * file keeps its no-explicit-any posture.
+ */
+const asRows = (rows: ReadonlyArray<Record<string, unknown>>): HoldingRow[] =>
+  rows as unknown as HoldingRow[]
 import type { PresenceMap } from '../../../hooks/useAssetPortfolioPresence'
 
 /* The real baseline: DEFAULT_COLUMNS plus what the page adds. Parsed from
@@ -270,5 +283,95 @@ describe('sorting puts the book first and keeps unheld names out of it', () => {
     const out = [...rows].sort((x, y) => cmp(y, x)).map((r) => r.id)
     expect(out[0]).toBe('c') // 2 books
     expect(out.slice(3).sort()).toEqual(['y', 'z'])
+  })
+})
+
+/**
+ * All Assets' weight must be the SAME number Lists shows.
+ *
+ * The first version of the presence hook read
+ * `portfolio_holdings_positions.weight_pct` directly. Measured on staging, one
+ * position produced three different figures:
+ *
+ *   9.00%  weight_pct, as stored
+ *   9.38%  that snapshot's own market_value / total_market_value
+ *   9.32%  largestWeightByAsset, which Lists, Research and Ideas use
+ *
+ * Shipping the stored figure would have put 9.0% and 9.32% on screen in the
+ * same session for one position. This pins All Assets to the canonical helper
+ * instead -- the fix is that there is no second source, so the test asserts
+ * the two agree on the same input rather than asserting a magic number.
+ */
+describe('All Assets weight agrees with the Lists helper', () => {
+  /* One book, three positions, priced so the weights are NOT round numbers --
+     round ones would pass even if a stored-weight path came back. */
+  const HOLDINGS = [
+    { portfolio_id: 'book-1', asset_id: 'a', shares: 100, price: 50, date: '2026-12-01', portfolios: { name: 'Global Equity' } },
+    { portfolio_id: 'book-1', asset_id: 'b', shares: 30, price: 137, date: '2026-12-01', portfolios: { name: 'Global Equity' } },
+    { portfolio_id: 'book-1', asset_id: 'c', shares: 7, price: 913, date: '2026-12-01', portfolios: { name: 'Global Equity' } },
+  ]
+
+  it('produces the identical number the Lists exposure column shows', () => {
+    /* presenceFrom is the function the PAGE runs, not a restatement of it. */
+    const presence = presenceFrom(asRows(HOLDINGS), {})
+    const largest = largestWeightByAsset(asRows(HOLDINGS), {})
+
+    expect([...presence.keys()].sort()).toEqual(['a', 'b', 'c'])
+    for (const [assetId, entry] of presence) {
+      expect(entry.topWeightPct).toBeCloseTo(largest[assetId], 10)
+    }
+  })
+
+  it('the weights are not round, so a stored-weight path could not pass by luck', () => {
+    const largest = largestWeightByAsset(asRows(HOLDINGS), {})
+    const values = Object.values(largest)
+    expect(values.length).toBe(3)
+    // At least one weight has real decimal content.
+    expect(values.some(v => Math.abs(v - Math.round(v)) > 0.01)).toBe(true)
+  })
+
+  it('names the book a weight came from, so a tooltip can be honest', () => {
+    const presence = presenceFrom(asRows(HOLDINGS), {}, new Map([['book-1', 'Global Equity']]))
+    expect(presence.get('a')!.books[0].portfolioName).toBe('Global Equity')
+    const unnamed = presenceFrom(asRows(HOLDINGS), {})
+    expect(unnamed.get('a')!.books[0].portfolioName).toBe('Unnamed book')
+  })
+
+  /*
+   * A closed position is not a position.
+   *
+   * This case exists because injection 3 -- deleting the `w <= 0` guard --
+   * PASSED against the other fixtures. None of them had a zero-weight book, so
+   * the branch never fired and the guard was unobserved. A sold-out line
+   * carrying 0 shares must not put "Yes" in the Held column.
+   */
+  it('a zero-weight book is not a position', () => {
+    const withClosed = [
+      ...HOLDINGS,
+      { portfolio_id: 'book-1', asset_id: 'sold', shares: 0, price: 410, date: '2026-12-01', portfolios: { name: 'Global Equity' } },
+    ]
+    const presence = presenceFrom(asRows(withClosed), {})
+    expect(presence.has('sold')).toBe(false)
+    // And the surviving names are unaffected by its presence in the rows.
+    expect([...presence.keys()].sort()).toEqual(['a', 'b', 'c'])
+    // largestWeightByAsset agrees -- that is the invariant being pinned.
+    expect(largestWeightByAsset(asRows(withClosed), {})['sold']).toBeUndefined()
+  })
+
+  it('never sums across books -- two books report the larger, not the total', () => {
+    const twoBooks = [
+      { portfolio_id: 'book-1', asset_id: 'a', shares: 100, price: 50, date: '2026-12-01', portfolios: { name: 'One' } },
+      { portfolio_id: 'book-2', asset_id: 'a', shares: 10, price: 50, date: '2026-12-01', portfolios: { name: 'Two' } },
+      { portfolio_id: 'book-2', asset_id: 'z', shares: 1000, price: 50, date: '2026-12-01', portfolios: { name: 'Two' } },
+    ]
+    const entry = presenceFrom(asRows(twoBooks), {}).get('a')!
+    const perPortfolio = weightsByAsset(asRows(twoBooks), {}).get('a')!
+    const total = [...perPortfolio.values()].reduce((s, x) => s + x, 0)
+    expect(entry.bookCount).toBe(2)
+    expect(entry.topWeightPct).toBeCloseTo(Math.max(...perPortfolio.values()), 10)
+    // The sum is a different, meaningless number -- different denominators.
+    expect(entry.topWeightPct).not.toBeCloseTo(total, 2)
+    // And the books come back largest-first, for the tooltip.
+    expect(entry.books[0].weightPct).toBeGreaterThan(entry.books[1].weightPct)
   })
 })

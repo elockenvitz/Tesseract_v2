@@ -112,10 +112,21 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
   })
 
   /*
-   * Which books hold each name. One extra request, in parallel with the asset
-   * read rather than after it, so it adds a request and no waterfall.
+   * Which books hold each name, from the SAME helper Lists, Research and Ideas
+   * use -- not a second source for a number they already agree on. See the
+   * hook's header for the three different figures MSFT produced before this.
+   *
+   * Keyed on the ids actually on screen, so it shares a cache entry with every
+   * other surface asking about the same names.
    */
-  const { presence, failed: presenceFailed } = useAssetPortfolioPresence()
+  const assetIds = useMemo(
+    () =>
+      (assets || [])
+        .map((a: { id?: string | null }) => a?.id)
+        .filter((id): id is string => typeof id === 'string' && id !== ''),
+    [assets],
+  )
+  const { presence, isLoading: presenceLoading } = useAssetPortfolioPresence(assetIds)
 
   const extraColumns = useMemo(
     () => [...PORTFOLIO_COLUMNS, OPEN_COLUMN] as ColumnConfig[],
@@ -131,15 +142,15 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
   /*
    * The two portfolio cells.
    *
-   * `presenceFailed` renders NOTHING rather than "not held". An absent entry
-   * means not held, and a failed read also produces absent entries -- so
-   * without this branch a dropped request would tell a PM the firm owns none
-   * of the twenty names it owns. An empty cell is honestly uninformative; a
-   * dash in the Held column is a false statement about the book.
+   * While the holdings read is in flight both render NOTHING rather than a
+   * dash. An absent entry means "not held", and an unarrived answer also
+   * produces absent entries -- so a dash before the read lands would tell a PM
+   * the firm owns none of the names it owns. An empty cell is honestly
+   * uninformative; a dash is a false statement about the book.
    */
   const renderExtraCell = useMemo(() => (columnId: string, asset: any) => {
     if (columnId !== 'held' && columnId !== 'weight') return null
-    if (presenceFailed) return null
+    if (presenceLoading) return null
 
     const entry = presence.get(String(asset?.id ?? ''))
 
@@ -169,7 +180,7 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
     }
 
     // weight
-    if (!entry || entry.topWeightPct == null) {
+    if (!entry) {
       return <span className="text-gray-300 dark:text-gray-600 tabular-nums">&ndash;</span>
     }
     /*
@@ -179,7 +190,7 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
      * merely plausible.
      */
     const detail = entry.books
-      .map(b => `${b.portfolioName}: ${b.weightPct == null ? 'no weight recorded' : `${b.weightPct.toFixed(2)}%`}`)
+      .map(b => `${b.portfolioName}: ${b.weightPct.toFixed(2)}%`)
       .join(' | ')
     return (
       <span
@@ -192,7 +203,7 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
         )}
       </span>
     )
-  }, [presence, presenceFailed])
+  }, [presence, presenceLoading])
 
   if (isLoading && !assets) {
     return (

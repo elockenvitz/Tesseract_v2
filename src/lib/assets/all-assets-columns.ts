@@ -233,7 +233,7 @@ const UNHELD = -1
 
 const weightOf = (presence: PresenceMap, asset: { id?: string }): number => {
   const e = presence.get(String(asset?.id ?? ''))
-  return e?.topWeightPct ?? UNHELD
+  return e ? e.topWeightPct : UNHELD
 }
 
 export const compareByWeight = (presence: PresenceMap) =>
