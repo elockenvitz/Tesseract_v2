@@ -248,9 +248,15 @@ Both found by RUNNING it, not by reading it:
 
 ### Found tonight, NOT fixed
 
-- **Global search** renders "No results for ''" and "Search is unavailable
-  right now" for an EMPTY query on load, before anything is typed. Visible on
-  every screen; do not open search on camera.
+- ~~**Global search** renders its error state on load.~~ **RETRACTED, and it
+  was mine.** `GlobalSearch` mounts all three state panels at once and hides
+  the inactive ones with `opacity-0` rather than unmounting them.
+  `document.body.innerText` reports text inside an `opacity-0` element, so
+  every page read all session appeared to contain "Search is unavailable
+  right now". Checked properly -- `checkVisibility({opacityProperty: true})`,
+  hit-testing with `elementFromPoint`, and whether the dropdown was open at
+  all -- **all three say zero visible, and the dropdown was closed.** There is
+  no defect here. `innerText` is not a visibility oracle, and I used it as one.
 - **`selectCurrentLadders` picks the superseding row per scenario with no
   author restriction**, so a ladder COULD mix two analysts. No staging asset
   triggers it today -- verified by SQL, and the query proven non-vacuous.

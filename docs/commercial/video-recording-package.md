@@ -496,8 +496,12 @@ These are not blockers, but they will be on screen in Video 4's NVDA scene:
 - NVDA's Overview says **"Nobody has rated NVDA yet"** and **"Nobody has
   written what this company does"**. The thesis below it is written. Either
   fill those two fields or scroll past them.
-- Global search renders **"No results for """ and "Search is unavailable right
-  now"** on load, before anything is typed. Do not open search on camera.
+- ~~Global search renders its error state on load.~~ **RETRACTED 2026-12-16.**
+  A measurement error, not a product defect: `GlobalSearch` keeps all three
+  state panels mounted and hides the inactive ones with `opacity-0`, and
+  `innerText` reports hidden text. Verified by `checkVisibility`, by
+  hit-testing, and by the dropdown being closed -- nothing is on screen.
+  **Search is fine to open on camera.**
 - The price line reads **"Delivery unstated"** next to the timestamp.
 
 ## What cannot be captured without a decision from you

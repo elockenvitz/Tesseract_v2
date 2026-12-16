@@ -175,8 +175,8 @@ Being first to name a limitation is worth more than hoping nobody looks.
 
 - **No mobile app.** The product is responsive and usable on a phone; it is
   not in an app store.
-- **Global search is unreliable** and can report "Search is unavailable right
-  now" on load before anything is typed. Navigate from the app launcher.
+- The app launcher is the most reliable way to move between surfaces, and is
+  what the scripted walkthroughs use.
 - **Holdings are loaded by us**, not imported by the team.
 - **The organization is created by us**, not self-service.
 - Rating and "what this company does" are free text fields that start empty
