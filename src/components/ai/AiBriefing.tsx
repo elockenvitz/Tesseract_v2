@@ -60,10 +60,72 @@ export function AiBriefing({
   context, message, toolCalls, isLoading, error,
   onRun, onRetry, onContinueInChat, onOpenSource, className,
 }: AiBriefingProps) {
+  /*
+   * ── Idle is a ROW, not a card ───────────────────────────────────────────
+   *
+   * Reported as "a full-width card consuming substantial space despite
+   * offering essentially one action", and before it runs that is exactly
+   * what it is: card chrome, a bordered header, a padded body, and a single
+   * button inside it. Chrome exists to frame content; in this state there is
+   * no content to frame.
+   *
+   * So the idle state renders one compact row -- the same title, the same
+   * context line, the same button -- and the card appears the moment there
+   * IS something to put in it: a message, an error, or the working row.
+   *
+   * Nothing is hidden and no behaviour moves. The testids
+   * (`ai-briefing`, `ai-briefing-context`, `ai-briefing-run`) are all
+   * present in both states, because they are what the suite and the reader
+   * both find it by, and a compact state that answered to different names
+   * would be a different component wearing this one's label.
+   */
+  const idle = !error && !isLoading && !message
+  if (idle) {
+    return (
+      <section
+        data-testid="ai-briefing"
+        data-briefing-context={context}
+        data-briefing-state="idle"
+        className={clsx(
+          'flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-gray-200 px-3 py-2',
+          'dark:border-gray-800',
+          className,
+        )}
+      >
+        <Sparkles className="h-4 w-4 shrink-0 text-primary-500" />
+        <span className="text-[13px] font-semibold tracking-tight text-gray-900 dark:text-white">
+          {ACT_AI_BRIEFING}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[11px] text-gray-500 dark:text-gray-400">
+          <span data-testid="ai-briefing-context" className="font-medium">
+            {BRIEFING_TITLE[context]}
+          </span>
+          {'. '}
+          {BRIEFING_INTENT[context]}
+        </span>
+        {/* The label still says what it will read: the reader is agreeing to
+            spend several seconds, and a bare "Generate" does not tell them
+            what they are buying. */}
+        <button
+          type="button"
+          data-testid="ai-briefing-run"
+          onClick={onRun}
+          className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-gray-100 px-3 py-1
+                     text-[12px] font-medium text-gray-700 transition-colors
+                     hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-200
+                     dark:hover:bg-gray-700"
+        >
+          Brief me on this
+        </button>
+      </section>
+    )
+  }
+
   return (
     <section
       data-testid="ai-briefing"
       data-briefing-context={context}
+      data-briefing-state="open"
       className={clsx(
         'rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900',
         className,
