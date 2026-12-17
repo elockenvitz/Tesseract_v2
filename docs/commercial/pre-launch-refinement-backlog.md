@@ -173,6 +173,78 @@ so the 7.0% / 7.2% split named in the recording package should be closed.
 
 ---
 
+## Lane 2 — bounded presentation work (by Dec 22)
+
+### L2.1 Conflicting official designations are detected but not shown
+**Evidence: DB + CODE.** `selectCurrentLadders` now returns `conflictingOfficial`
+per ladder, true when two or more distinct analysts each hold an `is_official`
+priced row against the **same** scenario. Measured on production 2026-12-16:
+**7 scenarios across 4 assets**. Nothing renders it yet, so the flag is
+currently contained rather than surfaced — precedence still picks one coherent
+ladder, and the reader is not told a colleague is also on the record as
+official for that case.
+
+Cause is upstream of any selector and cannot be fixed by one: `is_official` is
+set by a trigger from `is_covering_analyst` and is **never cleared when
+coverage moves**, so a previous coverer's row stays official indefinitely.
+
+Bounded scope: show the conflict where the ladder is read. `AssetContextStrip`
+already renders "N other analysts on record", so the hook exists. Not a feed
+redesign, and **not** a data migration — clearing stale `is_official` rows is a
+January question, because the rows are part of the record.
+
+### L2.2 Capture's price-target preview is dead
+**Evidence: DB + CODE.** `src/hooks/useCapture.ts:327` selects
+`bull_target, base_target, bear_target` from `analyst_price_targets`. Those
+columns **do not exist** — the table stores one `price` per `scenario_id`
+(column list read from `information_schema` on 2026-12-16). PostgREST rejects
+the select, and the code returns `data` with no error check, so the preview
+silently yields `null` instead of failing visibly.
+
+Pre-existing and unrelated to the valuation author rule. Fix is to select
+`price` with its `scenario_id` and shape the preview from the resolved cases,
+reusing the canonical selector rather than reintroducing a per-scenario column
+model that the schema abandoned.
+
+---
+
+## January backlog — recorded, not scheduled
+
+### J.1 The `Functions` block in `src/types/database.ts` types nothing
+**Evidence: CI + CODE.** The block's own comment says entries are "declared
+here so the calls are checked". They are not. The typecheck baseline already
+contains `TS2345: Argument of type '{...}' is not assignable to parameter of
+type 'undefined'` for `set_message_pinned` in `MessagingSection` (2) and
+`TradeIdeaDiscussion` (1), plus three in `OpsClientDetailPage` — precisely the
+calls that block claims to type. **Every typed RPC call in this repository
+falls through to the untyped overload.**
+
+Verified directly: `Database['public']['Functions']['ops_client_portfolios']
+['Args']` resolves correctly to `{ p_org_id: string }` when checked in
+isolation, and the entry sits at the correct depth under `Database > public >
+Functions`. So the declaration is well-formed and the degradation is in how the
+client generic is applied — a `Database` shape that no longer satisfies what
+the installed `supabase-js` requires, so the generic silently falls back.
+
+Consequence today: an RPC call cannot be made type-safe by declaring it. The
+Ops console therefore asserts narrowly at its two call sites with the reason
+recorded inline, and pins the argument shape in
+`supabase/tests/ops-client-read-path.sql` instead, where it is actually
+executed. **No diagnostics were suppressed and the baseline was not edited.**
+
+Not scheduled before January: diagnosing the generic is repository-wide typing
+work, and `database.ts` covers 30 of 316 relations, so the fix is entangled
+with the larger typing debt.
+
+### J.2 Stale `is_official` rows outlive the coverage that produced them
+**Evidence: DB.** The trigger sets `is_official` from `is_covering_analyst` and
+never clears it. Production carries 7 conflicting scenario designations across 4
+assets as a result. Deciding what to do with a previous coverer's official row
+is a product question about the record, not a defect fix. See L2.1 for the
+presentation half, which is in scope now.
+
+---
+
 ## Can be executed autonomously
 
 - 1.1 — prepare the `user_type` trigger migration, with a deliberate-injection
