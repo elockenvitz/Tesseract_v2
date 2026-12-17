@@ -311,8 +311,22 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
           </>
         ) : (
           <>
+            {/*
+             * "Not assigned", not "No rating yet".
+             *
+             * A rating is an EXPLICIT act. The absence of one says nothing
+             * about whether the desk has a view -- NVDA carries a written
+             * thesis, a three-case ladder and a synthesized firm verdict
+             * while this cell is empty. "No rating yet" invited the reading
+             * that nobody had looked at the name, which contradicted the
+             * research sitting inches below it.
+             *
+             * The cell is NOT filled in from research sentiment or from
+             * valuation upside. Those are different concepts and deriving one
+             * from another would manufacture a rating nobody assigned.
+             */}
             <div className={DASH_C}>—</div>
-            <div className={SUB_C}>No rating yet</div>
+            <div className={SUB_C}>Not assigned</div>
           </>
         )}
       </Cell>

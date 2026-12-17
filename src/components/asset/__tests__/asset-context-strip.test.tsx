@@ -43,7 +43,13 @@ describe('AssetContextStrip — absence is quiet, never "Not set"', () => {
   it('an asset with no data shows no "Not set" anywhere', () => {
     renderStrip()
     expect(screen.queryByText(/not set/i)).toBeNull()
-    expect(screen.getByText('No rating yet')).toBeTruthy()
+    /* "Not assigned", not "No rating yet": a rating is an explicit act, and
+       its absence says nothing about whether research exists. This cell sits
+       beside a written thesis and a three-case ladder on a covered name. It
+       still belongs to this test's family -- specific wording per cell, never
+       a generic "Not set". */
+    expect(screen.getByText('Not assigned')).toBeTruthy()
+    expect(screen.queryByText(/no rating yet/i)).toBeNull()
     expect(screen.getByText('No target yet')).toBeTruthy()
     expect(screen.getByText('Not held')).toBeTruthy()
     expect(screen.getByText('None open')).toBeTruthy()

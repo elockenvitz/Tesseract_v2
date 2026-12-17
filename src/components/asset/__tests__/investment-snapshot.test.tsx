@@ -278,12 +278,25 @@ describe('absent data says it is absent', () => {
     expect(line.textContent ?? '').not.toMatch(/conviction/)
   })
 
-  it('says plainly when nobody has rated it, with the way to fix that', () => {
+  it('says the rating is unassigned, with the way to fix that', () => {
     ratings = []
     consensus = []
     renderSnapshot()
-    expect(screen.getByTestId('snapshot-position-line'))
-      .toHaveTextContent(/Nobody has rated .* yet/)
+    const line = screen.getByTestId('snapshot-position-line')
+    expect(line).toHaveTextContent(/Rating not assigned/)
+    expect(line).toHaveTextContent(/Record a rating/)
+
+    /*
+     * The claim this must NOT make.
+     *
+     * "Nobody has rated NVDA yet" rendered directly above a written thesis,
+     * a three-case ladder and a synthesized firm verdict, and read as "nobody
+     * has looked at this name" -- which the rest of the card visibly
+     * contradicted. A rating is an explicit act, distinct from research
+     * sentiment and from valuation upside, and the copy may only report that
+     * the act has not happened.
+     */
+    expect(line).not.toHaveTextContent(/Nobody has/i)
   })
 })
 

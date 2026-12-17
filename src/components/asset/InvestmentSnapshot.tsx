@@ -830,13 +830,21 @@ export function InvestmentSnapshot({
           </>
         ) : (
           /* No rating is a real state and the commonest one. It is said
-             plainly with the way to fix it, not drawn as a hero blank. */
+             plainly with the way to fix it, not drawn as a hero blank.
+
+             Says the RATING is unassigned, not that nobody has a view.
+             This button sits directly above a written thesis, a three-case
+             ladder and a synthesized firm verdict; "Nobody has rated NVDA
+             yet" read as a claim that the name was uncovered, which the rest
+             of the card visibly contradicted. A rating is an explicit act,
+             separate from research sentiment and from valuation upside, and
+             the copy now says only the true thing: no one performed that act. */
           <button
             type="button"
             onClick={() => onOpenSubPage('research')}
             className="text-[13px] text-primary-600 hover:underline dark:text-primary-400"
           >
-            Nobody has rated {symbol ?? 'this name'} yet. Record a rating →
+            Rating not assigned. Record a rating →
           </button>
         )}
       </div>
