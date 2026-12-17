@@ -19,6 +19,9 @@ import type { CurrentLadder } from '../../../lib/signals/current-ladder'
 const ladder = (cases: [string, number][]): CurrentLadder => ({
   assetId: 'a', symbol: 'AAPL', companyName: 'Apple', updatedAt: '2026-09-28T10:00:00Z',
   valid: true, reason: '',
+  // Single-author fixture: these rungs all belong to one analyst, which is
+  // the only shape selectCurrentLadders can now produce.
+  authorId: null, otherAuthorIds: [], authorCount: 1, conflictingOfficial: false,
   cases: cases.map(([name, price], i) => ({
     scenarioId: `s${i}`, name, price, probability: null, timeframe: null,
     reasoning: null, id: `p${i}`, userId: null,

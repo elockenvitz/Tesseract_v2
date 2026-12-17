@@ -34,6 +34,7 @@ import { evaluateCriteria } from '../../lib/lists/screen-evaluator'
 import type { ScreenCriteria } from '../../lib/lists/screen-types'
 import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 import { fetchAssetOverlays, applyAssetOverlay } from '../../lib/research/asset-overlay'
+import { selectCurrentLadders, type TargetRow } from '../../lib/signals/current-ladder'
 
 interface UseScreenResultsOptions {
   enabled: boolean
@@ -138,26 +139,70 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
        * read through an embedded `!inner` join and lowercased below. No
        * expression goes in `select` -- PostgREST truncates computed columns.
        */
+      /*
+       * ── The author rule applies here too (2026-12-16) ──────────────────
+       *
+       * This query used to select `asset_id, price, scenarios!inner(name)` and
+       * flatMap EVERY row into a screening criterion. Two consequences, both
+       * live:
+       *
+       *   - every generation of a case screened, not just the current one, so
+       *     a 2025 bull target an analyst has since revised down still matched
+       *     a "bull above X" screen;
+       *   - every ANALYST's rows screened together, so an asset matched on a
+       *     colleague's bull case beside its own bear case -- the same
+       *     cross-author mixing corrected in `selectCurrentLadders`.
+       *
+       * Measured on production 2026-12-16: 5 assets carry priced rows from
+       * more than one analyst, $AAPL from three.
+       *
+       * So the rows go through the canonical selector rather than a fourth
+       * local convention. `user_id`, `is_official`, `updated_at`, `created_at`
+       * and `id` are selected because that is what the precedence needs -- the
+       * previous select named none of them, which is why no author rule could
+       * have been applied downstream even if somebody had wanted one.
+       */
       const { data, error } = await supabase
         .from('analyst_price_targets')
-        .select('asset_id, price, scenarios!inner(name)')
+        .select('id, asset_id, scenario_id, price, user_id, is_official, updated_at, created_at, scenarios!inner(name)')
       if (error) throw error
-      return (data ?? []).flatMap((row) => {
-        const name = String(
-          (row as { scenarios?: { name?: unknown } }).scenarios?.name ?? '',
-        ).toLowerCase()
-        /* Only the three case names screen. Anything else is a scenario this
-         * screen has no criterion for, and inventing one would be worse than
-         * omitting it. */
-        if (name !== 'bull' && name !== 'base' && name !== 'bear') return []
-        const price = Number((row as { price?: unknown }).price)
-        if (!Number.isFinite(price)) return []
-        return [{
-          asset_id: String((row as { asset_id?: unknown }).asset_id),
-          type: name as PriceTargetRow['type'],
-          price,
-        }]
-      }) as PriceTargetRow[]
+
+      /*
+       * `selectCurrentLadders` skips rows with no ticker, because a feed card
+       * has nothing to name without one. This screen never reads the symbol --
+       * it emits only asset_id, type and price -- so the asset id stands in
+       * for it. That keeps every asset in scope while reusing the selector
+       * verbatim instead of copying its precedence into this file.
+       */
+      const ladderRows = (data ?? []).map((row) => {
+        const r = row as unknown as TargetRow & { asset_id: string | null }
+        return {
+          ...r,
+          assets: { id: String(r.asset_id ?? ''), symbol: String(r.asset_id ?? ''), company_name: null },
+        } as TargetRow
+      })
+
+      return selectCurrentLadders(ladderRows).flatMap((ladder) =>
+        /*
+         * Not gated on `ladder.valid`. Validity means "describes a range",
+         * which is what a feed CARD needs; a screen criterion is per-case, so
+         * a single coherent case still screens. What it must not do is screen
+         * on a case that is somebody else's.
+         */
+        ladder.cases.flatMap((c) => {
+          /* Only the three case names screen. Anything else is a scenario this
+           * screen has no criterion for, and inventing one would be worse than
+           * omitting it. */
+          const name = c.name.toLowerCase()
+          if (name !== 'bull' && name !== 'base' && name !== 'bear') return []
+          if (!Number.isFinite(c.price)) return []
+          return [{
+            asset_id: ladder.assetId,
+            type: name as PriceTargetRow['type'],
+            price: c.price,
+          }]
+        }),
+      ) as PriceTargetRow[]
     },
     enabled,
     staleTime: 60_000

@@ -145,6 +145,9 @@ function withLadder() {
     ladder: {
       assetId: 'a-1', symbol: 'AMZN', companyName: null, updatedAt: WRITTEN,
       valid: true, reason: '',
+      // Single-author fixture: one analyst's framework, which is the only
+      // shape selectCurrentLadders can now produce.
+      authorId: null, otherAuthorIds: [], authorCount: 1, conflictingOfficial: false,
       cases,
     },
   }
