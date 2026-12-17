@@ -2,19 +2,23 @@
  * Organization Governance Permission Helpers
  *
  * Centralized role-based checks for the Organization → Teams tab.
- * Resolves a single OrgRole from membership flags and profile data,
- * then derives boolean permissions from that role.
+ * Resolves a single OrgRole from GRANTED authority, then derives boolean
+ * permissions from that role.
  *
  * Role resolution priority:
  *   1. isOrgAdmin flag → ORG_ADMIN
- *   2. profile.user_type (authoritative) → OPS | COMPLIANCE
- *   3. Legacy fallback: ops_departments / compliance_areas arrays
- *      (only when user_type is null/undefined — NOT when user_type is set)
- *   4. isCoverageAdmin flag → COVERAGE_ADMIN
- *   5. Default → INVESTMENT
+ *   2. isCoverageAdmin flag → COVERAGE_ADMIN
+ *   3. Default → INVESTMENT
+ *
+ * `profile` is accepted for call-site compatibility and is deliberately NOT
+ * read: a self-declared onboarding persona is not an organizational grant.
+ * The reasoning, the measurements and the recorded gap are on resolveOrgRole.
+ *
+ * OPS and COMPLIANCE remain in OrgRole but are currently unreachable. See the
+ * gap table on resolveOrgRole before adding a branch that returns them.
  *
  * Usage:
- *   const role = resolveOrgRole({ isOrgAdmin, isCoverageAdmin, profile })
+ *   const role = resolveOrgRole({ isOrgAdmin, isCoverageAdmin })
  *   if (canSeeGovernanceUI(role)) { ... }
  *
  *   // Or use the combined resolver:
@@ -89,7 +93,7 @@ export interface OrgPermissions {
  * the rest of the codebase reaches for, and silently ignoring it is how this
  * defect happened in the first place.
  */
-function normalizeUserType(value: string | null | undefined): string | null {
+export function normalizeUserType(value: string | null | undefined): string | null {
   if (value == null) return null
   const v = value.trim().toLowerCase()
   // '' is deliberately NOT collapsed to null. An existing test asserts that an
@@ -104,44 +108,119 @@ function normalizeUserType(value: string | null | undefined): string | null {
 // ─── Role resolution ────────────────────────────────────────────────────
 
 /**
- * Resolves a single OrgRole from membership flags and profile data.
+ * Resolves a single OrgRole from GRANTED authority.
  *
  * Priority:
  *   1. isOrgAdmin → ORG_ADMIN
- *   2. user_type resolves to operations → OPS
- *   3. user_type resolves to compliance → COMPLIANCE
- *   4. Legacy fallback (user_type is null/undefined):
- *      - ops_departments non-empty → OPS
- *      - compliance_areas non-empty → COMPLIANCE
- *   5. isCoverageAdmin → COVERAGE_ADMIN
- *   6. Default → INVESTMENT
+ *   2. isCoverageAdmin → COVERAGE_ADMIN
+ *   3. Default → INVESTMENT
+ *
+ * ── Why `profile` is no longer read here (2026-12-16) ────────────────────
+ *
+ * This resolver used to derive OPS and COMPLIANCE from `user_type`, and the
+ * header above called that column authoritative. It is not authoritative. It
+ * is self-declared.
+ *
+ * `SetupWizard` is a role PICKER: the user clicks their own role at line 869,
+ * and the wizard writes it to both columns on their own row -- the profile
+ * upsert at line 405 and, per its own comment "Also update the user's
+ * user_type in the main users table", `users` at line 499. The database
+ * permits both: `user_profile_extended_update_own` is `auth.uid() = user_id`
+ * and `authenticated` holds UPDATE on the column. Measured 2026-12-16 on
+ * staging and production.
+ *
+ * So anyone could select "Compliance" during onboarding and resolve to
+ * COMPLIANCE here, which granted `canSeePermissionsTab` and
+ * `canSeeAccessSection`. Professional identity and organizational authority
+ * are different things, and this function was treating the first as the
+ * second.
+ *
+ * ── What this does NOT claim ─────────────────────────────────────────────
+ *
+ * It does not claim to have closed a data exposure, because there was none to
+ * close. Every surface behind these booleans reads org-scoped tables --
+ * `org_chart_nodes`, `org_chart_node_members`, `organization_memberships` --
+ * whose RLS confines a member to their own organization; the authenticated
+ * acceptance run of 2026-12-13 measured `organization_memberships` returning
+ * 0 foreign rows from all three seats. A self-declared compliance user saw
+ * their own organization's permission structure, which they could already
+ * read at the database level as a member.
+ *
+ * This is a correction to who the product SAYS holds a governance
+ * responsibility. Hiding a tab is not an authorization boundary and is not
+ * offered as one.
+ *
+ * ── The gap, recorded rather than invented around ────────────────────────
+ *
+ * OPS and COMPLIANCE are now unreachable, and that is deliberate: the
+ * existing authorization model has no attribute that means "this person holds
+ * operations or compliance responsibility" and is admin-granted.
+ *
+ *   organization_memberships.is_org_admin  granted, not self-assignable, but
+ *                                          over-grants -- it also carries
+ *                                          canManageOrgStructure
+ *   users.coverage_admin                   granted, trigger-guarded (P0032),
+ *                                          audited -- but it means coverage
+ *                                          administration, not compliance
+ *   org_chart_node_members.role            admin-only by RLS (every write
+ *                                          policy is
+ *                                          is_active_org_admin_of_current_org)
+ *                                          but it is FREE TEXT with no CHECK
+ *                                          constraint. The five values in use
+ *                                          are all investment titles --
+ *                                          Managing Partner, Portfolio
+ *                                          Manager, Research Analyst, Chief
+ *                                          Investment Officer, Head of
+ *                                          Operations. There is no Compliance
+ *                                          value.
+ *
+ * Matching governance on a free-text role string is the same class of defect
+ * this file already carries a comment about: the resolver once tested
+ * `user_type === 'ops'`, a value neither column can hold, and an Operations
+ * user silently lost the whole governance interface. A substring match on
+ * "Operations" would reintroduce exactly that fragility.
+ *
+ * So the gap is documented and no new authority model is invented here.
+ * Closing it properly means an explicit, enumerated, admin-granted
+ * responsibility attribute, which is a schema decision and not this change.
+ *
+ * ── Who this affects, measured on production 2026-12-16 ──────────────────
+ *
+ * Four users resolve to OPS or COMPLIANCE today (2 operations, 2 compliance).
+ * TWO of them are also active org admins, so they keep everything through
+ * ORG_ADMIN. The other TWO lose `canViewGovernance`,
+ * `canViewPermissionsView` and `canViewAccessSection`; neither is a coverage
+ * admin, and both hold an active membership, so an org admin can restore them
+ * today through the existing People tab. Zero users depend on the legacy
+ * ops_departments / compliance_areas fallback.
+ *
+ * `normalizeUserType` is kept and is now EXPORTED rather than deleted. After
+ * this change nothing in this module calls it, so the alternative was to
+ * remove it -- but it is the only correct collapser for the two columns'
+ * disagreeing casing, and the persona surfaces that still read `user_type`
+ * for personalisation (SetupWizard, ProfilePage, OrgPeopleTab) each hand-roll
+ * their own `=== 'investor'` comparison. Keeping one exported helper is how
+ * the 'ops'-that-nothing-emits defect stops recurring. It has its own tests.
+ *
+ * Onboarding and every persona-specific surface are untouched by this change.
  */
 export function resolveOrgRole(input: OrgPermissionInput): OrgRole {
-  const { isOrgAdmin, isCoverageAdmin = false, profile } = input
+  const { isOrgAdmin, isCoverageAdmin = false } = input
 
-  // 1. Org admin flag takes priority over everything
+  // 1. Org admin. Granted through membership, which no member can write to
+  //    their own row: every UPDATE policy on organization_memberships is
+  //    `is_active_org_admin_of_current_org()` or `is_platform_admin()`, and
+  //    INSERT is platform-admin only. Measured on staging 2026-12-16.
   if (isOrgAdmin) return 'ORG_ADMIN'
 
-  // 2–3. Profile-based role detection
-  if (profile) {
-    const userType = normalizeUserType(profile.user_type)
-
-    if (userType === 'operations') return 'OPS'
-    if (userType === 'compliance') return 'COMPLIANCE'
-
-    // 4. Legacy fallback — ONLY when user_type is null/undefined.
-    //    If user_type is set (e.g. 'analyst'), arrays do NOT override it.
-    //    Unchanged by this fix, including for '' (see normalizeUserType).
-    if (userType == null) {
-      if (profile.ops_departments && profile.ops_departments.length > 0) return 'OPS'
-      if (profile.compliance_areas && profile.compliance_areas.length > 0) return 'COMPLIANCE'
-    }
-  }
-
-  // 5. Coverage admin flag
+  // 2. Coverage admin. Also granted, not claimed: `users.coverage_admin` is
+  //    client-writable by column grant, and `enforce_user_authority_columns`
+  //    raises P0032 unless the actor is an active org admin of a shared
+  //    organization. It additionally carries an audit trigger and a
+  //    notification trigger, so a grant leaves a record.
   if (isCoverageAdmin) return 'COVERAGE_ADMIN'
 
-  // 6. Default
+  // 3. Default.
   return 'INVESTMENT'
 }
 

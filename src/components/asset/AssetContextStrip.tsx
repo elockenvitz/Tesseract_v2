@@ -225,6 +225,9 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
         ? `Also on record: ${otherAuthorNames.join(' and ')}`
         : `Also on record: ${otherAuthorNames[0]} and ${otherAuthorNames.length - 1} others`
   const whose = authority === 'current_coverage' ? 'coverage' : 'analyst'
+  /* How many cases two analysts are both official on. Reported, never
+     resolved here -- see useAssetWorkspace.targetOfficialConflicts. */
+  const officialConflictCount = (ws?.targetOfficialConflicts ?? []).length
 
   const targetSub =
     basis?.kind === 'probability_weighted'
@@ -333,6 +336,34 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
             {otherAuthors > 0 ? (
               <div className={SUB_C} title={otherAuthorNames.join(', ') || undefined}>
                 {otherAuthorLabel}
+              </div>
+            ) : null}
+            {/*
+              The data contradicting ITSELF, which is not the same fact as the
+              line above and is why it gets its own line and an amber tone.
+
+              "Also on record" is ordinary: a colleague published a view.
+              This says two analysts are both flagged OFFICIAL on the same
+              case, so the number above was chosen by precedence from
+              contradictory inputs. The reader cannot infer that from an
+              author count, and until now nothing told them.
+
+              Amber, not red: the figure is not wrong, its provenance is
+              contested. Red would say the number is broken, which would be
+              its own false claim.
+            */}
+            {officialConflictCount > 0 ? (
+              <div
+                className="text-[11px] leading-tight text-amber-700 dark:text-amber-500"
+                title={
+                  'Two or more analysts are each marked official on the same case. '
+                  + 'The figure above follows coverage precedence; the competing '
+                  + 'case is listed in Price targets.'
+                }
+              >
+                {officialConflictCount === 1
+                  ? 'Contested: 2 analysts marked official on one case'
+                  : `Contested: 2+ analysts marked official on ${officialConflictCount} cases`}
               </div>
             ) : null}
           </>

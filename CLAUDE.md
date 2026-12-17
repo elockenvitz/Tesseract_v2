@@ -166,6 +166,48 @@ So:
   from a single field, handle the absent-field case at the source rather than
   compensating downstream.
 
+## Deployment credits are a budget, not a free resource
+
+On 2026-12-16 the Netlify balance read 221 credits of 1,338, with **1,080 of
+the 1,116 consumed** being production deployments. One overnight autonomous
+session accounted for **540 of them** — 48% of the whole billing period, in a
+day. The standing rule at the time was "do not incur new spending", and it was
+read as satisfied throughout, because nothing was purchased. **Consuming a
+prepaid allowance is spending.** That is the lesson, and it generalizes beyond
+Netlify: deployment credits, build minutes, AI tokens, API quota, database
+compute.
+
+**The staging project treats `staging` as its production branch.** A merge
+there arrives with `CONTEXT=production` and bills **15 credits**, identically
+to a real production deploy. The configuration is retained by decision; the
+restriction below is the remedy.
+
+- **No push, merge, or deploy without explicit per-occasion approval.** This
+  covers `staging` and `main` equally, and covers every route: GitHub merge,
+  CLI, API, build hook, retry, re-run, empty commit.
+- **Do not push feature branches during a restricted session either.** A
+  skipped preview still writes a deploy record, which means a build container
+  started to evaluate the ignore command. That cannot be conclusively called
+  "no build", so treat it as one.
+- **Accumulate work locally.** Local commits on local branches, held unpushed,
+  are always permitted. So are all local tests, builds and guards.
+- **Batch.** Fourteen documentation merges in one night each rebuilt a
+  byte-identical application, for 210 credits. Documentation and `.github`
+  request-file commits cost exactly what a feature costs. Ask once, for the
+  batch.
+- **Report consumption, not just purchases.** Any session that could consume a
+  metered allowance names the allowance, the count consumed, the remaining
+  balance, and whether any of it bought nothing. Where exact usage cannot be
+  determined, say so rather than reporting an assumed zero.
+- **Never change Netlify settings, disconnect an integration or alter CI to
+  work around these restrictions.**
+
+If the production branch is ever moved, `staging` must be added to the
+build gate in `scripts/netlify-should-build.mjs` **first, as an earlier
+commit** — otherwise the gate falls through to the `[preview]` marker check,
+finds none, and skips every staging build silently with a green deploy record.
+Full evidence: `docs/infrastructure/deployment-credit-policy.md`.
+
 ## Production database access
 
 **The Supabase MCP SQL capability is production read-write access**, and it

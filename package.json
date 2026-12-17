@@ -58,6 +58,8 @@
     "test:migration-assets-write-surface": "node scripts/test-assets-write-surface.mjs",
     "test:migration-holdings-write-authority": "node scripts/test-holdings-write-authority.mjs",
     "test:migration-accepted-trade-authority": "node scripts/test-accepted-trade-authority.mjs",
+    "test:ops-client-read-path": "node scripts/test-ops-client-read-path.mjs",
+    "test:ops-invite-authority": "node scripts/test-ops-invite-authority.mjs",
     "test:staging-migration-guards": "node scripts/test-staging-migration-guards.mjs",
     "test:manual-roku-avb-lifecycle": "node scripts/test-roku-avb-lifecycle.mjs",
     "test:restore-guards": "node scripts/staging/test-restore-guards.mjs",

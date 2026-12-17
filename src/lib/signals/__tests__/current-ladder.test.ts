@@ -260,3 +260,167 @@ describe('F. a valid AMZN ladder always produces the card', () => {
     if (!stale.ok) expect(stale.reason).toBe('inconsistent_numbers')
   })
 })
+
+// ─── The author rule ─────────────────────────────────────────────────────
+//
+// Decided 2026-12-16, replacing the paragraph this module used to carry under
+// "What this deliberately does NOT decide". The rule: never combine scenarios
+// from different analysts into a single valuation ladder.
+//
+// The fixtures below are production's own shapes, not invented ones. $AAPL
+// really did display Bear and Base from one analyst beside a Bull from a
+// second and an Uber Bull from a third, with probabilities summing to 112%.
+// $GOOGL really did show a 215 Base beside a 1605.12 Bull written by someone
+// else. A test built from tidy invented rows would pass against a selector
+// that mixed authors whenever the real data did.
+
+describe('author rule — a ladder is ONE analyst\'s framework', () => {
+  /** Production's AAPL: three analysts, one displayed ladder, 112% of weight. */
+  function aaplThreeAuthors(): TargetRow[] {
+    const at = (o: Omit<Partial<TargetRow>, 'asset_id'> & { price: number }) =>
+      row({ asset_id: 'a-aapl', assets: { id: 'a-aapl', symbol: 'AAPL', company_name: 'Apple' }, ...o })
+    return [
+      at({ price: 145, scenario_id: 's-bear', user_id: 'u-cover', is_official: true, probability: 25, scenarios: { name: 'Bear' }, updated_at: '2026-11-01T00:00:00Z' }),
+      at({ price: 180, scenario_id: 's-base', user_id: 'u-cover', is_official: true, probability: 55, scenarios: { name: 'Base' }, updated_at: '2026-11-01T00:00:00Z' }),
+      at({ price: 450, scenario_id: 's-bull', user_id: 'u-other', is_official: true, probability: 25, scenarios: { name: 'Bull' }, updated_at: '2026-10-01T00:00:00Z' }),
+      at({ price: 500, scenario_id: 's-uber', user_id: 'u-third', is_official: false, probability: 7, scenarios: { name: 'Uber Bull' }, updated_at: '2026-09-01T00:00:00Z' }),
+    ]
+  }
+
+  const aapl = (rows: TargetRow[]) =>
+    selectCurrentLadders(rows).find(l => l.assetId === 'a-aapl')!
+
+  it('never emits a rung belonging to a second analyst', () => {
+    const l = aapl(aaplThreeAuthors())
+    const authors = new Set(l.cases.map(c => c.userId))
+    expect(authors.size).toBe(1)
+    expect([...authors][0]).toBe(l.authorId)
+  })
+
+  it('drops the 450 Bull and the 500 Uber Bull that belong to other analysts', () => {
+    const l = aapl(aaplThreeAuthors())
+    expect(l.cases.map(c => c.price).sort((a, b) => a - b)).toEqual([145, 180])
+    expect(l.cases.map(c => c.name)).toEqual(['Bear', 'Base'])
+  })
+
+  it('reports the other analysts rather than discarding the fact', () => {
+    const l = aapl(aaplThreeAuthors())
+    expect(l.authorId).toBe('u-cover')
+    expect(l.authorCount).toBe(3)
+    expect(l.otherAuthorIds.sort()).toEqual(['u-other', 'u-third'])
+  })
+
+  it('flags conflicting official designations instead of absorbing them', () => {
+    // u-cover is official on Bear and Base; u-other is official on Bull. Two
+    // analysts hold official rows on the same ASSET but different scenarios,
+    // which is not itself the conflict.
+    expect(aapl(aaplThreeAuthors()).conflictingOfficial).toBe(false)
+
+    // Now put a second analyst's official row on the SAME scenario. This is
+    // production's condition: is_official is set by a trigger from
+    // is_covering_analyst and never cleared when coverage moves.
+    const rows = aaplThreeAuthors()
+    rows.push(row({
+      asset_id: 'a-aapl', assets: { id: 'a-aapl', symbol: 'AAPL', company_name: 'Apple' },
+      price: 160, scenario_id: 's-base', user_id: 'u-stale', is_official: true,
+      scenarios: { name: 'Base' }, updated_at: '2025-03-01T00:00:00Z',
+    }))
+    expect(aapl(rows).conflictingOfficial).toBe(true)
+  })
+
+  it('still picks a ladder when officials conflict, rather than stalling', () => {
+    const rows = aaplThreeAuthors()
+    rows.push(row({
+      asset_id: 'a-aapl', assets: { id: 'a-aapl', symbol: 'AAPL', company_name: 'Apple' },
+      price: 160, scenario_id: 's-base', user_id: 'u-stale', is_official: true,
+      scenarios: { name: 'Base' }, updated_at: '2025-03-01T00:00:00Z',
+    }))
+    const l = aapl(rows)
+    expect(l.valid).toBe(true)
+    expect(l.authorId).toBe('u-cover')
+    // The stale 160 must not become the Base rung.
+    expect(l.cases.find(c => c.name === 'Base')!.price).toBe(180)
+  })
+
+  it('fails safely when the chosen author holds one rung, and says why', () => {
+    // Production's GOOGL: the winning author holds a single priced case while
+    // three more priced rows belong to other people. The old selector
+    // assembled a 215-to-1605 "range" from two of them.
+    const g = (o: Omit<Partial<TargetRow>, 'asset_id'> & { price: number }) =>
+      row({ asset_id: 'a-googl', assets: { id: 'a-googl', symbol: 'GOOGL', company_name: 'Alphabet' }, ...o })
+    const rows = [
+      g({ price: 215, scenario_id: 's-base', user_id: 'u-cover', is_official: true, probability: 55, scenarios: { name: 'Base' }, updated_at: '2026-11-01T00:00:00Z' }),
+      g({ price: 200, scenario_id: 's-bear', user_id: 'u-other', is_official: false, scenarios: { name: 'Bear' }, updated_at: '2026-10-01T00:00:00Z' }),
+      g({ price: 1605.12, scenario_id: 's-bull', user_id: 'u-other', is_official: true, scenarios: { name: 'Bull' }, updated_at: '2026-10-01T00:00:00Z' }),
+    ]
+    const l = selectCurrentLadders(rows).find(x => x.assetId === 'a-googl')!
+    expect(l.valid).toBe(false)
+    expect(l.cases).toHaveLength(1)
+    expect(l.cases[0].price).toBe(215)
+    // The reason must distinguish coherence from an empty desk.
+    expect(l.reason).toContain('from one analyst')
+    expect(l.reason).toContain('other analyst')
+    expect(l.reason).not.toBe('needs 2+ priced cases, has 1')
+  })
+
+  it('never lets the 1605.12 Bull reach a ladder it does not belong to', () => {
+    const g = (o: Omit<Partial<TargetRow>, 'asset_id'> & { price: number }) =>
+      row({ asset_id: 'a-googl', assets: { id: 'a-googl', symbol: 'GOOGL', company_name: 'Alphabet' }, ...o })
+    const l = selectCurrentLadders([
+      g({ price: 215, scenario_id: 's-base', user_id: 'u-cover', is_official: true, scenarios: { name: 'Base' }, updated_at: '2026-11-01T00:00:00Z' }),
+      g({ price: 1605.12, scenario_id: 's-bull', user_id: 'u-other', is_official: true, scenarios: { name: 'Bull' }, updated_at: '2026-10-01T00:00:00Z' }),
+    ]).find(x => x.assetId === 'a-googl')!
+    expect(l.cases.map(c => c.price)).not.toContain(1605.12)
+  })
+
+  it('keeps a single-author ladder whole — the change is not a blanket narrowing', () => {
+    // The paired positive. A selector that returned one rung for everything
+    // would pass every assertion above.
+    const l = amzn(amznWithHistory())
+    expect(l.valid).toBe(true)
+    expect(l.cases).toHaveLength(3)
+    expect(l.authorId).toBe('u1')
+    expect(l.authorCount).toBe(1)
+    expect(l.otherAuthorIds).toEqual([])
+    expect(l.conflictingOfficial).toBe(false)
+  })
+
+  it('prefers the author holding the OFFICIAL row over a newer personal one', () => {
+    const p = (o: Omit<Partial<TargetRow>, 'asset_id'> & { price: number }) =>
+      row({ asset_id: 'a-pick', assets: { id: 'a-pick', symbol: 'PICK', company_name: 'Pick' }, ...o })
+    const l = selectCurrentLadders([
+      p({ price: 10, scenario_id: 's-bear', user_id: 'u-official', is_official: true, scenarios: { name: 'Bear' }, updated_at: '2026-01-01T00:00:00Z' }),
+      p({ price: 20, scenario_id: 's-bull', user_id: 'u-official', is_official: true, scenarios: { name: 'Bull' }, updated_at: '2026-01-01T00:00:00Z' }),
+      p({ price: 99, scenario_id: 's-bear', user_id: 'u-newer', is_official: false, scenarios: { name: 'Bear' }, updated_at: '2026-12-01T00:00:00Z' }),
+      p({ price: 98, scenario_id: 's-bull', user_id: 'u-newer', is_official: false, scenarios: { name: 'Bull' }, updated_at: '2026-12-01T00:00:00Z' }),
+    ]).find(x => x.assetId === 'a-pick')!
+    expect(l.authorId).toBe('u-official')
+    expect(l.cases.map(c => c.price).sort((a, b) => a - b)).toEqual([10, 20])
+  })
+
+  it('does not pool unattributed rows into one pseudo-analyst', () => {
+    // Two rows with no author are not known to be the same person. Pooling
+    // them would rebuild the defect for exactly the data that cannot be
+    // checked.
+    const u = (o: Omit<Partial<TargetRow>, 'asset_id'> & { price: number }) =>
+      row({ asset_id: 'a-anon', assets: { id: 'a-anon', symbol: 'ANON', company_name: 'Anon' }, ...o })
+    const l = selectCurrentLadders([
+      u({ price: 10, scenario_id: 's-bear', user_id: null, scenarios: { name: 'Bear' } }),
+      u({ price: 30, scenario_id: 's-bull', user_id: null, scenarios: { name: 'Bull' } }),
+    ]).find(x => x.assetId === 'a-anon')!
+    expect(l.valid).toBe(false)
+    expect(l.cases).toHaveLength(1)
+    // And the synthetic bucket key must never surface as an author id.
+    expect(l.authorId).toBeNull()
+    expect(l.otherAuthorIds).toEqual([])
+  })
+
+  it('is still order-independent with several authors present', () => {
+    const base = aaplThreeAuthors()
+    const forward = aapl(base)
+    const reversed = aapl([...base].reverse())
+    expect(reversed.cases).toEqual(forward.cases)
+    expect(reversed.authorId).toBe(forward.authorId)
+    expect(reversed.otherAuthorIds).toEqual(forward.otherAuthorIds)
+  })
+})

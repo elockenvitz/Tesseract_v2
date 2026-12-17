@@ -79,3 +79,18 @@
 public/*.svg    -text
 public/*.png    -text
 public/*.ico    -text
+
+# Release manifests, for the same reason as the favicon: these files ARE
+# identified by their sha256. `release-manifest.yml` refuses to run unless the
+# operator pastes a checksum matching the manifest on disk, and the manifest in
+# turn pins the sha256 of every migration it releases.
+#
+# The migrations themselves are already safe -- `*.sql text eol=lf` above --
+# but the manifests are `.json` and were covered by nothing. Stored LF and
+# checked out CRLF on Windows, a manifest hashes to a different value in the
+# working tree than in CI, so the checksum read from a developer's machine does
+# not match the one the runner computes. The release does not break silently;
+# it refuses, which is the right direction but sends the operator looking for a
+# changed manifest rather than a changed line ending.
+
+supabase/release/*.json    text eol=lf

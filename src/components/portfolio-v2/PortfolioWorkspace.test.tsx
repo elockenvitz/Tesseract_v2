@@ -34,6 +34,9 @@ const ladder = (cases: [string, number][]): CurrentLadder => ({
     reasoning: null, id: `t${i}`, userId: null,
   })),
   updatedAt: daysAgo(30), valid: cases.length >= 2, reason: '',
+  // Single-author fixture: one analyst's framework, which is the only shape
+  // selectCurrentLadders can now produce.
+  authorId: null, otherAuthorIds: [], authorCount: 1, conflictingOfficial: false,
 })
 
 /* ------------------------------------------------------------------ mocks */
