@@ -29,18 +29,33 @@ type Row = Record<string, unknown>
 const env = vi.hoisted(() => ({
   orgId: 'org-a' as string | null,
   rows: [] as Row[],
+  /* The label lives in the template, not on the checklist row, so the hook
+     issues a SECOND read. Modelled separately because it is a different
+     table with a different policy: template visibility follows workflow
+     ownership and `is_public`, NOT `current_org_id()`. */
+  templates: [] as Row[],
   reads: 0,
 }))
 
 vi.mock('../../lib/supabase', () => ({
   supabase: {
-    from: (_table: string) => {
+    from: (table: string) => {
       const filters: Array<[string, unknown]> = []
+      const ins: Array<[string, unknown[]]> = []
       const chain: Record<string, unknown> = {}
       chain.select = () => chain
       chain.eq = (col: string, val: unknown) => { filters.push([col, val]); return chain }
+      chain.in = (col: string, vals: unknown[]) => { ins.push([col, vals]); return chain }
       chain.order = () => chain
       chain.then = (resolve: (v: unknown) => unknown) => {
+        if (table === 'workflow_checklist_templates') {
+          /* NOT org-filtered, deliberately: this table's policy does not
+             scope on the organization, and pretending otherwise here would
+             make the test assert a boundary the server does not enforce. */
+          const data = env.templates.filter(r =>
+            ins.every(([col, vals]) => vals.includes(r[col])))
+          return Promise.resolve({ data, error: null }).then(resolve)
+        }
         env.reads += 1
         /* The server's own policy, applied here: rows of the ACTIVE org only.
            Nothing in the query asks for this, which is the whole point. */
@@ -84,6 +99,7 @@ beforeEach(() => {
     requirement('org-a', 'ci-a', 'Interview two channel partners'),
     requirement('org-b', 'ci-b', 'Read the 10-K'),
   ]
+  env.templates = []
 })
 
 describe('the requirement read', () => {
@@ -135,5 +151,92 @@ describe('the requirement read', () => {
     const { result } = renderHook(() => useAssetOpenRequirements('a-1', null), { wrapper: wrap })
     await waitFor(() => expect(result.current.isLoading).toBe(false))
     expect(env.reads).toBe(0)
+  })
+})
+
+/**
+ * Where the requirement's LABEL comes from.
+ *
+ * The defect these pin: this hook read `item_text` off the checklist row and
+ * nothing else. That column is NULL on untouched rows and STAYS null on rows
+ * that have been worked, so a fully labelled process rendered as "Untitled
+ * requirement" on the Overview while the Work surface -- which resolves the
+ * same requirement through the template -- showed its real text. Measured on
+ * staging: all three of NVDA's items carry `item_text` null, and the template
+ * for the outstanding one reads "Confirm the current bull / base / bear...".
+ */
+describe('the requirement label', () => {
+  const template = (workflowId: string, stageId: string, itemId: string, text: string): Row => ({
+    workflow_id: workflowId, stage_id: stageId, item_id: itemId, item_text: text,
+  })
+
+  it('prefers the template label over the row, which is null on real data', async () => {
+    env.rows = [{ ...requirement('org-a', 'ci-a', 'x'), item_text: null, item_id: 'pe-targets' }]
+    env.templates = [template('wf-1', 's-1', 'pe-targets', 'Confirm the current bull / base / bear')]
+
+    const { result } = renderHook(() => useAssetOpenRequirements('a-1', 'wf-1'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.open).toHaveLength(1))
+    expect(result.current.open[0].text).toBe('Confirm the current bull / base / bear')
+  })
+
+  it('matches on the requirement\'s OWN workflow, not the one passed in', async () => {
+    /* The row's workflow is the authoritative one. On NVDA `assets.workflow_id`
+       is NULL while the items carry a workflow of their own, so a template
+       keyed on the asset's selected workflow resolves nothing. */
+    env.rows = [{
+      ...requirement('org-a', 'ci-a', 'x'),
+      item_text: null, item_id: 'pe-targets', workflow_id: 'wf-owning',
+    }]
+    env.templates = [template('wf-owning', 's-1', 'pe-targets', 'The owning workflow label')]
+
+    const { result } = renderHook(() => useAssetOpenRequirements('a-1', 'wf-owning'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.open).toHaveLength(1))
+    expect(result.current.open[0].text).toBe('The owning workflow label')
+  })
+
+  it('does NOT borrow a label from another workflow that shares the item id', async () => {
+    /*
+     * Two workflows here share the `pe-restate` stage and item keys
+     * ("Pre-earnings review" and "Pre-earnings review -- Q4 2026"). The same
+     * item_id under a different workflow is not guaranteed to mean the same
+     * thing, and a plausible WRONG label on a requirement someone is about to
+     * act on is worse than an honest blank.
+     *
+     * WHAT ENFORCES THIS, stated precisely, because I got it wrong once.
+     *
+     * Two mechanisms, and only one of them is reachable here. The item query
+     * filters `.eq('workflow_id', workflowId)`, so every row shares one
+     * workflow and `workflowIds` has exactly one member; the template fetch
+     * is then scoped `.in('workflow_id', workflowIds)` and a foreign
+     * workflow's template is never loaded at all. The triple key
+     * (workflow, stage, item) is defence in depth behind that scope -- with
+     * the rows all sharing a workflow its first component is constant, so it
+     * cannot be the thing this test discriminates.
+     *
+     * I first wrote this believing it tested the KEY, and proved otherwise:
+     * dropping the workflow from the key left all nine tests green, because
+     * the foreign template was never fetched for the key to match against.
+     * The honest claim is the one made here -- a label is never resolved
+     * from a workflow the requirements do not belong to -- and the injection
+     * that falsifies it is removing the `.in` scope, not editing the key.
+     */
+    env.rows = [{
+      ...requirement('org-a', 'ci-a', 'x'),
+      item_text: null, item_id: 'pe-targets', workflow_id: 'wf-mine',
+    }]
+    env.templates = [template('wf-SOMEONE-ELSES', 's-1', 'pe-targets', 'A different workflow\'s wording')]
+
+    const { result } = renderHook(() => useAssetOpenRequirements('a-1', 'wf-mine'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.open).toHaveLength(1))
+    expect(result.current.open[0].text).toBeNull()
+  })
+
+  it('falls back to the row\'s own text when no template carries one', async () => {
+    env.rows = [{ ...requirement('org-a', 'ci-a', 'Written on the row'), item_id: 'pe-targets' }]
+    env.templates = []
+
+    const { result } = renderHook(() => useAssetOpenRequirements('a-1', 'wf-1'), { wrapper: wrap })
+    await waitFor(() => expect(result.current.open).toHaveLength(1))
+    expect(result.current.open[0].text).toBe('Written on the row')
   })
 })
