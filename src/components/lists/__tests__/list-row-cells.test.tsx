@@ -343,6 +343,33 @@ describe('the conceptual columns can be ordered', () => {
       expect(cmps[col.id], `${col.id} needs a comparator`).toBeTypeOf('function')
     }
   })
+
+  /**
+   * `assets.current_price` must not order a December list.
+   *
+   * It is a fossil of the August 2026 seed: no writer, no scheduled refresh,
+   * NULL for 56% of held assets, every sampled row last written 2026-08-18.
+   * Sorting by it does not order names badly, it orders them by a DIFFERENT
+   * QUANTITY -- an August price against a December one is not a comparison.
+   * `list_last` was the only one of the four price comparators that fell back
+   * to it; its siblings already let an unanswerable figure sort to the bottom.
+   */
+  it('sorts Last by cached closes only, never by the stored price column', () => {
+    const marketFor = (symbol?: string | null) => ({
+      lastClose: symbol === 'FRESH' ? { close: 50, date: '2026-12-15' } : null,
+      ageDays: 1, m1: {}, m6: {}, covered: true,
+    }) as never
+
+    const cmp = listSortComparators(() => empty, marketFor).list_last
+    /* STALE carries a large stored price and no cached close. If the fossil
+       were consulted it would outrank FRESH's real 50 and lead the list. */
+    const rows = [
+      { id: 'a', symbol: 'FRESH', current_price: 50 },
+      { id: 'b', symbol: 'STALE', current_price: 9999 },
+    ]
+    const descending = [...rows].sort((x, y) => cmp(y, x)).map(r => r.symbol)
+    expect(descending).toEqual(['FRESH', 'STALE'])
+  })
 })
 
 /**
