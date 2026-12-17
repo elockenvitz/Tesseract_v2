@@ -109,12 +109,16 @@ describe('the ladders in production', () => {
 
 /* ──────────────────────────── the ordering ─────────────────────────────── */
 
-describe('rungs read low to high', () => {
+describe('rungs read high to low', () => {
   it('sorts by price, not by scenario name', () => {
     const v = buildValuation(AAPL, 270)
-    expect(v.scenarios.map(s => s.price)).toEqual([205, 400, 450, 500])
+    /* DESCENDING, so an ordinary ladder reads Bull, Base, Bear and matches
+       the Research tab's price-target cards. It was ascending here while
+       those cards ran the other way, so one page showed one ladder in two
+       directions. */
+    expect(v.scenarios.map(s => s.price)).toEqual([500, 450, 400, 205])
     // 'Uber Bull' outranks 'Bull' on price and no hand-written rank says so.
-    expect(v.scenarios[3].name).toBe('Uber Bull')
+    expect(v.scenarios[0].name).toBe('Uber Bull')
   })
 
   it('reports the range from the extremes', () => {

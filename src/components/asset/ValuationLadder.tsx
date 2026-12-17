@@ -107,8 +107,20 @@ export function ValuationLadder({ valuation, currency, onOpenResearch }: Valuati
 
   return (
     <div data-testid="valuation-ladder">
+      {/*
+        The percentages in this list are SCENARIO PROBABILITIES -- the
+        analyst's own odds on each case, which sum to 100 across the ladder.
+        They are named here because the research pane a short scroll away
+        carries its own percentage, and on NVDA both read "55%": the Base
+        case's weight, and an AI-assessed sentiment figure. Unlabelled, the
+        two invite a reader to treat one as corroborating the other when they
+        share nothing but a number.
+      */}
       <h5 className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
         Valuation
+        <span className="ml-1.5 font-normal normal-case tracking-normal text-gray-400 dark:text-gray-500">
+          · % is the analyst&rsquo;s probability on each case
+        </span>
       </h5>
 
       <ul className="mt-2 space-y-1.5">

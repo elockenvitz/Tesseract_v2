@@ -205,6 +205,12 @@ export function moveLabel(price: number, target: number): 'Upside' | 'Downside' 
  * label should follow it. Names outside the convention keep their relative
  * order after the ones inside it, because an analyst's "Uber Bull" is theirs to
  * name and guessing where it belongs would be worse than leaving it put.
+ *
+ * NOTE: this ranks the names INSIDE a composite label ("Bear / Base", where
+ * two cases share one price). It is not the ladder's display order, which is
+ * driven by price in the rendering components. Flipping this to Bull-first
+ * renames every composite group without touching the row order anyone
+ * actually reads, so the display fix belongs in those components, not here.
  */
 const RANK: Record<string, number> = { bear: 0, base: 1, bull: 2 }
 const rankOf = (name: string) => RANK[name.trim().toLowerCase()] ?? 99

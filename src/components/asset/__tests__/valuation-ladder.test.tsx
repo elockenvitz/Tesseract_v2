@@ -49,16 +49,18 @@ const AAPL = [
 ]
 
 describe('a weighted, single-horizon ladder', () => {
-  it('draws every rung, lowest first', () => {
+  it('draws every rung, highest first', () => {
     render(<ValuationLadder valuation={buildValuation(TSLA, 350)} currency="USD" />)
     const rungs = screen.getAllByTestId('valuation-rung')
-    expect(rungs.map(r => r.getAttribute('data-scenario'))).toEqual(['Bear', 'Base', 'Bull'])
+    expect(rungs.map(r => r.getAttribute('data-scenario'))).toEqual(['Bull', 'Base', 'Bear'])
   })
 
   it('shows each weight, and the expected value with its horizon', () => {
     render(<ValuationLadder valuation={buildValuation(TSLA, 350)} currency="USD" />)
     expect(screen.getAllByTestId('valuation-weight').map(n => n.textContent))
-      .toEqual(['10%', '15%', '75%'])
+      /* Bull first, so its 75% leads. Order follows the ladder's descending
+         price sort, not the weights. */
+      .toEqual(['75%', '15%', '10%'])
     const expected = screen.getByTestId('valuation-expected')
     expect(expected.textContent).toContain('$388.75')
     expect(expected.textContent).toContain('6 months')
@@ -66,7 +68,12 @@ describe('a weighted, single-horizon ladder', () => {
 
   it('signs the implied move against spot', () => {
     render(<ValuationLadder valuation={buildValuation(TSLA, 350)} currency="USD" />)
-    const bear = screen.getAllByTestId('valuation-rung')[0]
+    /* Found by NAME, not by index. Indexing rung 0 silently changed subject
+       when the sort flipped to descending -- it asserted Bear's -7.1% and
+       began reading Bull. A test that follows the order it is meant to be
+       independent of cannot catch the order being wrong. */
+    const rungs = screen.getAllByTestId('valuation-rung')
+    const bear = rungs.find(r => r.getAttribute('data-scenario') === 'Bear')!
     // 325 against a 350 spot.
     expect(bear.textContent).toContain('-7.1%')
     const expected = screen.getByTestId('valuation-expected')

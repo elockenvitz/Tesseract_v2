@@ -303,7 +303,10 @@ describe('nothing the strip already states is restated', () => {
     renderSnapshot({ currentUserId: 'me' })
     const names = screen.getAllByTestId('valuation-rung')
       .map(n => n.getAttribute('data-scenario'))
-    expect(names).toEqual(['Bear', 'Base', 'Bull'])
+    /* Bull first. The ladder sorts by price DESCENDING so that the Overview
+       and the Research tab's price-target cards run the same direction --
+       the same three cases used to read upward here and downward there. */
+    expect(names).toEqual(['Bull', 'Base', 'Bear'])
   })
 
   it('leaves no empty rule across the block when there is no spread at all', () => {
@@ -379,8 +382,8 @@ describe('every book is stated the same way', () => {
        so the day can shift by one west of Greenwich. The YEAR is what
        distinguishes the two as-ofs and is immune to that. */
     const exposure = screen.getByTestId('snapshot-exposure')
-    expect(exposure).toHaveTextContent(/position as of .*2026/)
-    expect(exposure).not.toHaveTextContent(/position as of .*2025/)
+    expect(exposure).toHaveTextContent(/holdings as of .*2026/)
+    expect(exposure).not.toHaveTextContent(/holdings as of .*2025/)
   })
 })
 
