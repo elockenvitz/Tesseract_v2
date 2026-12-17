@@ -201,6 +201,8 @@ describe('selectPublishedTarget', () => {
       // firm-level authority, so the lowest claim is the only honest default.
       authority: 'individual_analyst',
       authorCount: 0,
+      // No official rows means nothing can contradict anything.
+      conflictingOfficialScenarioIds: [],
     }
     expect(selectPublishedTarget([{ price: 200, is_official: false }])).toEqual(empty)
     expect(selectPublishedTarget([])).toEqual(empty)
