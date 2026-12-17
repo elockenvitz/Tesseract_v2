@@ -162,9 +162,33 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
        * previous select named none of them, which is why no author rule could
        * have been applied downstream even if somebody had wanted one.
        */
+      /*
+       * ── Org-scoped explicitly, not by RLS alone ──────────────────────────
+       *
+       * This query was ALWAYS unscoped. It carried `currentOrgId` in its cache
+       * key and said "the canonical store IS org-scoped" three lines above,
+       * and then filtered on nothing -- relying entirely on RLS, exactly as
+       * the coverage query below it used to before it was given the same
+       * filter for the same reason.
+       *
+       * The org-scope scanner did not catch it, and the way it missed it is
+       * worth recording: its 40-line window from this `.from(` reached the
+       * COVERAGE query's `.eq('organization_id', ...)` further down the file
+       * and accepted that as proof THIS query was scoped. Widening the select
+       * for the author rule pushed that unrelated match out of the window, so
+       * the scanner started reporting a defect that had been there all along.
+       * It looked like a regression in CI and was not one -- see the gate
+       * finding recorded with this change.
+       *
+       * `organization_id` is NOT NULL on all production rows, so filtering is
+       * safe and does not hide data. `enabled` now waits for the org id for
+       * the same reason the coverage query does: without it the filter would
+       * be `.eq('organization_id', null)` and screen nothing.
+       */
       const { data, error } = await supabase
         .from('analyst_price_targets')
         .select('id, asset_id, scenario_id, price, user_id, is_official, updated_at, created_at, scenarios!inner(name)')
+        .eq('organization_id', currentOrgId!)
       if (error) throw error
 
       /*
@@ -204,7 +228,7 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
         }),
       ) as PriceTargetRow[]
     },
-    enabled,
+    enabled: enabled && !!currentOrgId,
     staleTime: 60_000
   })
 
