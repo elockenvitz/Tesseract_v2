@@ -860,23 +860,32 @@ export function InvestmentSnapshot({
           The text is still verbatim and still clipped on a sentence boundary
           by `ourViewExcerpt`. Nothing on this page paraphrases an analyst.
 
-          ── One track per section, up to three ───────────────────────────
+          ── Two tracks, not three ────────────────────────────────────────
 
-          A two-track split put the whole argument in one 1025px column,
-          which is about 140 characters a line: too wide to read, and the
-          reason the first draft had capped the measure at 78ch and left the
-          other 1229px of the card empty.
+          A two-track split ONCE put the whole argument in a 1025px column,
+          about 140 characters a line: too wide to read, and the reason an
+          earlier draft capped the measure at 78ch and left the rest of the
+          card empty. Three tracks fixed the measure while this block ran the
+          FULL WIDTH of the page.
 
-          Flat auto-placement instead. Each section is its own grid item, so
-          the tracks stay at a readable measure AND the card is used: one
-          column on a phone, two from `md`, three from `xl` (about 590px a
-          track at 1920, roughly 80 characters).
+          It no longer does. The block now sits in the ~62% reading column of
+          the detail grid below, so the arithmetic that justified three
+          tracks has changed with it: three tracks inside that column are
+          about 330px each, roughly 45 characters, which is a newspaper
+          column. Two are about 555px, roughly 75.
+
+          Three tracks also ALWAYS orphaned a section. This renders the
+          business model plus `argumentSections`, and that list is at least
+          the three CORE_SECTIONS -- thesis, where we differ, risks to thesis
+          -- so the count is at least four and is five when catalysts are
+          written. Four items across three tracks is a full row and a lone
+          card beside two empty cells. Two tracks make four a clean 2x2.
 
           Reading order is unchanged and it is the point: what the company
           does comes first, because a reader who does not know the name
           needs it before any of the argument means anything.
         */
-        <div className="grid grid-cols-1 items-start gap-x-10 gap-y-6 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 items-start gap-x-10 gap-y-6 md:grid-cols-2">
 
           <section data-testid="our-view-business">
             <SectionHeading
@@ -1562,6 +1571,25 @@ export function InvestmentSnapshot({
     || (entryMode === 'general' && leadKind === 'position')
   const caseLed = entryMode === 'general'
   /*
+   * Hoisted so the general composition can place it after its grid without a
+   * second copy of the element. In the two contextual modes the lead is one
+   * row and the actions sit directly under it, as before; in the general
+   * mode the GRID is the lead, so "directly under the lead" is under the
+   * grid. The rule did not change -- the lead got bigger.
+   */
+  const actionRow = (
+    <WorkspaceActions
+      mode={entryMode}
+      assetId={asset.id}
+      symbol={symbol}
+      companyName={asset.company_name ?? null}
+      held={data.positions.length > 0}
+      hasCase={!!data.caseWrittenAt}
+      hasProcess={!!(entry.work?.workflowId ?? activeWorkflowId)}
+      onOpenSubPage={onOpenSubPage}
+    />
+  )
+  /*
    * Execution provenance is withheld HERE, and only here.
    *
    * The Decision Memory panel on this same screen already states it, word for
@@ -1656,7 +1684,12 @@ export function InvestmentSnapshot({
         below the action area, which is where a reader who came to rule or to
         work reads it: after they know what they are ruling on.
       */}
-      {lead.secondary ? (
+      {/*
+        In the GENERAL mode this row is not drawn at all: the case and its
+        companion are the two columns of the grid below, so drawing them here
+        too would put the same panel on the page twice.
+      */}
+      {caseLed ? null : lead.secondary ? (
         /* `items-start` so a short queue does not stretch to the height of a
            long thesis beside it. */
         <div
@@ -1675,42 +1708,7 @@ export function InvestmentSnapshot({
         this is what the reader does about it. Every control resolves to a
         surface that exists and holds something; see `WorkspaceActions`.
       */}
-      <WorkspaceActions
-        mode={entryMode}
-        assetId={asset.id}
-        symbol={symbol}
-        companyName={asset.company_name ?? null}
-        held={data.positions.length > 0}
-        hasCase={!!data.caseWrittenAt}
-        hasProcess={!!(entry.work?.workflowId ?? activeWorkflowId)}
-        onOpenSubPage={onOpenSubPage}
-      />
-      {/* The firm's own words, where the contextual modes put them. */}
-      {caseLed ? null : ourView}
-      {/*
-        ── ACT AI Briefing ─────────────────────────────────────────────────
-
-        Below the argument and what is owed, above the supporting detail.
-
-        That position is the claim it makes: the briefing is a reading of what
-        the firm already holds, so it belongs after the firm's own words and
-        before the figures a reader would check them against. Putting it at
-        the top would have the assistant speak before the analysts did.
-
-        It reads the SAME resolver the attention band reads, so the situation
-        it says it is in is the situation the band says, and nothing runs
-        until the reader asks for it.
-      */}
-      <AssetBriefingSection
-        assetId={asset.id}
-        symbol={asset.symbol ?? null}
-        companyName={asset.company_name ?? null}
-        coveringUserIds={coverage.map(c => c.user_id).filter((v): v is string => Boolean(v))}
-        spot={quotePrice ?? data.spot}
-        /* So the briefing asks the question the reader's arrival implies,
-           rather than the one the record alone would suggest. */
-        entryMode={entryMode}
-      />
+      {caseLed ? null : actionRow}
       {/*
         Both left-column blocks are now conditional — "What changed" only when
         something did, the contributor roster only when there is more than one
@@ -1733,11 +1731,91 @@ export function InvestmentSnapshot({
         nothing.
       */}
       {(() => {
-        const reads = [whatChanged, perspectives, processInReview].filter(Boolean)
-        const figures = [exposureLed ? null : exposureValuation, decisionHistory].filter(Boolean)
+        /*
+          ── The case reads IN the reading column, not above it ────────────
+
+          `ourView` used to render full-width directly above this grid. Three
+          things followed from that, all of them reported by a reader rather
+          than inferred:
+
+          The exposure and the valuation -- the only hard figures on the page
+          -- were pushed BELOW an argument that can run several hundred words
+          per section, so "how are we positioned" needed a long scroll to
+          answer on the surface whose job is to answer it quickly.
+
+          The row under it was lopsided: a short "Work in progress" card
+          beside a tall "Exposure & valuation" card, because the two columns
+          held unrelated things and nothing balanced their heights.
+
+          And the argument itself ran the full page width, which is what
+          forced its internal three-track split, which is what orphaned its
+          fourth section. See the grid in `ourView`.
+
+          Putting the case at the head of the reads column fixes all three
+          with one move and no new component: the figures rise to sit BESIDE
+          the argument instead of under it, the reading column now holds a
+          tall block so the figures column is no longer the only tall one,
+          and the argument gets a ~62% measure where two tracks read
+          correctly.
+
+          `caseLed` still excludes it, because in that mode the case is
+          already the lead and a panel drawn twice on one page is a defect
+          rather than emphasis.
+        */
+        /*
+          `ourView` is UNCONDITIONAL here now, and the condition it lost is
+          worth recording because removing it was a regression caught by the
+          suite rather than by reading.
+
+          It used to read `caseLed ? null : ourView`, which was right while
+          the general mode drew the case as `lead.primary` in the row above.
+          That row is no longer drawn in the general mode, so the case is not
+          rendered anywhere else in ANY mode -- and an intermediate version
+          of this change inverted the test to `caseLed ? ourView : null`,
+          which dropped the case entirely from the decision and work modes.
+          `keeps the case on the page, below what is being decided` failed by
+          name on exactly that.
+        */
+        const reads = [ourView, whatChanged, perspectives, processInReview].filter(Boolean)
+        const figures = [
+          /*
+            In the general mode the lead row is not drawn, so the companion
+            it would have held -- the decision being asked for, or the
+            exposure -- heads this column instead. That is what stops it
+            being a lone short card with a tall case beside it: the founder's
+            report was "the right-hand decision card leaves a large amount of
+            unused space below it", and the space was unused because nothing
+            followed the card in that column.
+
+            It cannot double up. `leadCompanion` is the decision when one is
+            owed, and the exposure only when `leadKind` is 'position' -- in
+            which case `exposureLed` is true and the exposure is excluded from
+            the next line. The two conditions are the same fact read twice.
+          */
+          caseLed ? lead.secondary : null,
+          exposureLed ? null : exposureValuation,
+          decisionHistory,
+        ].filter(Boolean)
         if (reads.length > 0) {
           return (
-            <div className="grid grid-cols-1 gap-x-8 gap-y-5 xl:grid-cols-[minmax(0,1.62fr)_minmax(320px,1fr)]">
+            /* `items-start` so neither column is stretched to the other's
+               height -- the reads column is usually much the taller now. */
+            <div
+              /*
+                In the general mode this grid IS the lead, so it carries the
+                lead's identity rather than letting it disappear with the row
+                that used to hold it. The attributes are not decoration: the
+                emphasis tests read `data-lead` to pin which situation a
+                fixture produces, and a composition change that silently
+                dropped it would turn those assertions into assertions about
+                nothing. In the contextual modes the real lead row above
+                still carries them, so these are withheld here to avoid two
+                elements answering to one name.
+              */
+              data-testid={caseLed && lead.secondary ? 'snapshot-lead-row' : undefined}
+              data-lead={caseLed && lead.secondary ? lead.kind : undefined}
+              className="grid grid-cols-1 items-start gap-x-8 gap-y-5 xl:grid-cols-[minmax(0,1.62fr)_minmax(320px,1fr)]"
+            >
               <div className="flex min-w-0 flex-col gap-5">{reads}</div>
               <div className="flex min-w-0 flex-col gap-5">{figures}</div>
             </div>
@@ -1750,6 +1828,39 @@ export function InvestmentSnapshot({
           <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">{figures}</div>
         ) : figures
       })()}
+      {caseLed ? actionRow : null}
+      {/*
+        ── ACT AI Briefing ─────────────────────────────────────────────────
+
+        Below the detail grid, which is a MOVE: it used to sit above it, in
+        the gap between the case and the figures.
+
+        Its documented claim is unchanged and is why it is still here rather
+        than at the top -- the briefing is a reading of what the firm already
+        holds, so it must follow the firm's own words; putting it first would
+        have the assistant speak before the analysts did. The case has now
+        moved down into the reading column, so "after the firm's own words"
+        is below this grid rather than above it. The position moved to keep
+        the claim true, not to change it.
+
+        It also stops a full-width card from splitting the page in two. A
+        reader going from the argument to the figures that test it no longer
+        crosses an assistant panel to get there.
+
+        It reads the SAME resolver the attention band reads, so the situation
+        it says it is in is the situation the band says, and nothing runs
+        until the reader asks for it.
+      */}
+      <AssetBriefingSection
+        assetId={asset.id}
+        symbol={asset.symbol ?? null}
+        companyName={asset.company_name ?? null}
+        coveringUserIds={coverage.map(c => c.user_id).filter((v): v is string => Boolean(v))}
+        spot={quotePrice ?? data.spot}
+        /* So the briefing asks the question the reader's arrival implies,
+           rather than the one the record alone would suggest. */
+        entryMode={entryMode}
+      />
     </div>
   )
 }

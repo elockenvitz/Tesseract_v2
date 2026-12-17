@@ -717,3 +717,91 @@ describe('the stale case states its rule', () => {
     ).toBeTruthy()
   })
 })
+
+/**
+ * The figures sit BESIDE the argument, not below it.
+ *
+ * ── What was wrong ───────────────────────────────────────────────────────
+ *
+ * `ourView` rendered full-width directly above the detail grid, so the
+ * exposure and the valuation -- the only hard figures on the page -- were
+ * pushed below an argument that runs several hundred words per section. On
+ * the surface whose job is to answer "how are we positioned" quickly, that
+ * answer took a long scroll. It also left the row below lopsided, a short
+ * "Work in progress" card beside a tall "Exposure & valuation" one, and it
+ * forced the argument's internal three-track split, which orphaned its
+ * fourth section.
+ *
+ * ── Why this asserts the DOM relationship, not a class name ──────────────
+ *
+ * jsdom does no layout, so there is no rendered geometry to measure and a
+ * `toHaveClass('xl:grid-cols-...')` check would only restate the source. The
+ * structural claim is testable without layout: the case and the figures must
+ * live in two DIFFERENT children of ONE common parent -- which is what "two
+ * columns, side by side" means in the DOM, whatever the class is called.
+ *
+ * The assertion that carries it is `children.length === 2`. If `ourView`
+ * went back to being a full-width sibling, the nearest common ancestor
+ * becomes the snapshot root, whose children are the lead row, the action
+ * row, the case, the grid and the briefing -- five, not two.
+ */
+describe('Overview column composition', () => {
+  it('puts the case and the figures in two columns of one grid', () => {
+    /* `withLadder` replaces `data` wholesale, so the case has to be layered
+       ON TOP of it -- called the other way round it drops `caseWrittenAt`
+       and the whole Our View block never renders, which is the vacuity this
+       fixture pair has caught before. Both blocks must be on screen for the
+       question "are they side by side" to mean anything. */
+    withLadder()
+    const ladderData = data
+    oneAuthorCase()
+    data = { ...ladderData, ...data }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const caseEl = screen.getByTestId('our-view-business')
+    const figures = screen.getByTestId('snapshot-exposure')
+
+    const caseAncestors = new Set<Element>()
+    for (let e: Element | null = caseEl; e; e = e.parentElement) caseAncestors.add(e)
+
+    let common: Element | null = figures
+    while (common && !caseAncestors.has(common)) common = common.parentElement
+    expect(common, 'the case and the figures must share an ancestor').toBeTruthy()
+
+    const tracks = Array.from(common!.children)
+    const caseTrack = tracks.find(t => t.contains(caseEl))
+    const figuresTrack = tracks.find(t => t.contains(figures))
+
+    expect(caseTrack, 'the case must sit in a track of the shared grid').toBeTruthy()
+    expect(figuresTrack, 'the figures must sit in a track of the shared grid').toBeTruthy()
+    expect(
+      caseTrack === figuresTrack,
+      'the case and the figures must be in DIFFERENT tracks, not stacked in one',
+    ).toBe(false)
+    expect(
+      tracks.length,
+      'their shared parent must be the two-track grid, not the snapshot root',
+    ).toBe(2)
+  })
+
+  it('reads the argument in two tracks, so four sections do not orphan one', () => {
+    /*
+     * `argumentSections` is at least the three CORE_SECTIONS, and the
+     * business model renders beside them, so the count is never below four.
+     * Four across three tracks is a full row and a lone card; four across
+     * two is a 2x2. Asserted on the section COUNT, because that is the fact
+     * the track count has to be chosen against.
+     */
+    oneAuthorCase()
+    renderSnapshot({ currentUserId: 'me' })
+
+    const sections = [
+      screen.getByTestId('our-view-business'),
+      ...screen.getAllByTestId(/^our-view-section-/),
+    ]
+    expect(
+      sections.length,
+      'the case always renders at least four sections',
+    ).toBeGreaterThanOrEqual(4)
+  })
+})
