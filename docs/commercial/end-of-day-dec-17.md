@@ -5,13 +5,22 @@
 | | |
 |---|---|
 | **URL** | **http://127.0.0.1:5193/** |
-| Server running | **Yes**, unless the machine has rebooted |
-| Restart command | `npx vite --port 5193 --strictPort --host 127.0.0.1` from `C:\dev\_wt-staging-recon` |
+| Server running | **NO — stopped. You need to start it before reviewing.** See below. |
+| Start command | `npx vite --port 5193 --strictPort --host 127.0.0.1` from `C:\dev\_wt-staging-recon` |
 | Supabase | **`pdajkwtrrjcqnjsyvyqt` (staging)** — verified four ways, see below |
 | Branch | `release/assets-write-surface-manifest` |
 | Commit | `88182012` |
 | Changes apply | **Automatically.** Vite hot-reloads; no restart for frontend edits. |
 | Binding | `127.0.0.1` only, not reachable from the network |
+
+**The server was stopped after this document was first written.** Claude Code
+shut the background process down because the machine was critically low on
+memory while the session was idle. That is a housekeeping action by the tool,
+not a crash and not a fault in the build — there is nothing in it to debug,
+and the environment verification below still holds. Start it with the command
+above; it comes back in a couple of seconds. I have not restarted it myself,
+because memory may still be short and restarting it unasked could stop
+something of yours instead.
 
 **Authentication: you need to sign in once.** Your staging sessions live on
 the `netlify.app` origin and browsers do not share sessions across origins, so
