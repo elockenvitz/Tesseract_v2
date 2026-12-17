@@ -345,6 +345,31 @@ describe('the conceptual columns can be ordered', () => {
   })
 
   /**
+   * A column that can be SELECTED must be able to RENDER.
+   *
+   * `renderSignalCell` ends in `default: return undefined`, which is how it
+   * tells the table "not mine, try the list-scoped columns". That fallthrough
+   * is load-bearing, and it is also silent: a column registered in
+   * `LIST_SIGNAL_COLUMNS` but missing from the switch is offered in the
+   * column picker, takes space in the header, and draws an empty cell
+   * forever. Nothing else in the suite would notice -- the comparator check
+   * above passes on a column with no renderer at all.
+   *
+   * Asserted with EMPTY data on purpose. A renderer that only survives when
+   * every field is populated is the defect this is looking for, and the
+   * brief's own instruction is not to assume a registered column works.
+   */
+  it('renders every registered column, on empty data', () => {
+    for (const col of LIST_SIGNAL_COLUMNS) {
+      const node = renderSignalCell(col.id, {}, empty)
+      expect(
+        node,
+        `${col.id} is offered in the column picker but has no renderer`,
+      ).not.toBeUndefined()
+    }
+  })
+
+  /**
    * `assets.current_price` must not order a December list.
    *
    * It is a fossil of the August 2026 seed: no writer, no scheduled refresh,
