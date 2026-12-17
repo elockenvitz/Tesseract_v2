@@ -78,6 +78,17 @@ export interface ResolvedCases {
   superseded: ValuationCaseRow[];
   otherAuthorIds: string[];
   authorCount: number;
+  /**
+   * Scenarios on which MORE THAN ONE analyst is marked official -- the data
+   * contradicting itself about who holds that case, as distinct from a
+   * colleague merely also having a view (`otherAuthorIds`). 7 such scenarios
+   * across 4 assets on production, 2026-12-16.
+   *
+   * Kept in step with src/lib/valuation/case-resolution.ts by
+   * valuation-mirror.test.ts, which is what caught the divergence when only
+   * the src copy was changed.
+   */
+  conflictingOfficialScenarioIds: string[];
 }
 
 /**
@@ -119,6 +130,7 @@ export function resolveValuationCases(
       superseded: [],
       otherAuthorIds: [],
       authorCount: 0,
+      conflictingOfficialScenarioIds: [],
     };
   }
 
@@ -150,13 +162,31 @@ export function resolveValuationCases(
   const cases = [...winners.values()];
   const selfSuperseded = mine.filter((r) => !cases.includes(r));
 
+  // Distinct official AUTHORS per scenario. One analyst holding two official
+  // versions of their own Base case is a supersession, not a conflict, so
+  // this counts authors rather than rows. Rows naming no scenario are
+  // skipped: they cannot contradict another row about one.
+  const officialAuthorsByScenario = new Map<string, Set<string>>();
+  for (const r of official) {
+    if (r.scenario_id == null) continue;
+    const key = String(r.scenario_id);
+    const set = officialAuthorsByScenario.get(key) ?? new Set<string>();
+    set.add(authorOf(r));
+    officialAuthorsByScenario.set(key, set);
+  }
+  const conflictingOfficialScenarioIds = [...officialAuthorsByScenario.entries()]
+    .filter(([, authors]) => authors.size > 1)
+    .map(([scenarioId]) => scenarioId)
+    .sort();
+
   return {
     authority,
     authorId,
     cases,
     superseded: [...selfSuperseded, ...theirs],
-    otherAuthorIds: [...new Set(theirs.map(authorOf))],
+    otherAuthorIds: [...new Set(theirs.map(authorOf))].sort(),
     authorCount,
+    conflictingOfficialScenarioIds,
   };
 }
 

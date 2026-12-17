@@ -154,6 +154,15 @@ export interface PublishedTarget {
   authority: CaseAuthority
   /** Distinct authors across every official priced row, `cases` included. */
   authorCount: number
+  /**
+   * Scenarios where two or more analysts are BOTH marked official.
+   *
+   * Passed straight through from `resolveValuationCases` rather than
+   * recomputed, so the header cannot disagree with the ladder about whether a
+   * contradiction exists. See that module for why it happens and why no
+   * selector can fix it: `is_official` is never cleared when coverage moves.
+   */
+  conflictingOfficialScenarioIds: string[]
 }
 
 /**
@@ -212,6 +221,7 @@ export function selectPublishedTarget(
       superseded,
       authority: resolved.authority,
       authorCount: resolved.authorCount,
+      conflictingOfficialScenarioIds: resolved.conflictingOfficialScenarioIds,
     }
   }
 
@@ -220,6 +230,7 @@ export function selectPublishedTarget(
     superseded,
     authority: resolved.authority,
     authorCount: resolved.authorCount,
+    conflictingOfficialScenarioIds: resolved.conflictingOfficialScenarioIds,
   }
 
   if (cases.length === 1) {

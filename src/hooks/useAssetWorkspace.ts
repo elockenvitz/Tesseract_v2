@@ -259,6 +259,12 @@ export interface AssetWorkspaceData {
    */
   targetOtherAuthors?: string[]
   /**
+   * Scenario ids on which more than one analyst is marked official. Empty on
+   * a coherent asset. Non-empty means the reader is looking at a number
+   * chosen by precedence from contradictory data, and should be told so.
+   */
+  targetOfficialConflicts?: string[]
+  /**
    * Whether the number in `target` still stands, and as of when.
    *
    * From `price_target_outcomes` through the shared `targetFreshness` rule,
@@ -593,6 +599,21 @@ export function useAssetWorkspace(
        * name is not readable, which is true, instead of being shown a UUID.
        */
       out.targetOtherAuthors = otherAuthorsOf(published.superseded, coveringUserId)
+      /*
+       * Whether the data CONTRADICTS ITSELF about who holds a case, which is
+       * a different and worse fact than `targetOtherAuthors`.
+       *
+       * "Also on record: Dana" means a colleague published a view. This means
+       * two people are both flagged as the official holder of the SAME
+       * scenario and precedence quietly chose one. 7 such scenarios across 4
+       * assets on production, 2026-12-16.
+       *
+       * Surfaced rather than resolved, deliberately: the cause is a trigger
+       * that never clears `is_official` when coverage moves, and deciding
+       * what becomes of a previous coverer's row is a product question about
+       * the record (backlog J.2), not something a selector may decide.
+       */
+      out.targetOfficialConflicts = published.conflictingOfficialScenarioIds
       /* Null where the number is a blend: a horizon belongs to a case, and
          three cases with three dates have no single answer to "does this
          still stand". The ladder is judged instead, just below. */

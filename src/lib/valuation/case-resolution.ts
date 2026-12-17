@@ -121,6 +121,28 @@ export interface ResolvedCases {
   otherAuthorIds: string[]
   /** Distinct authors across every official priced row, `cases` included. */
   authorCount: number
+  /**
+   * Scenarios on which MORE THAN ONE analyst is marked official.
+   *
+   * Distinct from `otherAuthorIds`, and the distinction is the point.
+   * `otherAuthorIds` says a colleague also has a view -- normal, healthy, and
+   * already surfaced as "Also on record". This says the DATA IS CONTRADICTORY
+   * about who the official holder of that scenario is: two people are both
+   * flagged as the official Bull, and precedence silently picked one.
+   *
+   * Measured on production 2026-12-16: 7 scenarios across 4 assets.
+   *
+   * The cause is upstream of this module and cannot be fixed inside it:
+   * `is_official` is set by a trigger from `is_covering_analyst` and is NEVER
+   * cleared when coverage moves, so a previous coverer's row stays official
+   * indefinitely. Deciding what to do with that row is a product question
+   * about the record (backlog J.2). Telling the reader a contradiction exists
+   * is not, and is what this field is for.
+   *
+   * Scenario ids, not names -- the caller holds the names. Sorted, so the
+   * value is stable under row reordering like the rest of this contract.
+   */
+  conflictingOfficialScenarioIds: string[]
 }
 
 const priced = (r: ValuationCaseRow | null | undefined): boolean =>
@@ -166,6 +188,7 @@ export function resolveValuationCases(
       superseded: [],
       otherAuthorIds: [],
       authorCount: 0,
+      conflictingOfficialScenarioIds: [],
     }
   }
 
@@ -210,13 +233,39 @@ export function resolveValuationCases(
 
   const superseded = [...selfSuperseded, ...theirs]
 
+  /*
+   * Which scenarios carry more than one official ANALYST.
+   *
+   * Computed over `official` -- every official priced row, not just the
+   * chosen author's -- because the conflict is precisely between the chosen
+   * author and somebody else. Rows with no scenario are skipped: a row that
+   * names no scenario cannot contradict another row about one.
+   *
+   * Note this counts distinct AUTHORS per scenario, not rows. One analyst
+   * holding two official versions of their own Base case is a supersession,
+   * which `cases` already resolves by recency, and is not a conflict.
+   */
+  const officialAuthorsByScenario = new Map<string, Set<string>>()
+  for (const r of official) {
+    if (r.scenario_id == null) continue
+    const key = String(r.scenario_id)
+    const set = officialAuthorsByScenario.get(key) ?? new Set<string>()
+    set.add(authorOf(r))
+    officialAuthorsByScenario.set(key, set)
+  }
+  const conflictingOfficialScenarioIds = [...officialAuthorsByScenario.entries()]
+    .filter(([, authors]) => authors.size > 1)
+    .map(([scenarioId]) => scenarioId)
+    .sort()
+
   return {
     authority,
     authorId,
     cases,
     superseded,
-    otherAuthorIds: [...new Set(theirs.map(authorOf))],
+    otherAuthorIds: [...new Set(theirs.map(authorOf))].sort(),
     authorCount,
+    conflictingOfficialScenarioIds,
   }
 }
 
