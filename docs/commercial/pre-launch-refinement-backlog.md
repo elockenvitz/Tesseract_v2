@@ -270,6 +270,39 @@ Not scheduled before January: diagnosing the generic is repository-wide typing
 work, and `database.ts` covers 30 of 316 relations, so the fix is entangled
 with the larger typing debt.
 
+### J.3 The org-scope scanner accepts a neighbour's `organization_id` as proof
+**Evidence: CODE + measured.** `src/lib/org-scope/org-scope-scan.mjs` flags a
+query against an org-scoped table unless `organization_id` appears anywhere in
+a 40-line window from the `.from(`. That window is not the query. It will
+accept an `organization_id` belonging to a **different query** further down the
+file, or one sitting in a **comment**.
+
+Measured, not theorised: `useScreenResults`' `analyst_price_targets` read was
+unscoped from the day it was written, and the scanner passed it because the
+window reached the *coverage* query's `.eq('organization_id', ...)` 36 lines
+below. Widening the select for the author rule pushed that match out of the
+window, and the scanner reported it as a NEW offender. Scanning the
+pre-change and post-change files side by side confirms it: `[]` before, one
+offender after, with no change to the query's scoping in between.
+
+The module's own header documents the sibling form of this bug — a window
+running into the next query in a `Promise.all` — and fixes it by stopping at
+the next `.from(`. That does not help when the false proof is a comment, or
+belongs to a query whose `.from(` lies beyond the window.
+
+**Not a security vulnerability, on the evidence available.** The gap it hid was
+a client-side filter, and RLS on `analyst_price_targets` was the actual
+boundary throughout; the one real instance found has been closed
+(`8f65befa`). What is established is that the GATE is unreliable, not that
+data was exposed. If evidence of an actual exposure turns up, this is promoted
+out of January immediately.
+
+Scope when picked up: make the window the query — terminate it at the
+statement end rather than a line count, and ignore matches inside comments.
+Then re-scan the whole tree, because every file where a scoped query sits
+within 40 lines below an unscoped one is currently unprotected and the true
+offender count is unknown.
+
 ### J.2 Stale `is_official` rows outlive the coverage that produced them
 **Evidence: DB.** The trigger sets `is_official` from `is_covering_analyst` and
 never clears it. Production carries 7 conflicting scenario designations across 4

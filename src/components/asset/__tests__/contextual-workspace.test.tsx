@@ -441,7 +441,7 @@ describe('opened to advance a process', () => {
        text. A blank row would read as a rendering fault. */
     renderWorkspace(workEntry, 'wf-1')
     const rows = screen.getAllByTestId('work-at-hand-requirement')
-    expect(rows[1].textContent).toMatch(/Untitled requirement/)
+    expect(rows[1].textContent).toMatch(/Description unavailable/)
     expect(rows[1].textContent).toMatch(/unassigned/)
   })
 

@@ -134,7 +134,10 @@ describe('buildProcessReport', () => {
 
   it('names an untouched requirement rather than printing an empty heading', () => {
     const r = buildProcessReport(STAGES, [req({ requirementId: 'a', text: null })])
-    expect(r.stages[0].requirements[0].text).toBe('Untitled requirement')
+    // Says the description could not be READ, not that none exists. On the
+    // demo corpus the label is present in the template and the workflow
+    // binding is what fails, so the old copy asserted something false.
+    expect(r.stages[0].requirements[0].text).toBe('Description unavailable')
   })
 
   it('reports the real date span, and nothing when there is none', () => {

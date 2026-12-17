@@ -215,8 +215,28 @@ export function buildProcessReport(
     const list = byStage.get(key) ?? []
     list.push({
       requirementId: r.requirementId,
-      /* An untouched template row has no text of its own. */
-      text: clean(r.text) ?? 'Untitled requirement',
+      /*
+       * An untouched template row has no text of its own.
+       *
+       * "Untitled requirement" was a FABRICATED diagnosis. It asserts the
+       * requirement has no name, and on the demo corpus that is false:
+       * NVDA's outstanding item is `pe-targets`, whose template carries
+       * "Confirm the current bull / base / bear are still the published
+       * ..." and matches exactly one template row under the workflow the
+       * item belongs to (1f50cf7c). The label exists; this view failed to
+       * resolve it, because `assets.workflow_id` is NULL on NVDA while the
+       * checklist items carry a workflow of their own, so the template query
+       * is keyed on a workflow that is not the items'.
+       *
+       * The copy now says only what is true -- that the description could
+       * not be read -- rather than inventing the claim that none exists.
+       * The binding defect itself is recorded in the backlog rather than
+       * patched here: resolving the template on (stage_id, item_id) alone
+       * would drop the workflow key, and the same item_id under a different
+       * workflow is not guaranteed to mean the same thing, so that trade
+       * swaps an honest blank for a plausible wrong label.
+       */
+      text: clean(r.text) ?? 'Description unavailable',
       outcome,
       entries,
       completedAt: r.completedAt ?? null,

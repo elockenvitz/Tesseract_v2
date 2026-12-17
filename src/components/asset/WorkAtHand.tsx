@@ -111,7 +111,7 @@ export function WorkAtHand({
         <div className="mt-3 rounded-lg border border-gray-200 p-3 dark:border-white/[0.08]">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="text-sm text-gray-800 dark:text-gray-200">
-              {arrivedDone.text ?? 'Untitled requirement'}
+              {arrivedDone.text ?? 'Description unavailable'}
             </span>
             <StatusChip tone="done">Already complete</StatusChip>
           </div>
@@ -139,9 +139,13 @@ export function WorkAtHand({
                 )}
               >
                 <div className="text-sm text-gray-800 dark:text-gray-200">
-                  {/* An untitled requirement is a real state of this data and
-                      is said plainly rather than rendered as a blank row. */}
-                  {r.text ?? 'Untitled requirement'}
+                  {/* A requirement whose description this view could not read
+                      is a real state of this data and is said plainly rather
+                      than rendered as a blank row -- but it is NOT the same
+                      claim as "this requirement has no name". See the note in
+                      lib/asset-work/process-report.ts: on NVDA the label
+                      exists and the workflow binding is what fails. */}
+                  {r.text ?? 'Description unavailable'}
                 </div>
                 <div className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{meta}</div>
               </li>
