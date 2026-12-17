@@ -117,7 +117,14 @@ than read off a pipe — a pipeline reports its last command's status, so
 `npm run test | tail` would report `tail`'s.
 
 - Checkpoint after the Overview work: **TRUE EXIT 0, 17,270 tests, 958 files**
-- Final run: see the note at the end of this file
+- **Final run, all of today's work included: TRUE EXIT 0, 17,275 tests, 958
+  files, 4 skipped, zero failures.** Five more tests than the checkpoint,
+  which are the Lists renderer gate and the four ACT AI state guards.
+
+Both `unit` and `unit-node` ran. That distinction matters: `--project unit`
+is **not** a superset of `--project unit-node`, and the frontend tenant lint
+lives only in the latter, so a run of `unit` alone would pass vacuously on
+the gate most likely to catch a tenant-scoping regression.
 
 **Four gates proven non-vacuous today by injecting the defect each exists to
 catch:**
@@ -194,7 +201,6 @@ sections, no business-model row. Fill it or scroll past it on camera.
 
 ---
 
-**Final suite result** is appended by the last run of the day; if this line
-still reads as a placeholder, the run had not finished when the session
-ended and the checkpoint figure above (TRUE EXIT 0, 17,270 tests) is the last
-confirmed full verification.
+**Final verification, confirmed:** `unit` + `unit-node`, **TRUE EXIT 0**,
+**17,275 passed**, 4 skipped, 958 files, zero failures — with every commit
+from today in the tree. Exit status captured to a file, not read off a pipe.
