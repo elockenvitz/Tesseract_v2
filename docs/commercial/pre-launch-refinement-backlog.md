@@ -173,6 +173,40 @@ so the 7.0% / 7.2% split named in the recording package should be closed.
 
 ---
 
+## Acceptance items — verification owed, not work owed
+
+### A.1 Authenticated PRODUCTION asset read after Release 1
+**Status: OWED. A staging read cannot substitute for it.**
+
+Release 1 closed the `assets` client write surface on production on
+2026-12-17 (run 49937671847). The end state was verified by direct reads:
+`authenticated` holds no INSERT/UPDATE/DELETE (column-level for the first two,
+table-level for DELETE, which has no column form), `anon` holds nothing, the 3
+write policies are gone, the single `SELECT` policy
+(`Users can read all assets`, `USING (true)`, to `authenticated`) survives,
+and all 912 asset rows are present.
+
+What is NOT yet proven is a **real authenticated read of `public.assets` on
+production, executed under RLS as the `authenticated` role.** The evidence on
+file establishes that the grant and the policy both exist and that the rows
+exist. It does not execute the read. A `SET LOCAL ROLE authenticated` probe
+was attempted and failed on the MCP transport, so the proof is pending rather
+than obtained.
+
+This matters because the failure mode is the quiet one: a revoke that took
+away more than intended would leave the grant table looking right while the
+product renders an empty asset universe. Only reading as the role catches
+that.
+
+How to close it: open the production app as an authenticated user and confirm
+the asset list, Asset Page and search return rows. That is a product
+observation, not a database one, and it needs no deploy -- the production app
+is already live. **Do not substitute a staging read.** Staging is a different
+project (`pdajkwtrrjcqnjsyvyqt`) with a different grant history, and Release 1
+was applied to production only.
+
+---
+
 ## Lane 2 — bounded presentation work (by Dec 22)
 
 ### L2.1 Conflicting official designations are detected but not shown
