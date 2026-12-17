@@ -21,7 +21,7 @@ import { WORKFLOW_TEMPLATES_BUCKET, workflowTemplatePath } from '../../lib/stora
 import { useAuth } from '../../hooks/useAuth'
 import { useOrgAudienceContext } from '../../hooks/useOrgAudienceContext'
 import { useAIConfig } from '../../hooks/useAIConfig'
-import { initialResearchView } from '../../lib/desktop-asset/research-view'
+import { initialResearchView, resolveResearchDefault } from '../../lib/desktop-asset/research-view'
 /* The five sections an arrival can name. Validated here rather than trusted:
    `asset` is tab data, which outlives the build that wrote it. */
 import { isAssetSectionTarget, type AssetSectionTarget } from '../../lib/desktop-asset/navigate'
@@ -2142,6 +2142,50 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
     researchDefaultDecided, isLoadingContributorProfiles, coverage,
     thesisContributions, researchAnalysts, user?.id,
   ])
+
+  /**
+   * Move an UNCHOSEN default off an empty personal view once we can see that
+   * the firm has research here.
+   *
+   * The seed above lands every signed-in reader on their own view, which is
+   * right when they have written something and wrong when they have not. On
+   * a thoroughly covered name the reader then meets four blank "Add your
+   * view" cards while a full thesis, a three-case ladder and a synthesized
+   * firm verdict sit one unvisited click away. The product looked empty
+   * because the SEAT was empty -- the same trap Coverage had.
+   *
+   * Separate from the resolver above rather than folded into it, because
+   * that one is gated on `researchDefaultDecided`, which the synchronous seed
+   * has already set to true for every signed-in reader. Reusing it would mean
+   * un-deciding a decision, and the flag's whole job is to stop the view
+   * moving twice.
+   *
+   * Why this cannot be in the seed: "does the firm have research here" is the
+   * answer to a query that has not returned at mount. Deferring the WHOLE
+   * default to that query is what produced the ~70ms flip between two cases
+   * documented in research-view.ts. So the seed still paints immediately and
+   * this corrects it only in the case that is actually wrong.
+   *
+   * Runs at most once per mount (the ref), and never over a reader's pick or
+   * an arriving navigation intent (`researchViewChosen`). The rule itself is
+   * in resolveResearchDefault, where it is tested without mounting this file.
+   */
+  const researchFirmFallbackApplied = useRef(false)
+  useEffect(() => {
+    if (researchFirmFallbackApplied.current) return
+    if (researchViewChosen) return
+    if (!user?.id) return
+    // `undefined` is "still loading"; an empty array is a real answer.
+    if (thesisContributions === undefined) return
+
+    researchFirmFallbackApplied.current = true
+
+    const hasOtherAnalystResearch = thesisContributions.some(
+      c => c.created_by && c.created_by !== user.id
+    )
+    const next = resolveResearchDefault({ hasOtherAnalystResearch, userId: user.id })
+    if (next !== researchViewFilter) setResearchViewFilter(next)
+  }, [thesisContributions, researchViewChosen, user?.id, researchViewFilter])
 
   // Accessible analyst IDs for rating divergence badge filtering (must be after researchAnalysts)
   const ratingAccessibleUserIds: string[] | undefined = React.useMemo(() => {
