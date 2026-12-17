@@ -23,7 +23,7 @@
  * framed by that and a reader cannot see the difference until it runs.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
 import type { AssetWorkspaceData } from '../../../hooks/useAssetWorkspace'
 import type { WorkspaceEntry } from '../../../lib/asset-workspace/entry'
 import type { AssetRequirements } from '../../../hooks/useAssetOpenRequirements'
@@ -179,23 +179,47 @@ describe('opened to review the name', () => {
     expect(screen.queryByTestId('snapshot-work-at-hand')).toBeNull()
   })
 
-  it('offers the review actions, and no decision or process action', () => {
+  it('offers no decision or process action, and no longer duplicates the case', () => {
     renderWorkspace(entry())
     expect(screen.getByTestId('workspace-actions').getAttribute('data-mode')).toBe('general')
-    expect(screen.getByTestId('workspace-action-case').textContent).toBe('Review the case')
-    /* Held, so the exposure jump is real. */
-    expect(screen.getByTestId('workspace-action-exposure')).toBeTruthy()
     expect(screen.queryByTestId('workspace-action-decision')).toBeNull()
     /* No run on record: an action that resolved to an empty process surface
        would cost a click to learn the page already knew. */
     expect(screen.queryByTestId('workspace-action-process')).toBeNull()
+    /*
+     * The case and exposure actions are RETIRED, not relocated.
+     *
+     * Both pointed at content on this same screen. `Review the case` went to
+     * `research`, which the Our View block's own header action already does,
+     * unconditionally; and `Where we are exposed` was never navigation at
+     * all, only a scroll to an anchor that now sits in the column beside the
+     * case rather than far below it.
+     */
+    expect(screen.queryByTestId('workspace-action-case')).toBeNull()
+    expect(screen.queryByTestId('workspace-action-exposure')).toBeNull()
   })
 
-  it('does not offer the exposure jump on a name nobody holds', () => {
-    data = { ...data, positions: [] }
-    books = []
+  it('still reaches Research, from the block the case is written in', () => {
+    /*
+     * The assertion that makes the removal above safe. Retiring a button is
+     * only correct if its destination survives, so this checks the route
+     * rather than the button: the Our View block carries its own control and
+     * that control opens Research.
+     *
+     * Asserted on the CLICK, not on the label. The label is deliberately two
+     * different strings -- "Open Research" normally, "Update the case" when
+     * the case is stale, because then the way in is the job rather than a
+     * destination -- and a test pinned to one of them would fail on a name
+     * whose case had merely gone stale.
+     */
     renderWorkspace(entry())
-    expect(screen.queryByTestId('workspace-action-exposure')).toBeNull()
+    const ourView = screen.getByTestId('snapshot-our-view')
+    const openCase = within(ourView).getByRole('button', {
+      name: /Open Research|Update the case/,
+    })
+    expect(openCase, 'the case must still be openable from its own block').toBeTruthy()
+    fireEvent.click(openCase)
+    expect(opened).toContain('research')
   })
 
   it('shows the running process, without it leading the page', () => {
@@ -555,7 +579,18 @@ describe('the three compositions are not the same page', () => {
     /* Three distinct action rows, each naming its own first move. */
     expect(decision.actions[0]).toBe('Open the recommendation')
     expect(work.actions[0]).toBe('Continue the process')
-    expect(general.actions[0]).toBe('Review the case')
+    /*
+     * The general mode's first move used to be `Review the case`. That
+     * action is retired: it opened `research`, which the Our View block's
+     * own header control already does, and that block is now always on the
+     * page. The row keeps only what points OFF this surface, so the general
+     * mode's first move is the process.
+     *
+     * The lead assertions above are the ones that still pin the case: in
+     * the general mode `snapshot-our-view` leads, which is why a second
+     * button naming it was the duplicate rather than the route.
+     */
+    expect(general.actions[0]).toBe('Open the requirements')
     expect(new Set([general.actions.join('|'), decision.actions.join('|'), work.actions.join('|')]).size)
       .toBe(3)
   })
