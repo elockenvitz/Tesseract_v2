@@ -173,8 +173,29 @@ describe('delivery and as-of are reported, never inferred', () => {
 
   it('says so in the caption rather than implying the price is live', () => {
     const caption = provenanceCaption(presentQuote(base, null, NOW))
-    expect(caption).toContain('Delivery unstated')
-    expect(caption).not.toContain('Real time')
+    expect(caption).toContain('Real-time or delayed not stated')
+
+    /*
+     * Asserts the CLAIM, not a substring.
+     *
+     * This read `not.toContain('Real time')`, and when the copy changed from
+     * "Delivery unstated" to "Real-time or delayed not stated" it kept
+     * passing -- on the accident that the affirmative label is spelled with a
+     * space and the new copy with a hyphen. A guard that survives the change
+     * it is meant to police by one character is not a guard.
+     *
+     * What must hold is that the caption never carries one of the three
+     * AFFIRMATIVE delivery labels when no provider stated one. Checked
+     * against the labels themselves, so adding a fourth cannot slip past.
+     */
+    const AFFIRMATIVE = ['Real time', 'Delayed', 'End of day']
+    const segments = (caption ?? '').split(' · ')
+    for (const label of AFFIRMATIVE) {
+      expect(segments).not.toContain(label)
+    }
+    // And the field the caption is built from is itself null, which is the
+    // actual control -- the caption cannot claim what presentQuote refused.
+    expect(presentQuote(base, null, NOW).deliveryLabel).toBeNull()
   })
 
   it('uses effectiveAt, the instant the price was true', () => {

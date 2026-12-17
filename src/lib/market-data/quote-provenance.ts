@@ -210,7 +210,19 @@ export function presentQuote(
 export function provenanceCaption(p: QuotePresentation): string | null {
   const parts: string[] = []
   if (p.deliveryLabel) parts.push(p.deliveryLabel)
-  else if (p.priceText) parts.push('Delivery unstated')
+  /*
+   * "Delivery unstated" was accurate and unreadable. "Delivery" is a
+   * market-data vendor's word for whether a feed is real-time, delayed or
+   * end-of-day; to anyone outside that trade it reads like a shipping status,
+   * which is how it appeared beside a share price on the Asset Page.
+   *
+   * The replacement says the same thing in the reader's own terms and still
+   * invents nothing. The rule above it is unchanged and is the point: where no
+   * provider stated a delivery term, the caption must NOT fill one in --
+   * printing "Delayed" by default would have the header manufacture the exact
+   * fact a reader opens it to check.
+   */
+  else if (p.priceText) parts.push('Real-time or delayed not stated')
   if (p.asOfText) parts.push(p.asOfText)
   if (p.providerLabel) parts.push(p.providerLabel)
   if (p.converted) parts.push('converted to major units')
