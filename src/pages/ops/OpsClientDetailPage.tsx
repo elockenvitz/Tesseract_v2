@@ -23,6 +23,22 @@ import { inviteUrl } from '../../lib/invites'
 
 type Tab = 'members' | 'portfolios' | 'holdings' | 'engagement' | 'onboarding' | 'pilot'
 
+/**
+ * One row of `ops_client_portfolios`, matching the function's declared
+ * RETURNS TABLE exactly: `(id uuid, name text, is_active boolean, created_at
+ * timestamptz)`, read from pg_proc on 2026-12-19.
+ *
+ * Declared locally because the RPC's own declaration in types/database.ts
+ * does not reach the call site -- see the comment there. One typed boundary
+ * rather than the `any` this page already carries 23 of.
+ */
+type OpsPortfolioRow = {
+  id: string
+  name: string
+  is_active: boolean | null
+  created_at: string | null
+}
+
 export function OpsClientDetailPage() {
   const { orgId } = useParams<{ orgId: string }>()
   const navigate = useNavigate()
@@ -171,13 +187,47 @@ export function OpsClientDetailPage() {
   const { data: portfolios = [] } = useQuery({
     queryKey: ['ops-client-portfolios', orgId],
     queryFn: async () => {
+      // Read through the platform-admin RPC, not through `portfolios` directly.
+      //
+      // A direct `.eq('organization_id', orgId)` is filtered by the caller's
+      // OWN RLS, and the SELECT policy on `portfolios` is
+      //
+      //   (organization_id = current_org_id() OR team_id IN (...current org's
+      //    teams...)) AND (status <> 'discarded' OR is_active_org_admin_...)
+      //
+      // with no `is_platform_admin()` disjunct. A platform operator's
+      // current_org_id() is their own firm, so this page rendered
+      // "Portfolios 0" for every client organization except the operator's
+      // own -- correct-looking when you inspect your own firm, blank when you
+      // inspect a client's. Measured 2026-12-16: Kestrel Asset Management
+      // holds one active portfolio and the page showed none.
+      //
+      // `portfolio_holdings_snapshots` and `portfolio_holdings_positions` do
+      // carry `OR is_platform_admin()` on their read policies, so they were
+      // never the broken half; the Holdings count read 0 because it is keyed
+      // off portfolio rows this query could not see.
+      //
+      // ops_client_portfolios is SECURITY DEFINER, raises 'Platform admin
+      // required' unless is_platform_admin(), raises on a NULL org, is
+      // EXECUTE-granted to `authenticated` and NOT to `anon`, and returns
+      // exactly these four columns. It is already deployed to staging AND
+      // production, so this needs no migration.
+      //
+      // `as never` on the args, and why it is not laziness. The RPC IS
+      // declared in src/types/database.ts, but that block does not type
+      // anything: the typecheck baseline already carries the same TS2345
+      // "not assignable to parameter of type 'undefined'" for
+      // set_message_pinned and mark_messages_read, which that block also
+      // claims to type. Every typed RPC call in this repository falls through
+      // to the untyped overload. Without the assertion this line adds two NEW
+      // ratchet diagnostics for a defect that predates it; with it, nothing
+      // is silently baselined. The argument shape is pinned by the suite
+      // instead -- supabase/tests/ops-client-read-path.sql exercises the real
+      // function, including its NULL guard.
       const { data, error } = await supabase
-        .from('portfolios')
-        .select('id, name, is_active, created_at')
-        .eq('organization_id', orgId!)
-        .order('name')
+        .rpc('ops_client_portfolios', { p_org_id: orgId! } as never)
       if (error) throw error
-      return data || []
+      return (data as unknown as OpsPortfolioRow[] | null) ?? []
     },
     enabled: !!orgId,
   })
@@ -402,9 +452,14 @@ export function OpsClientDetailPage() {
       const sizedArtifactSet = new Set<string>()      // actively edited sizing (not just the auto-seeded rec)
       const executedArtifactSet = new Set<string>()   // committed a trade → reached Trade Book
       const rationaleArtifactSet = new Set<string>()  // wrote a comment on a committed trade
+      // Same correction as the Portfolios query above: a direct read of
+      // `portfolios` is filtered by the operator's own RLS and returns nothing
+      // for a client organization, which silently emptied every artifact set
+      // below rather than erroring.
       const orgPortfolioIds = (
-        (await supabase.from('portfolios').select('id').eq('organization_id', orgId)).data ?? []
-      ).map((p: any) => p.id as string)
+        (await supabase.rpc('ops_client_portfolios', { p_org_id: orgId! } as never))
+          .data as unknown as OpsPortfolioRow[] | null ?? []
+      ).map((p) => p.id)
 
       if (orgPortfolioIds.length > 0) {
         const [variantRes, acceptedRes] = await Promise.all([
