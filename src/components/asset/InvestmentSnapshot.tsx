@@ -1040,7 +1040,14 @@ export function InvestmentSnapshot({
          position is actually drawn. See `lib/asset-workspace/strip-targets`. */
       anchorId={EXPOSURE_ANCHOR_ID}
       title="Exposure & valuation"
-      meta={positionAsOf ? `position as of ${new Date(positionAsOf).toLocaleDateString()}` : undefined}
+      /* "Holdings as of", not "position as of". This card carries TWO
+         different as-of instants -- the holding's, here, and the quote's in
+         the header, which on NVDA were six days apart (holdings 10 Dec,
+         price 16 Dec 4:00 PM). Both were labelled "as of", so the two reads
+         as one fact, and a reader computing exposure is silently mixing a
+         stale share count with a live price. Naming the subject of each
+         timestamp is the whole fix; neither number changes. */
+      meta={positionAsOf ? `holdings as of ${new Date(positionAsOf).toLocaleDateString()}` : undefined}
     >
       {positionBody}
       {/*

@@ -365,7 +365,7 @@ describe('AssetContextStrip — target, upside, exposure attribution, freshness'
     }
     renderStrip()
     expect(screen.getByText('10 mo old')).toBeTruthy()
-    expect(screen.getByText('2 new items since')).toBeTruthy()
+    expect(screen.getByText('2 new items since the case was written')).toBeTruthy()
   })
 
   it('an old case with no newer research is never called "up to date"', () => {
@@ -373,7 +373,7 @@ describe('AssetContextStrip — target, upside, exposure attribution, freshness'
     ws.data = { ...EMPTY_WS, caseWrittenAt: monthsAgo(11), evidence: [] }
     renderStrip()
     expect(screen.getByText('11 mo old')).toBeTruthy()
-    expect(screen.getByText('no new research since')).toBeTruthy()
+    expect(screen.getByText('nothing new since the case was written')).toBeTruthy()
     expect(screen.queryByText(/up to date/i)).toBeNull()
   })
 })

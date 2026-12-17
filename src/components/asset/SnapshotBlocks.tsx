@@ -146,7 +146,22 @@ export function ActionRow({
   const body = (
     <>
       <StatusChip tone={tone}>{status}</StatusChip>
-      <span className="min-w-0 flex-1 truncate text-sm text-gray-800 dark:text-gray-200">{title}</span>
+      {/*
+        Wraps to two lines instead of truncating to one.
+
+        `truncate` cut these mid-word -- "Add to NVDA on the drawdown, and I
+        want to be expli..." -- on the one panel whose entire job is to tell
+        the reader what decision is waiting. A rationale is a sentence, not a
+        label, and the first line alone rarely carries the ask. Two lines hold
+        the great majority of them; the `title` attribute carries the rest on
+        hover, so nothing is unreachable.
+      */}
+      <span
+        className="min-w-0 flex-1 line-clamp-2 text-sm text-gray-800 dark:text-gray-200"
+        title={title}
+      >
+        {title}
+      </span>
       {meta && <span className="shrink-0 text-xs text-gray-500">{meta}</span>}
       {onClick && <ChevronRight className="h-4 w-4 shrink-0 text-gray-300 group-hover:text-gray-500" />}
     </>

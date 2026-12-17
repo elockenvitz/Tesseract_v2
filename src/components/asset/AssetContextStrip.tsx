@@ -50,7 +50,24 @@ interface Props {
   className?: string
 }
 
-const money = (n: number) => '$' + Math.round(n).toLocaleString('en-US')
+/*
+ * Two decimals, matching the valuation ladder.
+ *
+ * This rounded to whole dollars, so the SAME expected value printed as "$160"
+ * in the strip and "$159.50" in the ladder below it, with an identical
+ * "+29.4%" beside each. Two different numbers for one figure invites the
+ * reader to work out which is real, and the answer -- that neither is wrong
+ * -- costs more attention than the rounding ever saved.
+ *
+ * Trailing zeros are dropped, so a clean $240 target does not become
+ * "$240.00" and the common case stays as short as it was.
+ */
+const money = (n: number) => {
+  const fixed = n.toLocaleString('en-US', {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  })
+  return '$' + fixed.replace(/\.00$/, '')
+}
 const signedPct = (n: number) => (n >= 0 ? '+' : '') + (n * 100).toFixed(1) + '%'
 
 function monthsSince(iso: string | null): number | null {
@@ -449,8 +466,15 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
             </div>
             {/* Evidence freshness is a SEPARATE fact from the case's age: an old
                 case with no newer research is still old, never "up to date". */}
+            {/* Both forms name what the count is measured SINCE. They ended
+                on a dangling "since", which left the reader to guess the
+                reference point of the only number in the cell -- and the
+                answer is not obvious, because the case's own age sits
+                directly above it and is measured from the same instant. */}
             <div className={SUB_C}>
-              {newSince > 0 ? `${newSince} new item${newSince > 1 ? 's' : ''} since` : 'no new research since'}
+              {newSince > 0
+                ? `${newSince} new item${newSince > 1 ? 's' : ''} since the case was written`
+                : 'nothing new since the case was written'}
             </div>
           </>
         ) : (
