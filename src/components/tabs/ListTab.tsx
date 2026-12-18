@@ -24,6 +24,7 @@ import { MobileListRows } from '../lists/MobileListRows'
 import { useIsMobile } from '../../hooks/useMediaQuery'
 import { AddTradeIdeaModal } from '../trading/AddTradeIdeaModal'
 import { ListHeaderStrip } from '../lists/ListHeaderStrip'
+import { ListsPane } from '../lists/ListsPane'
 import { ListBrief } from '../lists/ListBrief'
 import { ListFilterChipBar, EMPTY_FILTERS, type ListRowFilters } from '../lists/ListFilterChipBar'
 import { ListProgressStrip } from '../lists/ListProgressStrip'
@@ -676,7 +677,22 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
   }, [listDetail])
 
   return (
-    <div className="h-full flex flex-col">
+    /*
+     * The workspace is now a row: lists on the left, the active list on the
+     * right. `min-h-0` on the row and `min-w-0` on the column are what stop a
+     * wide table from pushing the pane off its own edge — without them a flex
+     * child refuses to shrink below its content and the pane gets squeezed to
+     * nothing at narrow widths instead of the table scrolling.
+     */
+    <div className="h-full flex min-h-0">
+      {/* Desktop only for now. A phone has no room for a persistent 220px
+          rail beside a financial table, and the brief asks for a drawer
+          there instead — that is a later lane, so mobile keeps exactly the
+          layout it has today rather than getting half of a pane. */}
+      {!isMobileViewport && (
+        <ListsPane activeListId={list.id} activeListName={displayList?.name ?? list.name} />
+      )}
+      <div className="h-full flex flex-col flex-1 min-w-0">
       <ListHeaderStrip
         list={displayList}
         onTitleClick={() => setBriefOpen(o => !o)}
@@ -1002,6 +1018,7 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
         onSuccess={() => { setShowTradeIdeaModal(false); setTradeIdeaAssetId(undefined) }}
         preselectedAssetId={tradeIdeaAssetId}
       />
+      </div>
     </div>
   )
 }

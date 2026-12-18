@@ -1,0 +1,202 @@
+/**
+ * The Lists pane, and the boundary it must not cross.
+ *
+ * Two things here are worth pinning, and both are invisible to a typecheck:
+ *
+ *   1. SELECTING A LIST GOES OUT THROUGH THE EXISTING NAVIGATION EVENT.
+ *      The pane is forbidden from owning tab state. The only sanctioned way
+ *      for it to move the workspace is the `navigate-to-list` event that
+ *      DashboardPage already listens for, which focuses an open tab for that
+ *      list or opens one. If somebody later "improves" this into a direct
+ *      setState, a router push, or a new event DashboardPage does not handle,
+ *      list switching silently stops working — or worse, starts working while
+ *      the tab bar names the wrong list. The event, its name, and the id and
+ *      name it carries are therefore asserted directly.
+ *
+ *   2. THE PANE NEVER OMITS THE LIST ON SCREEN.
+ *      Its groups come from ownership (`myLists`, `sharedWithMe`). A workspace
+ *      can be showing a list in neither — the demo corpus is seeded under the
+ *      demo seats, so from the founder's own seat EVERY populated list falls
+ *      through both groups. The first build of this pane listed five unrelated
+ *      lists and never mentioned the one being displayed, with no row
+ *      highlighted anywhere. That case is a test, not a comment.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+const surfaces = vi.hoisted(() => ({
+  myLists: [] as any[],
+  sharedWithMe: [] as any[],
+  favoriteSet: new Set<string>(),
+  isLoading: false,
+}))
+
+vi.mock('../../../hooks/lists/useListSurfaces', () => ({
+  useListSurfaces: () => surfaces,
+}))
+
+// The manager is a heavy modal with its own queries; the pane only has to be
+// able to open it, which is asserted through the control, not by rendering it.
+vi.mock('../AssetListManager', () => ({
+  AssetListManager: ({ isOpen }: { isOpen: boolean }) =>
+    isOpen ? <div data-testid="asset-list-manager" /> : null,
+}))
+
+import { ListsPane } from '../ListsPane'
+
+const list = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  name,
+  description: null,
+  color: null,
+  item_count: 3,
+  ...extra,
+})
+
+describe('ListsPane', () => {
+  beforeEach(() => {
+    surfaces.myLists = [list('a', 'Core Holdings'), list('b', 'Dividend Compounders')]
+    surfaces.sharedWithMe = [list('c', 'Healthcare Coverage')]
+    surfaces.favoriteSet = new Set<string>()
+    surfaces.isLoading = false
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    localStorage.clear()
+  })
+
+  it('groups lists by the ownership the application already decided', () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+
+    expect(screen.getByText('My lists')).toBeInTheDocument()
+    expect(screen.getByText('Shared with me')).toBeInTheDocument()
+    expect(screen.getByText('Core Holdings')).toBeInTheDocument()
+    expect(screen.getByText('Healthcare Coverage')).toBeInTheDocument()
+
+    // Invented scopes are the failure mode this guards. The product has no
+    // team or firm list scope, so the pane must not imply one.
+    expect(screen.queryByText('Team lists')).not.toBeInTheDocument()
+    expect(screen.queryByText('Firm lists')).not.toBeInTheDocument()
+  })
+
+  it('marks the list the workspace is showing, and only that one', () => {
+    render(<ListsPane activeListId="b" activeListName="Dividend Compounders" />)
+
+    const current = screen.getAllByRole('button').filter(b => b.getAttribute('aria-current') === 'true')
+    expect(current).toHaveLength(1)
+    expect(current[0]).toHaveTextContent('Dividend Compounders')
+  })
+
+  it('selecting a list emits the navigation event the app already listens for', async () => {
+    const seen: Array<{ id: string; name: string }> = []
+    const onNav = (e: Event) => seen.push((e as CustomEvent).detail)
+    window.addEventListener('navigate-to-list', onNav)
+
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    await userEvent.click(screen.getByText('Healthcare Coverage'))
+
+    window.removeEventListener('navigate-to-list', onNav)
+
+    // The name travels with the id so the tab opens correctly titled rather
+    // than reading "List" until a fetch lands.
+    expect(seen).toEqual([{ id: 'c', name: 'Healthcare Coverage' }])
+  })
+
+  it('does not re-navigate to the list already on screen', async () => {
+    const seen: unknown[] = []
+    const onNav = (e: Event) => seen.push((e as CustomEvent).detail)
+    window.addEventListener('navigate-to-list', onNav)
+
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    await userEvent.click(screen.getByText('Core Holdings'))
+
+    window.removeEventListener('navigate-to-list', onNav)
+    expect(seen).toEqual([])
+  })
+
+  it('still names the active list when it belongs to neither group', () => {
+    // Exactly the founder's seat against the demo corpus: the lists you own
+    // are not the list you are looking at.
+    render(<ListsPane activeListId="zz" activeListName="Positions Under Review" />)
+
+    expect(screen.getByText('Showing now')).toBeInTheDocument()
+    const current = screen.getAllByRole('button').filter(b => b.getAttribute('aria-current') === 'true')
+    expect(current).toHaveLength(1)
+    expect(current[0]).toHaveTextContent('Positions Under Review')
+
+    // Its item count is unknown here, and a printed 0 would assert the list is
+    // empty. Nothing is a blank; "0" is a claim.
+    expect(current[0]).not.toHaveTextContent('0')
+  })
+
+  it('collapses to a rail that can reopen it, and remembers the choice', async () => {
+    const { unmount } = render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+
+    await userEvent.click(screen.getByLabelText('Collapse lists pane'))
+    expect(screen.queryByTestId('lists-pane')).not.toBeInTheDocument()
+    expect(screen.getByTestId('lists-pane-rail')).toBeInTheDocument()
+    expect(screen.getByLabelText('Expand lists pane')).toBeInTheDocument()
+    expect(localStorage.getItem('lists-pane-collapsed')).toBe('1')
+
+    // The preference has to survive the workspace being torn down and rebuilt,
+    // which is what happens on every tab switch.
+    unmount()
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    expect(screen.getByTestId('lists-pane-rail')).toBeInTheDocument()
+  })
+
+  it('filters by name and says so when nothing matches', async () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+
+    await userEvent.type(screen.getByLabelText('Find a list'), 'divid')
+    expect(screen.getByText('Dividend Compounders')).toBeInTheDocument()
+    expect(screen.queryByText('Healthcare Coverage')).not.toBeInTheDocument()
+
+    await userEvent.clear(screen.getByLabelText('Find a list'))
+    await userEvent.type(screen.getByLabelText('Find a list'), 'zzzz')
+    expect(screen.getByText(/No list matches/)).toBeInTheDocument()
+  })
+
+  it('reuses the existing list manager rather than its own creation flow', async () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+
+    expect(screen.queryByTestId('asset-list-manager')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByText('New list'))
+    expect(screen.getByTestId('asset-list-manager')).toBeInTheDocument()
+  })
+})
+
+/*
+ * The architectural boundary, asserted against the source.
+ *
+ * Every behavioural test above would still pass if somebody imported
+ * DashboardPage's internals or TabManager into the pane and drove tabs
+ * directly — the event would still fire. This is the only check that notices,
+ * and the constraint it guards ("do not modify global navigation") is the
+ * single most important one in the brief, so it is worth one source read.
+ */
+describe('the pane stays below the global navigation', () => {
+  const read = () => {
+    const fs = require('fs') as typeof import('fs')
+    const path = require('path') as typeof import('path')
+    const src = fs.readFileSync(path.join(process.cwd(), 'src/components/lists/ListsPane.tsx'), 'utf8')
+    // Strip comments so this file's own prose cannot satisfy or trip the check.
+    return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  }
+
+  it('imports nothing from the tab, routing or workspace-state layer', () => {
+    const code = read()
+    for (const forbidden of ['DashboardPage', 'TabManager', 'TabStateManager', 'react-router', 'useNavigate']) {
+      expect(code).not.toContain(forbidden)
+    }
+  })
+
+  it('moves the workspace only by dispatching navigate-to-list', () => {
+    const code = read()
+    expect(code).toContain("new CustomEvent('navigate-to-list'")
+    // One dispatch site, so there is one thing to audit.
+    expect(code.match(/dispatchEvent/g) || []).toHaveLength(1)
+  })
+})
