@@ -576,7 +576,17 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
       {!listsError && !isLoading && viewMode === 'grid' && summary.universes > 0 && (
         <div className="w-full flex items-baseline pb-3 border-b border-gray-900/[0.07] dark:border-white/[0.09]">
           {[
-            { n: summary.universes, l: `universe${summary.universes === 1 ? '' : 's'}` },
+            /*
+             * "list", not "universe".
+             *
+             * The nav says Lists, the title says Lists, the button says New
+             * List and the empty state says "No lists yet" -- and this line
+             * said "2 universes" directly beneath them, over a column headed
+             * UNIVERSE. Four names for one object on one screen. "Universes
+             * you follow" survives as the subtitle, where it is describing
+             * the things rather than labelling them.
+             */
+            { n: summary.universes, l: `list${summary.universes === 1 ? '' : 's'}` },
             /*
              * Dropped when zero, like the attention figure below.
              *
@@ -1048,7 +1058,7 @@ function UniverseIndex({
       return (
         <EmptyState
           icon={Search}
-          title="No universes match your filters"
+          title="No lists match your filters"
           description="Try adjusting your search or filter criteria."
           compact
         />
@@ -1060,7 +1070,7 @@ function UniverseIndex({
         icon={List}
         title="No lists yet"
         description={onNewList
-          ? 'Create your first universe to organize the securities you follow.'
+          ? 'Create your first list to organize the securities you follow.'
           : 'Sign in to access your asset lists.'}
         action={onNewList ? { label: 'Create First List', icon: Plus, onClick: onNewList } : undefined}
       />
@@ -1086,9 +1096,6 @@ function UniverseIndex({
           onAddSecurities={() => onListClick(list)}
         />
       ))}
-      <div className="px-3 pt-3 text-[11.5px] text-gray-300 dark:text-gray-600">
-        {rows.length} universe{rows.length === 1 ? '' : 's'}
-      </div>
     </div>
   )
 }
