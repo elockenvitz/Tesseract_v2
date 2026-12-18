@@ -160,7 +160,7 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
               tabIndex={on ? 0 : -1}
               onClick={() => onChange(v.id)}
               className={clsx(
-                'rounded-md px-3.5 py-[5px] text-left leading-tight transition-colors duration-100',
+                'rounded-md px-3 py-[3px] text-left leading-[1.15] transition-colors duration-100',
                 /*
                  * The selected mode carries COLOUR, not just a lighter
                  * background. A white pill on a grey track is a weak signal

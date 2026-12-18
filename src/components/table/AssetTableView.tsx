@@ -277,6 +277,26 @@ interface AssetTableViewProps {
   onBulkAction?: (assetIds: string[]) => void
   /** Label for bulk action button */
   bulkActionLabel?: string
+  /**
+   * Non-destructive bulk actions, beside the destructive one.
+   *
+   * The selection bar offered exactly one action -- "Remove from List" --
+   * so the only thing a reader could do to five selected names was delete
+   * them from the list. Copy and move had no control at all, on any surface,
+   * though both are a plain insert on `asset_list_items`.
+   *
+   * A list rather than more one-off props, because the next surface wanting
+   * a bulk verb should not need a fourth `bulkAction*` triple. Rendered
+   * BEFORE the destructive action and in a neutral tone, so the dangerous
+   * one is not the first or the most prominent thing in the bar.
+   */
+  extraBulkActions?: Array<{
+    key: string
+    label: string
+    icon?: React.ReactNode
+    /** Selected ASSET ids, matching `onBulkAction`. */
+    onClick: (assetIds: string[]) => void
+  }>
   /** Icon for bulk action button */
   bulkActionIcon?: React.ReactNode
   /** Hide the entire toolbar (search, filters, view toggles) - useful for embedded tables */
@@ -547,6 +567,7 @@ export function AssetTableView({
   storageKey = 'assetsTableColumns',
   onBulkAction,
   bulkActionLabel = 'Bulk Action',
+  extraBulkActions,
   bulkActionIcon = <Trash2 className="h-4 w-4 mr-1" />,
   hideToolbar = false,
   fillHeight = false,
@@ -2838,7 +2859,16 @@ export function AssetTableView({
     )}>
       {/* Toolbar */}
       {!hideToolbar && (
-      <div className={clsx('flex items-center gap-3 pb-3', fillHeight && 'flex-shrink-0')}>
+      /*
+       * `pb-1.5`, not `pb-3`.
+       *
+       * This row sits under another band of controls and above the column
+       * headers, so the reader crossed roughly 130px of chrome before seeing
+       * a single security. Halving the gap here, with the density segmented
+       * control collapsed into one menu button, gives the data back the space
+       * without moving any control out of reach.
+       */
+      <div className={clsx('flex items-center gap-2.5 pb-1.5', fillHeight && 'flex-shrink-0')}>
         {/* Left: Search */}
         <div className="relative w-56">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
@@ -3170,10 +3200,23 @@ export function AssetTableView({
                 <span className="text-blue-500 font-normal">{` \u00B7 ${removableCount} removable`}</span>
               )}
             </span>
+            {/* Reversible verbs first. */}
+            {extraBulkActions?.map(a => (
+              <button
+                key={a.key}
+                onClick={() => a.onClick(selectedArr)}
+                className="text-xs text-blue-700 hover:text-blue-900 font-medium flex items-center gap-1"
+              >
+                {a.icon}
+                {a.label}
+              </button>
+            ))}
             {onBulkAction && removableCount > 0 && (
               <button
                 onClick={() => onBulkAction(selectedArr)}
-                className="text-xs text-blue-700 hover:text-blue-900 font-medium"
+                /* Red, because it is the one action here that destroys
+                   something. It used to look exactly like the others. */
+                className="text-xs text-red-600 hover:text-red-800 font-medium"
               >
                 {bulkActionLabel}
               </button>

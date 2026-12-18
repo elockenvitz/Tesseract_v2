@@ -372,3 +372,37 @@ describe('a row navigates with the typed descriptor, not a bare asset', () => {
     expect(EXP).toMatch(/onOpenAsset\('decisions'\)/)
   })
 })
+
+/**
+ * Permissions must be answered from the FETCHED list row.
+ *
+ * `listPermissions` is pure and well tested, and it was never wrong. The
+ * defect was upstream: `ListTab` passed it the `list` PROP, which its own
+ * comment says may carry "only summary fields", so a list opened from global
+ * search had no `created_by` and the owner lost every write control on her
+ * own list.
+ *
+ * Asserted here against source, because the unit tests on `listPermissions`
+ * cannot see this: reverting the wiring leaves all 89 of them green. The
+ * function answers correctly about whatever it is handed, and the bug was
+ * what it was handed.
+ */
+describe('the list surface answers permissions from the fetched row', () => {
+  const TAB = codeOf(readFileSync(resolve(SRC, 'components/tabs/ListTab.tsx'), 'utf8'))
+
+  it('does not hand the summary prop straight to the permission model', () => {
+    expect(TAB, 'the prop may lack created_by and list_type')
+      .not.toMatch(/useListPermissions\(\{\s*list,\s*collaborators\s*\}\)/)
+  })
+
+  it('merges the fetched detail over the prop', () => {
+    expect(TAB).toMatch(/listDetail\s*\?\s*\{\s*\.\.\.list,\s*\.\.\.listDetail\s*\}/)
+    expect(TAB).toMatch(/useListPermissions\(\{\s*list:\s*listForPermissions/)
+  })
+
+  it('reads the list type from the permission model, not the prop', () => {
+    // `canRemoveRow` keys on this, and a missing `list_type` made a
+    // collaborative list look mutual.
+    expect(TAB).toMatch(/permissions\.listType === 'collaborative'/)
+  })
+})

@@ -191,3 +191,52 @@ describe('an incomplete collaborator read cannot widen anything', () => {
     expect(listPermissions({ list: mutual(), userId: ME }).canChangeListType).toBe(true)
   })
 })
+
+/**
+ * ── A summary row is not an access answer ─────────────────────────────────
+ *
+ * `listPermissions` does no fetching: it answers about the object it is
+ * given. `ListTab` was handing it the `list` PROP, which the code's own
+ * comment describes as carrying "only summary fields from upstream
+ * ListSurface queries" -- so a list opened from global search arrived with no
+ * `created_by` and no `list_type`.
+ *
+ * Every write control then disappeared on a list the reader OWNS. Observed on
+ * "Work in Process": the owner copied five securities in, the insert
+ * succeeded under RLS, and the selection bar offered her no way to remove
+ * what she had just added. The database and the toolbar disagreed, and the
+ * toolbar was wrong.
+ *
+ * These pin the shape of that failure, so the next surface that passes a
+ * partial row fails loudly here rather than silently hiding its buttons.
+ */
+describe('a partial list row cannot grant or deny by accident', () => {
+  it('denies write when ownership is unknown', () => {
+    // The exact shape the search result produced: a name and an id.
+    const partial = { id: 'l1', name: 'Work in Process' } as unknown as ListDataLike
+    const p = listPermissions({ list: partial, userId: ME })
+    expect(p.canWrite, 'an unknown owner is not the reader').toBe(false)
+    expect(p.canRemoveAnyItem).toBe(false)
+    expect(p.canRemoveFromOwnSection).toBe(false)
+  })
+
+  it('grants the owner every removal control once the row is complete', () => {
+    /*
+     * The same list, fetched properly. This is the pair that matters: the
+     * test above alone would pass against a function that denies everything,
+     * and this one alone would pass against one that grants everything.
+     */
+    const p = listPermissions({ list: mutual({ name: 'Work in Process' }), userId: ME })
+    expect(p.isOwner).toBe(true)
+    expect(p.canWrite).toBe(true)
+    expect(p.canRemoveAnyItem, 'the owner must be able to undo their own add').toBe(true)
+    expect(p.canRemoveItem({ added_by: ME })).toBe(true)
+  })
+
+  it('still reports the list type the bulk gate reads', () => {
+    // `canRemoveRow` keys on this; a missing `list_type` made a collaborative
+    // list look mutual and skipped the per-row gate entirely.
+    expect(listPermissions({ list: collaborative(), userId: ME }).listType).toBe('collaborative')
+    expect(listPermissions({ list: mutual(), userId: ME }).listType).toBe('mutual')
+  })
+})

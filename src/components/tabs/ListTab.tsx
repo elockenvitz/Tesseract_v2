@@ -10,8 +10,9 @@ import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Plus, X, Search, Loader2, Trash2, Check,
-  CheckCircle2, XCircle
+  CheckCircle2, XCircle, Copy, ArrowRight
 } from 'lucide-react'
+import { ListDestinationDialog } from '../lists/ListDestinationDialog'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
 import { Button } from '../ui/Button'
@@ -284,7 +285,31 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
 
   // ── Hooks ────────────────────────────────────────────────────────────
 
-  const permissions = useListPermissions({ list, collaborators })
+  /*
+   * ── Permissions must read the FETCHED list, not the prop ────────────────
+   *
+   * `useListPermissions` does no fetching: it trusts the object handed to it.
+   * The `list` prop "may only carry summary fields from upstream ListSurface
+   * queries" -- the comment on `listDetail` above says exactly this -- so a
+   * list opened from global search arrived without `created_by` or
+   * `list_type`. `isOwner` then computed false, `hasWriteAccess` false, and
+   * every write control vanished on a list the reader OWNS.
+   *
+   * Observed on "Work in Process": Emily owns it, the insert she had just
+   * made through Copy succeeded under RLS, and the selection bar still
+   * offered her no way to remove what she had added. The database and the
+   * toolbar disagreed, and the toolbar was the one that was wrong.
+   *
+   * `listDetail` is the same row from `asset_lists`, selected with `*`, so
+   * it carries both fields. Prop fields are kept underneath so nothing that
+   * upstream supplies and the row lacks is lost, and so the surface still
+   * renders before the fetch resolves.
+   */
+  const listForPermissions = useMemo(
+    () => (listDetail ? { ...list, ...listDetail } : list),
+    [list, listDetail],
+  )
+  const permissions = useListPermissions({ list: listForPermissions, collaborators })
 
   const {
     incomingCount: suggestionsIncomingCount,
@@ -558,6 +583,42 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
     setShowBulkRemoveConfirm({ isOpen: true, itemIds: removableItemIds, totalSelected: assetIds.length })
   }, [assets, permissions])
 
+  /*
+   * Copy and move, which had no control anywhere.
+   *
+   * The selection bar's only verb was "Remove from List", so a reader with
+   * five names selected could delete them and nothing else. Both of these are
+   * the same insert on `asset_list_items` that `AddToListButton` performs for
+   * one asset from the Asset Page -- there was no backend limitation, only a
+   * missing control.
+   *
+   * Asset ids in, `_rowId` resolved here, because the destination dialog
+   * needs both: the asset to insert, and the list-item row to delete when the
+   * operation is a move.
+   */
+  const [destination, setDestination] = useState<{
+    mode: 'copy' | 'move'
+    items: Array<{ rowId: string; assetId: string; symbol: string }>
+  } | null>(null)
+  const [destinationResult, setDestinationResult] = useState<string | null>(null)
+  useEffect(() => {
+    if (!destinationResult) return
+    const t = setTimeout(() => setDestinationResult(null), 4000)
+    return () => clearTimeout(t)
+  }, [destinationResult])
+
+  const openDestination = useCallback((mode: 'copy' | 'move') => (assetIds: string[]) => {
+    const picked = new Set(assetIds)
+    const items = assets
+      .filter(a => picked.has(a.id))
+      // A move removes from the source, so it needs the same permission the
+      // remove action needs. A copy only writes to the destination.
+      .filter(a => mode === 'copy' || permissions.canRemoveItem({ added_by: a._addedBy }))
+      .map(a => ({ rowId: a._rowId as string, assetId: a.id as string, symbol: (a.symbol ?? '') as string }))
+    if (items.length === 0) return
+    setDestination({ mode, items })
+  }, [assets, permissions])
+
   const handleRemoveFromList = useCallback((rowId: string) => {
     const item = rowIdToItemMap.get(rowId)
     if (!item) return
@@ -824,10 +885,21 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
             view={isScreen ? undefined : listView}
             onViewChange={setListView}
             onBulkAction={(!isScreen && (permissions.canRemoveAnyItem || permissions.canRemoveFromOwnSection)) ? handleBulkAction : undefined}
+            extraBulkActions={isScreen ? undefined : [
+              // Copy first: it is the reversible one.
+              { key: 'copy', label: 'Copy to list…', icon: <Copy className="h-3.5 w-3.5" />, onClick: openDestination('copy') },
+              ...(permissions.canRemoveAnyItem || permissions.canRemoveFromOwnSection
+                ? [{ key: 'move', label: 'Move to list…', icon: <ArrowRight className="h-3.5 w-3.5" />, onClick: openDestination('move') }]
+                : []),
+            ]}
             bulkActionLabel="Remove from List"
             bulkActionIcon={<Trash2 className="h-4 w-4 mr-1" />}
             onRemoveFromList={isScreen ? undefined : handleRemoveFromList}
-            canRemoveRow={(!isScreen && isCollaborative) ? canRemoveRow : undefined}
+            /* `permissions.listType`, not the prop: a list opened from search
+               arrives without `list_type`, so `isCollaborative` above reads
+               false for a list that IS collaborative and the per-row removal
+               gate is skipped. */
+            canRemoveRow={(!isScreen && permissions.listType === 'collaborative') ? canRemoveRow : undefined}
             onUpdateListNote={isScreen ? undefined : handleUpdateListNote}
             existingAssetIds={existingAssetIds}
             fillHeight
@@ -855,6 +927,36 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
           )}
         </div>
       </div>
+
+      {/*
+        * Copy / move destination.
+        *
+        * Outside the table, like the confirm dialogs below it: a modal
+        * rendered from inside a virtualised row is unmounted the moment the
+        * row scrolls out of view, which is the same reason `AddTradeIdeaModal`
+        * is raised to this level.
+        */}
+      {destination && (
+        <ListDestinationDialog
+          isOpen
+          mode={destination.mode}
+          sourceListId={list.id}
+          sourceListName={list.name}
+          items={destination.items}
+          onClose={() => setDestination(null)}
+          onDone={(summary) => setDestinationResult(summary)}
+        />
+      )}
+      {destinationResult && (
+        /* What actually happened, in the words of the operation: how many
+           were added, how many were already there, how many were removed. */
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white shadow-lg dark:bg-gray-700"
+        >
+          {destinationResult}
+        </div>
+      )}
 
       {/* Confirmation Dialogs */}
       <ConfirmDialog
