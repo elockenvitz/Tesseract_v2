@@ -114,6 +114,50 @@ describe('the event is an orientation, not an attachment', () => {
     expect(c.event).toBeNull()
   })
 
+  /*
+   * A list workspace is not a competing asset.
+   *
+   * The suppression above exists so one asset's issue cannot surface over
+   * ANOTHER asset's thread. A reader standing on a list, a portfolio or a
+   * dashboard is not standing on a competing asset, and suppressing the
+   * event there bought no protection while costing the whole of contextual
+   * ACT AI from Lists: the asset and book arrived as chips, and the banner
+   * and composer were empty.
+   */
+  it('speaks when the reader is standing on a list rather than another asset', () => {
+    const c = activeContext({
+      tags: [AAPL],
+      target: BREACH,
+      currentSubject: { type: 'list', id: 'positions-under-review' },
+    })
+
+    expect(c.event?.title).toContain('below every case')
+    expect(c.event?.seedPrompt).toContain('$233')
+  })
+
+  it('still speaks from a portfolio or a dashboard', () => {
+    for (const subject of [
+      { type: 'portfolio', id: 'p1' },
+      { type: 'project', id: 'proj-1' },
+    ]) {
+      expect(activeContext({ tags: [AAPL], target: BREACH, currentSubject: subject }).event)
+        .not.toBeNull()
+    }
+  })
+
+  it('STILL goes quiet on a different asset, which is what the rule is for', () => {
+    // The protection the relaxation above must not have cost.
+    expect(activeContext({
+      tags: [AAPL], target: BREACH, currentSubject: { type: 'asset', id: 'msft' },
+    }).event).toBeNull()
+  })
+
+  it('still speaks on the same asset', () => {
+    expect(activeContext({
+      tags: [AAPL], target: BREACH, currentSubject: { type: 'asset', id: 'a1' },
+    }).event).not.toBeNull()
+  })
+
   it('goes quiet when the reader dismisses it, without detaching anything', () => {
     const c = activeContext({ tags: [AAPL], target: BREACH, eventDismissed: true })
 

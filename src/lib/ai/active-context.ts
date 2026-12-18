@@ -170,11 +170,33 @@ export function activeContext<T extends ActiveContextTag>(
  * The orientation line, under three conditions, all of which must hold.
  *
  * Dismissed wins, because the reader said so. Then the target has to still
- * describe where the reader is -- the same `subjectsAgree` rule the rest of
+ * describe where the reader is — the same `subjectsAgree` rule the rest of
  * the pane uses, and the reason walking from AAPL to MSFT does not leave
  * AAPL's valuation breach announced over an MSFT thread. Then there has to
  * be an issue at all: an asset opened with nothing wrong is category A in the
  * brief, and it gets a context chip and an empty composer, not a banner.
+ *
+ * ── Why a DIFFERENT KIND of surface is not a disagreement ──
+ *
+ * The rule above is about one object displacing another OF THE SAME KIND:
+ * AAPL's issue must not surface while the reader stands on MSFT. A reader
+ * standing on a list, a dashboard or a portfolio is not standing on a
+ * competing asset, and there is no other asset's thread for the issue to
+ * contaminate — so suppressing it there protected nothing and cost the
+ * feature: opening ACT AI from a security inside a Lists workspace bound the
+ * asset and the book as chips and then showed a banner about nothing and an
+ * empty composer, because the active tab's subject is the LIST.
+ *
+ * So the comparison is made only when both subjects name the same kind of
+ * thing. `subjectsAgree` itself is unchanged and still governs every other
+ * caller, including the one in `AISection` that decides whether the target
+ * may seed a suggestion; its regression tests are untouched. What changed is
+ * only which pairs this function asks it about.
+ *
+ * Staleness within a list is not a new exposure. The target already persists
+ * across an expand, exactly as the context CHIPS it produced do, so the
+ * banner now agrees with the chips beside it rather than disagreeing with
+ * them.
  */
 function resolveEvent(input: ActiveContextInput): ActiveContextEvent | null {
   if (input.eventDismissed) return null
@@ -186,7 +208,14 @@ function resolveEvent(input: ActiveContextInput): ActiveContextEvent | null {
   const targetSubject = target?.objectType && target?.objectId
     ? { type: target.objectType, id: target.objectId }
     : null
-  if (!subjectsAgree(targetSubject, input.currentSubject ?? null)) return null
+  const current = input.currentSubject ?? null
+  /*
+   * Only a same-kind subject can displace the target. Different kinds are
+   * not in competition, so they are not asked about at all; `subjectsAgree`
+   * decides every comparison it is actually given.
+   */
+  const comparable = !targetSubject || !current || targetSubject.type === current.type
+  if (comparable && !subjectsAgree(targetSubject, current)) return null
 
   const detail = target?.issue?.detail?.trim() || null
   const seed = target?.seedPrompt?.trim() || null
