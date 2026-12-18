@@ -117,3 +117,43 @@ describe('a mistyped domain cannot put another company logo on a security', () =
     expect(nameLooksRight('Apple', null)).toBe(true)
   })
 })
+
+describe('an interrupted run does not strand what it paid for', () => {
+  /*
+   * The first bulk run downloaded ~100 logos, hit HTTP 429 at TFC, and
+   * called refuse() -- which exited BEFORE the single end-of-run manifest
+   * write. 99 images sat on disk, paid for, and invisible to the
+   * application, because nothing listed them.
+   *
+   * Two changes make that unrepeatable: the manifest is rewritten after
+   * EVERY successful download, and it is read from the DIRECTORY rather than
+   * from a list held in memory, so it is correct even if the process dies
+   * between the download and the write.
+   */
+  it('writes the manifest incrementally, not once at the end', () => {
+    const loop = src.slice(src.indexOf('for (const s of planned)'))
+    const write = loop.indexOf('writeManifest()')
+    expect(write, 'the loop must record each success as it happens').toBeGreaterThan(-1)
+  })
+
+  it('persists progress before exiting on a refusal', () => {
+    const refuse = src.slice(src.indexOf('function refuse('), src.indexOf('function refuse(') + 600)
+    expect(refuse).toContain('writeManifest()')
+    expect(
+      refuse.indexOf('writeManifest()') < refuse.indexOf('process.exit'),
+      'the manifest must be saved BEFORE the process exits',
+    ).toBe(true)
+  })
+
+  it('builds the manifest from the directory, not from memory', () => {
+    const fn = src.slice(src.indexOf('function writeManifest'), src.indexOf('function writeManifest') + 900)
+    expect(fn).toContain('readdirSync')
+    expect(fn, 'a truncated download must not be listed as a logo').toContain('looksLikeImage')
+  })
+
+  it('paces requests to stay under the provider rate limit', () => {
+    expect(src).toContain('await sleep(paceMs)')
+    expect(src, 'one second by default, against a 100-per-minute limit')
+      .toMatch(/paceIdx !== -1 \? Number\(process\.argv\[paceIdx \+ 1\]\) : 1000/)
+  })
+})
