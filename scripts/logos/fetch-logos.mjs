@@ -107,6 +107,32 @@ function looksLikeImage(buf) {
   return false
 }
 
+/**
+ * Does the brand we got back look like the company we asked for?
+ *
+ * A WRONG DOMAIN IS THE DANGEROUS FAILURE, not a missing one. `universe.json`
+ * is hand-authored, and a mistyped domain returns somebody else's logo with a
+ * perfectly healthy 200. That puts another company's trademark on a security
+ * in a buy-side product, and nothing downstream would ever flag it -- the
+ * file is a valid PNG and the manifest is happy.
+ *
+ * So compare the brand name the API reports against the name we expected.
+ * Deliberately loose: it only has to catch "we asked for Danaher and got
+ * Dell", not spot every punctuation difference.
+ */
+function nameLooksRight(expected, returned) {
+  if (!expected || !returned) return true // nothing to check against
+  const norm = (v) => String(v).toUpperCase().replace(/[^A-Z0-9]/g, '')
+  const e = norm(expected)
+  const r = norm(returned)
+  if (!e || !r) return true
+  if (e.startsWith(r) || r.startsWith(e)) return true
+  if (e.includes(r) || r.includes(e)) return true
+  /* First significant word in common, e.g. "NVIDIA" vs "NVIDIA Corp". */
+  const firstWord = (v) => String(v).toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean)[0] ?? ''
+  return firstWord(expected) === firstWord(returned) && firstWord(expected).length >= 4
+}
+
 /** Turn an HTTP status into something a reader can act on. */
 function classify(status) {
   if (status === 401 || status === 403) {
@@ -130,6 +156,28 @@ const apply = process.argv.includes('--apply')
  */
 const onlyIdx = process.argv.indexOf('--only')
 const only = onlyIdx !== -1 ? (process.argv[onlyIdx + 1] ?? '').toUpperCase() : null
+
+/*
+ * ── Spending is capped in REQUESTS, and the cap is the point ──────────────
+ *
+ * Each self-hosting request costs credits, and the allowance is finite and
+ * not replaceable without paying. So the script counts what it is about to
+ * spend and STOPS at the cap rather than discovering the limit by hitting
+ * it. A 404 still costs: the budget counts requests ATTEMPTED, never
+ * requests that happened to succeed.
+ */
+const CREDITS_PER_REQUEST = 2
+const budgetIdx = process.argv.indexOf('--max-credits')
+const maxCredits = budgetIdx !== -1 ? Number(process.argv[budgetIdx + 1]) : 400
+if (!Number.isFinite(maxCredits) || maxCredits <= 0) {
+  console.error('REFUSED: --max-credits must be a positive number.')
+  process.exit(1)
+}
+const maxRequests = Math.floor(maxCredits / CREDITS_PER_REQUEST)
+
+/* Re-fetching an image we already hold spends credits to get the same bytes. */
+const force = process.argv.includes('--force')
+
 const key = process.env.LOGODEV_SECRET_KEY
 
 function refuse(why) {
@@ -171,10 +219,34 @@ for (const s of allSecurities) {
   seen.add(t)
 }
 
-console.log(`${securities.length} securities in the fixed universe.`)
+/*
+ * Skip what we already hold. Default, not an option: re-fetching 25 images
+ * we already have would spend 50 credits to download identical bytes.
+ * `--force` exists for a deliberate refresh.
+ */
+const alreadyHeld = (t) => existsSync(join(OUT_DIR, `${t}.png`))
+const pending = force ? securities : securities.filter(s => !alreadyHeld(s.ticker.toUpperCase()))
+const skipped = securities.length - pending.length
+
+/* Trim to the budget BEFORE spending anything, so the run is predictable
+   and the remainder is reported rather than silently dropped. */
+const planned = pending.slice(0, maxRequests)
+const deferred = pending.length - planned.length
+
+console.log(`${securities.length} securities in the universe.`)
+console.log(`${skipped} already held and skipped${force ? ' (--force overrides)' : ''}.`)
+console.log(`${planned.length} to acquire, costing at most ${planned.length * CREDITS_PER_REQUEST} credits (cap ${maxCredits}).`)
+if (deferred > 0) {
+  console.log(`${deferred} deferred: they do not fit in this run's budget. Re-run to continue.`)
+}
+if (planned.length === 0) {
+  console.log('\nNothing to do.')
+  process.exit(0)
+}
+
 if (!apply) {
   console.log('DRY RUN. Nothing fetched and nothing written. Re-run with --apply.')
-  for (const s of securities) console.log(`  would acquire ${s.ticker.padEnd(6)} <- ${s.domain}`)
+  for (const s of planned) console.log(`  would acquire ${s.ticker.padEnd(6)} <- ${s.domain}`)
   process.exit(0)
 }
 
@@ -183,8 +255,15 @@ mkdirSync(OUT_DIR, { recursive: true })
 const acquired = []
 const missing = []
 
-for (const s of securities) {
+let spent = 0
+
+for (const s of planned) {
   const ticker = s.ticker.toUpperCase()
+  if (spent + CREDITS_PER_REQUEST > maxCredits) {
+    console.log(`\n  Budget reached at ${spent} credits. Stopping.`)
+    break
+  }
+  spent += CREDITS_PER_REQUEST
   try {
     const endpoint = `https://api.logo.dev/v2/brands/logo?domain=${encodeURIComponent(s.domain)}`
     const metaRes = await fetch(endpoint, { headers: { Authorization: `Bearer ${key}` } })
@@ -212,6 +291,14 @@ for (const s of securities) {
     }
 
     /* The API returns a TEMPORARY url. Store the file, never the url. */
+    /* Reject another company's logo before it reaches disk. */
+    const returnedName = meta?.data?.name ?? meta?.name ?? meta?.data?.brand?.name ?? null
+    if (!nameLooksRight(s.name, returnedName)) {
+      missing.push(`${ticker} MISMATCH (expected "${s.name}", provider returned "${returnedName}")`)
+      console.log(`  ${ticker.padEnd(6)} MISMATCH -- expected "${s.name}", got "${returnedName}". Check the domain in universe.json.`)
+      continue
+    }
+
     const url = extractLogoUrl(meta)
     if (!url) {
       /* Print the SHAPE, not the values: the previous version of this script
@@ -275,7 +362,9 @@ writeFileSync(MANIFEST, JSON.stringify({
   note: 'Generated by scripts/logos/fetch-logos.mjs. Do not hand-edit. A ticker is listed here only when public/logos/<TICKER>.png exists.',
 }, null, 2) + '\n')
 
-console.log(`\nAcquired ${acquired.length} this run. Manifest now lists ${merged.length}.`)
+console.log(`\nAcquired ${acquired.length} this run, spending ${spent} credits of the ${maxCredits} allowed.`)
+console.log(`Manifest now lists ${merged.length}.`)
+if (deferred > 0) console.log(`${deferred} still deferred. Re-run with a fresh budget to continue.`)
 if (missing.length) console.log(`No logo for ${missing.length}:\n  ${missing.join('\n  ')}`)
 if (acquired.length === 0) {
   console.error('\nREFUSED: nothing was acquired; leaving the build without logos rather than claiming success.')

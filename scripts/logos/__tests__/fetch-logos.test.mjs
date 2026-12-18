@@ -15,9 +15,9 @@ const slice = src.slice(
   src.indexOf('function extractLogoUrl'),
   src.indexOf('const apply = process.argv'),
 )
-const { extractLogoUrl, shapeOf, looksLikeImage, classify } = await import(
+const { extractLogoUrl, shapeOf, looksLikeImage, classify, nameLooksRight } = await import(
   'data:text/javascript,' + encodeURIComponent(
-    slice + '\nexport { extractLogoUrl, shapeOf, looksLikeImage, classify }')
+    slice + '\nexport { extractLogoUrl, shapeOf, looksLikeImage, classify, nameLooksRight }')
 )
 
 describe('the url survives every response shape we have seen', () => {
@@ -87,5 +87,33 @@ describe('failures are told apart', () => {
 
   it('never advises paying to clear a quota failure', () => {
     expect(classify(429)).toMatch(/do NOT enable paid overages/)
+  })
+})
+
+describe('a mistyped domain cannot put another company logo on a security', () => {
+  /*
+   * THE DANGEROUS FAILURE IS A WRONG LOGO, NOT A MISSING ONE. universe.json
+   * is hand-authored; a mistyped domain returns somebody else's brand with a
+   * perfectly healthy 200, writes a valid PNG, and satisfies every other
+   * check in this script. Nothing downstream would ever flag it -- the
+   * product would simply show another company's trademark on a security.
+   */
+  it('accepts the same company under a different legal form', () => {
+    expect(nameLooksRight('NVIDIA', 'NVIDIA Corporation')).toBe(true)
+    expect(nameLooksRight('Eli Lilly', 'Eli Lilly and Company')).toBe(true)
+    expect(nameLooksRight("Coca-Cola", 'The Coca-Cola Company')).toBe(true)
+    expect(nameLooksRight('JPMorgan Chase', 'JPMorgan Chase & Co.')).toBe(true)
+  })
+
+  it('REJECTS a different company', () => {
+    expect(nameLooksRight('Danaher', 'Dell Technologies')).toBe(false)
+    expect(nameLooksRight('Linde', 'LinkedIn')).toBe(false)
+    expect(nameLooksRight('Block', 'Blackstone')).toBe(false)
+  })
+
+  it('does not block when there is nothing to compare', () => {
+    /* An absent expected name must not fail every acquisition. */
+    expect(nameLooksRight('', 'Anything')).toBe(true)
+    expect(nameLooksRight('Apple', null)).toBe(true)
   })
 })
