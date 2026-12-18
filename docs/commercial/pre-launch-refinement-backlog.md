@@ -347,3 +347,25 @@ presentation half, which is in scope now.
 One staging deployment is budgeted for the Dec 22 freeze. At 15 credits against
 a 221-credit balance that is affordable; a per-refinement deploy cadence is not,
 which is why everything above accumulates locally first.
+
+---
+
+## Security master confidentiality — for later product review (recorded 2026-12-18)
+
+`assets` is global reference data by documented design: one row per security,
+shared by every organization, no `organization_id`.
+
+Observed from the newly provisioned Kestrel seat: a brand new organization
+with no holdings, no research and no coverage sees all 39 assets, including
+ANT (Anthropic, PBC), which a Brightwater user registered two days earlier.
+
+Only the name, ticker, sector and price cross the boundary. No holdings,
+research, contributions, coverage, priorities or processes leak — those are
+org-scoped and were correctly empty on the Kestrel seat.
+
+The product question, not a defect report: a firm's security master is itself
+a signal. Which names a firm has put on its platform says something about
+what it is researching, and today every tenant can read every other tenant's
+additions.
+
+Not for today. No redesign, no RLS change. Recorded for product review.
