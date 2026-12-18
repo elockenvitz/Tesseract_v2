@@ -208,3 +208,62 @@ describe('the legacy ladder table keeps no live writer', () => {
     expect(ASSET_TAB.match(/handlePriceTargetSave/g) ?? []).toHaveLength(1)
   })
 })
+
+describe('a figure says which price struck it', () => {
+  /*
+   * Found by reading the History tab against staging as Emily Thompson.
+   * NVDA showed, on one screen, about four inches apart:
+   *
+   *   Net Exposure   $18,905,213     captioned "at book price"
+   *   Mkt Val        $25,592,089.50  in a column headed "Mkt Val"
+   *
+   * 137,223 shares. The first is that times $137.77, the latest close. The
+   * second is that times $186.50, the book price. So the figure captioned
+   * "book" was the market one and the column headed "market" was the book
+   * one -- each labelled as the other, 35% apart, on one position.
+   *
+   * Neither NUMBER was wrong, and neither is changed. `exposureIn` is
+   * documented as "the one accessor all three exposure surfaces read, so
+   * ... cannot drift apart again", and the table cell deliberately does not
+   * use it, because its value has to agree with the weight beside it, which
+   * is struck against the same book. Both choices are right. The captions
+   * were what lied.
+   *
+   * Pinned against comment-stripped source for the reason this whole file
+   * exists: AssetTab is ~6,600 lines and cannot be mounted affordably.
+   */
+  it('does not caption the net exposure as book-priced unconditionally', () => {
+    /* The literal must no longer stand alone -- it is now one arm of a
+       conditional on what actually priced the sum. */
+    expect(ASSET_TAB).toMatch(/netExposureFromBook/)
+    expect(ASSET_TAB).toMatch(/netExposureFromBook \? 'at book price' : 'at latest close'/)
+    expect(
+      ASSET_TAB.match(/sub: 'at book price'/g) ?? [],
+      'an unconditional "at book price" caption is the defect this guards',
+    ).toHaveLength(0)
+  })
+
+  it('derives the caption from which source priced the holding', () => {
+    /* `fromBook` must be read off the accessor's own result, not guessed
+       from whether a quote happens to be in scope. */
+    expect(ASSET_TAB).toMatch(/fromBook: exposure\?\.marketValue == null/)
+  })
+
+  it('does not call the book-priced column a market value', () => {
+    /* The cell is `shares * held` where `held` is the book price. Calling
+       that column "Mkt Val" beside a close-priced tile is the defect. */
+    expect(
+      ASSET_TAB.match(/>Mkt Val</g) ?? [],
+      'the book-priced column must not be headed "Mkt Val"',
+    ).toHaveLength(0)
+    expect(ASSET_TAB).toMatch(/>Book Val</)
+  })
+
+  it('still strikes the two figures from their different, deliberate sources', () => {
+    /* The point is the labels, not the arithmetic. If either expression
+       below disappears the fix has turned into a valuation change, which
+       is a different decision and not this one. */
+    expect(ASSET_TAB).toMatch(/exposure\?\.marketValue \?\?/)
+    expect(ASSET_TAB).toMatch(/const currentValue = shares \* held/)
+  })
+})

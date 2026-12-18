@@ -6352,6 +6352,17 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
             return {
               weight: exposure?.weightPct ?? 0,
               mktVal: exposure?.marketValue ?? parseFloat(h.shares) * parseFloat(h.price ?? h.cost),
+              /*
+               * WHICH price struck `mktVal`, so the tile below can say so
+               * instead of asserting one. `exposure.marketValue` is built
+               * from `fetchLatestClosesForAssets`; the fallback is the book
+               * row. The tile used to be captioned "at book price"
+               * unconditionally, which on NVDA described $18,905,213 --
+               * 137,223 shares at the $137.77 close -- as though it were
+               * struck at the $186.50 book price. Two different prices, one
+               * caption, and the caption named the wrong one.
+               */
+              fromBook: exposure?.marketValue == null,
               shares: parseFloat(h.shares),
               name: h.portfolios?.name || 'Unknown',
               portfolioId: h.portfolio_id,
@@ -6360,6 +6371,10 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
 
           // Net exposure = sum of all market values across portfolios
           const netExposure = holdingMetrics.reduce((s, m) => s + m.mktVal, 0)
+          /* Captioned from what was actually used. Mixed sources are
+             reported as the weaker of the two rather than silently
+             presented as closes. */
+          const netExposureFromBook = holdingMetrics.some(m => m.fromBook)
           // Largest position
           const largestPos = holdingMetrics.length > 0
             ? holdingMetrics.reduce((best, m) => m.weight > best.weight ? m : best, holdingMetrics[0])
@@ -6459,15 +6474,21 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
                   },
                   {
                     label: 'Net Exposure',
-                    /* Gated on the exposure itself, not on a quote. It is
-                       struck at the book price now, so a missing quote is
-                       irrelevant to it \u2014 and the old gate rendered an
-                       active-styled em-dash while a book-priced exposure
-                       was sitting right there. */
+                    /* Gated on the exposure itself, not on a quote, so a
+                       missing quote still shows the book-priced exposure
+                       rather than an active-styled em-dash.
+
+                       It is NOT always struck at the book price, which is
+                       what this comment used to claim and what the caption
+                       used to state outright. It prefers the book's own
+                       `marketValue`, built from the latest closes, and only
+                       falls back to the book row. `netExposureFromBook`
+                       carries which one happened, so the caption reports
+                       rather than asserts. */
                     value: netExposure > 0
                       ? `$${netExposure.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
                       : '\u2014',
-                    sub: 'at book price',
+                    sub: netExposureFromBook ? 'at book price' : 'at latest close',
                     active: netExposure > 0,
                   },
                   {
@@ -6542,7 +6563,25 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
                         <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider" title="Benchmark not configured">Bench Wgt</th>
                         <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider" title="Benchmark not configured">Active Wgt</th>
                         <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider">Port Shs</th>
-                        <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider">Mkt Val</th>
+                        {/*
+                          "Mkt Val" until it was read beside the Net Exposure
+                          tile. This column is `shares * book price` on
+                          purpose -- the comment on the row below says so, and
+                          it is what keeps the value coherent with the weight
+                          two columns to its left, which is struck against the
+                          same book. What it is not is a MARKET value. On NVDA
+                          it read $25,592,089.50, at the $186.50 book price,
+                          directly beneath a tile reading $18,905,213 at the
+                          $137.77 close. One position, two figures, 35% apart,
+                          and the market-priced one was the tile.
+
+                          Renamed rather than recomputed. Striking this cell
+                          at the close would silently change what the column
+                          has always meant and break its agreement with the
+                          weight; the defect was never the arithmetic, it was
+                          a column calling itself the other number on screen.
+                        */}
+                        <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider" title="Shares at the book price, consistent with the portfolio weight. The Net Exposure tile above is struck at the latest close.">Book Val</th>
                         <th className="w-8" />
                       </tr>
                     </thead>
