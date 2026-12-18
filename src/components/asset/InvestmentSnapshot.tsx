@@ -63,6 +63,7 @@ import { OBSERVED_PROOFS, isAwaitingDecision } from '../../types/decision-timeli
  */
 import { useAnalystRatings } from '../../hooks/useAnalystRatings'
 import { CORE_SECTIONS, ALL_SECTIONS } from '../../lib/desktop-research/model'
+import { sectionReadKeys } from '../../lib/research/contribution-sections'
 /*
  * Snapshot-local blocks, NOT the shared `DesktopModule` grammar.
  *
@@ -525,12 +526,54 @@ export function InvestmentSnapshot({
    * `caseWrittenAt`, the staleness clock and `coreSections` are untouched.
    * It is just not the right definition of what to SHOW.
    */
-  const viewsBySection = (ALL_SECTIONS as readonly string[]).map(section => ({
-    key: section,
-    rows: data.sections.filter(
-      s => s.section === section && (s.content ?? '').trim().length > 0,
-    ),
-  }))
+  /*
+   * ── Read the older name for a section, when it is the only name ──────
+   *
+   * This map ran over the section vocabulary and matched `s.section ===
+   * section`, exactly. On staging that hid written research on 14 of 22
+   * assets: their prose is stored under `differentiated_view` and `risks`,
+   * which are older names for `where_different` and `risks_to_thesis`, and
+   * the page told the reader "Nobody has written where we differ" over
+   * paragraphs sitting in the same query result it had already fetched.
+   *
+   * The equivalence is not inferred from the names looking similar. The
+   * seeder that wrote those rows fills `differentiated_view` from
+   * `r.differentiated` and, in the same loop, titles that same string
+   * "<SYMBOL> — where we differ from consensus"; `risks` comes from `r.risk`,
+   * titled "what would change our mind". `valuation` is deliberately NOT
+   * aliased: it is a prose restatement of the ladder, which has its own card
+   * on this page, and pulling it in here would print the ladder twice.
+   *
+   * Resolution is PER AUTHOR and prefers the canonical key. Two analysts who
+   * each wrote under a different name both keep their paragraph; one analyst
+   * who has both keeps only the canonical one, so superseded prose never
+   * appears beside its replacement. Nothing is merged, nothing is rewritten,
+   * and the stored rows are untouched -- this is a read.
+   *
+   * The alias list comes from `contribution-sections`, which the Research tab
+   * and the mobile case view already resolve through. A private copy here
+   * would be a second table to keep in step, and the failure mode of letting
+   * it drift is this exact defect.
+   */
+  const viewsBySection = (ALL_SECTIONS as readonly string[]).map(section => {
+    const keys = sectionReadKeys(section)
+    const written = data.sections.filter(
+      s => keys.includes(s.section) && (s.content ?? '').trim().length > 0,
+    )
+    const bestByAuthor = new Map<string, (typeof written)[number]>()
+    for (const row of written) {
+      const who = row.authorName ?? ''
+      const held = bestByAuthor.get(who)
+      if (!held || keys.indexOf(row.section) < keys.indexOf(held.section)) {
+        bestByAuthor.set(who, row)
+      }
+    }
+    const kept = new Set(bestByAuthor.values())
+    /* Filtered from `written` rather than emitted from the map, so the
+       order the rest of this component relies on is the order it already
+       had. */
+    return { key: section, rows: written.filter(r => kept.has(r)) }
+  })
   /* "What the company does" leads and is its own column: it is the only
      section that describes the SUBJECT rather than arguing about it. */
   const businessRows = viewsBySection.find(v => v.key === 'business_model')?.rows ?? []

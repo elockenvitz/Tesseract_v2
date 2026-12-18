@@ -850,3 +850,109 @@ describe('Overview column composition', () => {
     ).toBe(false)
   })
 })
+
+describe('research stored under an older section name', () => {
+  /*
+   * On staging, 14 of 22 assets read "Nobody has written where we differ"
+   * over paragraphs sitting in the very query result the page had already
+   * fetched, under `differentiated_view` and `risks` -- older names for
+   * `where_different` and `risks_to_thesis`.
+   *
+   * The equivalence is taken from the seeder that wrote those rows, not from
+   * the names looking alike: it fills `differentiated_view` from
+   * `r.differentiated` and titles that same string "where we differ from
+   * consensus". `valuation` is deliberately NOT equivalent to anything here
+   * -- it restates the ladder, which has its own card.
+   */
+  const row = (section: string, content: string, authorName: string) =>
+    ({ section, content, supportingDetail: null, updatedAt: WRITTEN, authorName })
+
+  it('shows the older prose when it is the only prose', () => {
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('differentiated_view', 'CONSENSUS IS WRONG ABOUT CLOUD.', 'Eric'),
+        row('risks', 'THE REMEDIES RULING.', 'Eric'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const differ = screen.getByTestId('our-view-section-where_different')
+    expect(
+      differ.textContent,
+      'prose under the older key must be readable, not reported as absent',
+    ).toContain('CONSENSUS IS WRONG ABOUT CLOUD.')
+    expect(differ.textContent).not.toMatch(/Nobody has written/i)
+
+    expect(
+      screen.getByTestId('our-view-section-risks_to_thesis').textContent,
+    ).toContain('THE REMEDIES RULING.')
+  })
+
+  it('does not print the older prose beside its replacement', () => {
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('where_different', 'THE CURRENT VIEW.', 'Eric'),
+        row('differentiated_view', 'THE SUPERSEDED VIEW.', 'Eric'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const differ = screen.getByTestId('our-view-section-where_different')
+    expect(differ.textContent).toContain('THE CURRENT VIEW.')
+    expect(
+      differ.textContent,
+      'one author with both keys keeps the canonical one only',
+    ).not.toContain('THE SUPERSEDED VIEW.')
+  })
+
+  it('keeps two analysts who happened to use different names', () => {
+    /* The resolution is per author. Collapsing to one row per SECTION would
+       silently drop a second analyst's view, which is a different and worse
+       defect than the one being fixed. */
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('where_different', 'ERIC CURRENT.', 'Eric'),
+        row('differentiated_view', 'DANA OLDER KEY.', 'Dana'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const differ = screen.getByTestId('our-view-section-where_different')
+    expect(differ.textContent).toContain('ERIC CURRENT.')
+    expect(
+      differ.textContent,
+      "a second analyst's paragraph must survive, whichever key it is under",
+    ).toContain('DANA OLDER KEY.')
+  })
+
+  it('does not pull the valuation prose into the written case', () => {
+    /* `valuation` is a prose restatement of the ladder, and the ladder has
+       its own card on this page. Aliasing it in would print it twice. */
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('valuation', 'BULL 430 BASE 355 BEAR 240.', 'Eric'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+    expect(
+      screen.getByTestId('snapshot-our-view').textContent,
+      'the ladder is a card, not a paragraph of the case',
+    ).not.toContain('BULL 430 BASE 355 BEAR 240.')
+  })
+})
