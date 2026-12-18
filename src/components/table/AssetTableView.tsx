@@ -34,6 +34,7 @@ import { useMarketData, useMarketStatus } from '../../hooks/useMarketData'
 import { sortCoverageDeterministically, resolveCoverageDefault, type CoverageRow } from '../../lib/coverage/resolveCoverage'
 import { formatDistanceToNow, format } from 'date-fns'
 import { clsx } from 'clsx'
+import { CompanyMark } from '../common/CompanyMark'
 // Aliased: this file has its own narrower local `DensityMode` that omits
 // `micro`, while the context's (and `DENSITY_CONFIG`) include it. The override
 // map below is keyed by the full set so a caller can size every density.
@@ -3941,7 +3942,10 @@ export function AssetTableView({
                                       )}
                                       <div className="min-w-0 flex-1">
                                         <div className="flex items-center gap-1.5 min-w-0">
-                                          <span className="pro-symbol">{asset.symbol}</span>
+                                          {/* The ticker never truncates. It is the
+                                              row's identity; everything beside it
+                                              gives way first. */}
+                                          <span className="pro-symbol whitespace-nowrap shrink-0">{asset.symbol}</span>
                                           {/* Hide price target icon in micro mode */}
                                           {density !== 'micro' && asset.price_targets?.length > 0 && (
                                             <Target className="h-3 w-3 text-amber-500 flex-shrink-0" title={`${asset.price_targets.length} price target(s)`} />
@@ -3955,8 +3959,28 @@ export function AssetTableView({
                                   </div>
                                 )}
                                 {col.id === 'companyName' && (
-                                  <span className="pro-company-name flex-1 min-w-0 truncate">
-                                    {asset.company_name || '—'}
+                                  /*
+                                   * The mark lives HERE, not in the ticker cell.
+                                   * The ticker column has a fixed width and no
+                                   * slack: an 18px mark beside it truncated NVDA
+                                   * to "NVD.", and a clipped ticker is worse than
+                                   * no logo. The company column has the room, and
+                                   * a logo belongs beside the company's name
+                                   * anyway. Renders nothing when we hold no logo,
+                                   * so rows without one keep their full width.
+                                   */
+                                  <span className="flex items-center gap-2 flex-1 min-w-0">
+                                    {density !== 'micro' && (
+                                      <CompanyMark
+                                        symbol={asset.symbol}
+                                        name={asset.company_name}
+                                        size="sm"
+                                        className="!h-[18px] !w-[18px]"
+                                      />
+                                    )}
+                                    <span className="pro-company-name min-w-0 truncate">
+                                      {asset.company_name || '—'}
+                                    </span>
                                   </span>
                                 )}
                                 {col.id === 'coverage' && (() => {

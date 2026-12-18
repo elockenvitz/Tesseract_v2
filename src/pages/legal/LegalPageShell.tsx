@@ -32,6 +32,7 @@
 
 import { useEffect } from 'react'
 import { hideBootLoader } from '../../lib/boot-loader'
+import { LogoAttribution } from '../../components/common/LogoAttribution'
 
 interface LegalPageShellProps {
   children: React.ReactNode
@@ -45,6 +46,21 @@ export function LegalPageShell({ children }: LegalPageShellProps) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900" data-testid="legal-page-shell">
       <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">{children}</div>
+      {/*
+        * The logo provider's free plan requires this link, and is specific
+        * about where: a PUBLIC page, reachable WITHOUT SIGNING IN, on the
+        * production site. That rules out the app shell and every surface
+        * that actually displays a logo -- all of them are behind auth.
+        *
+        * These legal pages are the public, logged-out, production-served
+        * surface this product has, so the obligation lives here. It renders
+        * unconditionally: gating it on whether logos are present would drop
+        * the attribution exactly when a build has images but an empty
+        * manifest, which is the state most likely to ship unnoticed.
+        */}
+      <footer className="mx-auto max-w-3xl px-4 pb-12 sm:px-6 lg:px-8">
+        <LogoAttribution />
+      </footer>
     </div>
   )
 }
