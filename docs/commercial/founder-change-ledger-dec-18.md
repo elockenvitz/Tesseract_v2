@@ -171,3 +171,90 @@ field, so you have to find "Edit my research" yourself. Worth closing.
   which would have returned an error for any analyst holding both spellings —
   the ordinary shape on eight assets. Fixed in passing as part of change 1
   because the alias would otherwise have introduced the failure.
+
+---
+
+# Later the same day — four more changes
+
+## 6. The Work tab question has a second, worse answer than "demo data"
+
+Your §2 asked whether the stage-less cycles were a product defect. The
+cycles themselves are demo data, as reported above. But investigating them
+turned up a separate, live defect that is NOT demo data:
+
+**`auto_create_workflow_branch` cannot run at all.** It inserts into columns
+called `stage_order` and `checklist_template`. The table has `sort_order` and
+`checklist_items`. Both of its two code paths use the wrong names, so the
+function throws every time it is called. Proved on staging with one read:
+`select stage_order from workflow_stages` returns
+`ERROR: 42703: column "stage_order" does not exist`.
+
+**The same broken function is in production.** This is the only one of the
+five stage-copying functions affected; the other four are correct.
+
+What it means in practice: **automatic cycle creation does not work.** When a
+scheduled rule fires to open next quarter's review, it errors. For a product
+whose premise is a recurring research process, that is a core promise that
+does not work today.
+
+**The fix is already written** — `20261023140000_fix_auto_create_workflow_
+branch_columns.sql`, complete with a rollback — and has never been applied to
+either database. It is on the 22 December manifest. **It needs your explicit
+approval for the statement**; nothing you have authorized so far covers it.
+
+Separately: a normal user starting and resuming a process is NOT affected by
+this. That path works. I verified it on LIN end to end.
+
+## 7. ACT AI can now see the research the rest of the product sees
+
+Same defect as this morning's, in the assistant. Three retrieval sites
+filtered on the current section names only.
+
+Two of the three would NOT have been fixed by widening the filter: they
+group rows into a lookup keyed by the raw section name and then read it back
+using canonical names, so a legacy row would have been fetched and then
+never looked up. Both halves fixed at each site.
+
+23 tests cover the six cases you listed. The vocabulary table had to be
+copied into the Edge Function — Deno bundles only from `supabase/functions/`
+— so a test parses **both** files and fails if they ever disagree. That gate
+is the only reason the duplication is acceptable.
+
+**Not deployed, as instructed.** On the 22 December manifest. **Until it
+deploys, film ACT AI only against NVDA, MSFT, AAPL, CAT, LLY, META, NFLX or
+TSM.** The other 14 will deny their own research on camera.
+
+## 8. A correction to what I told you this morning
+
+I said the "Nobody has written what this company does" link lands on a
+read-only firm view. **That was wrong as stated.** On a fresh asset it lands
+on My Research with "Business Model — Add your view" at the top, which is
+correct. I verified on COST, opened cold. What I hit on NVDA was my own
+earlier visit to that asset's Firm view persisting.
+
+The real defect is narrower and still worth fixing: the research surface
+remembers your last perspective per asset, so a reader who once opened the
+firm view gets sent back to it by a link whose own words are "nobody has
+written this". Those two write links now carry an explicit intent and land on
+your own research regardless. Every other link into Research still honours
+what you were last reading.
+
+## 9. A targeted repair for the seven cycles, which I could not run
+
+Script written, guarded four ways, each guard proven to fire. Writes one
+table for seven workflows, copies stages from each cycle's own parent
+template, is idempotent twice over, and has an exact rollback.
+
+**Both routes to running it are closed by the same message that authorized
+it.** The sanctioned mechanism is a push to the `staging` branch, which §7
+forbids. The local route needs a service-role key, which is not in this
+environment and which I will not put into one by hand. See the question at
+the end.
+
+---
+
+## What I did NOT get to
+
+**Lists and All Assets (§5).** Not started. The Work and History items from
+§2 and §3 consumed the session. This is the largest outstanding piece of
+your instruction and I would rather say so than imply otherwise.
