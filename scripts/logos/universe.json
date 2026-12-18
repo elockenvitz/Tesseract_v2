@@ -1,0 +1,30 @@
+{
+  "note": "A PREDETERMINED PUBLIC securities universe. Logos are acquired for this list and nothing else. It is deliberately NOT derived from customer holdings, watchlists, coverage or navigation: if the list were built from what a customer looks at, the acquisition run would transmit that interest to the provider, which is the exact leak the local-serving design exists to prevent. Large-cap constituents; public information, identical for every customer. Add a ticker here when the product needs it, not when a user visits it.",
+  "securities": [
+    { "ticker": "AAPL", "domain": "apple.com" },
+    { "ticker": "MSFT", "domain": "microsoft.com" },
+    { "ticker": "NVDA", "domain": "nvidia.com" },
+    { "ticker": "AMZN", "domain": "amazon.com" },
+    { "ticker": "GOOGL", "domain": "abc.xyz" },
+    { "ticker": "META", "domain": "meta.com" },
+    { "ticker": "TSLA", "domain": "tesla.com" },
+    { "ticker": "AVGO", "domain": "broadcom.com" },
+    { "ticker": "LLY", "domain": "lilly.com" },
+    { "ticker": "JPM", "domain": "jpmorganchase.com" },
+    { "ticker": "V", "domain": "visa.com" },
+    { "ticker": "UNH", "domain": "unitedhealthgroup.com" },
+    { "ticker": "XOM", "domain": "exxonmobil.com" },
+    { "ticker": "COST", "domain": "costco.com" },
+    { "ticker": "PG", "domain": "pg.com" },
+    { "ticker": "HD", "domain": "homedepot.com" },
+    { "ticker": "CAT", "domain": "caterpillar.com" },
+    { "ticker": "TMO", "domain": "thermofisher.com" },
+    { "ticker": "DHR", "domain": "danaher.com" },
+    { "ticker": "ABBV", "domain": "abbvie.com" },
+    { "ticker": "TSM", "domain": "tsmc.com" },
+    { "ticker": "ASML", "domain": "asml.com" },
+    { "ticker": "NFLX", "domain": "netflix.com" },
+    { "ticker": "CRM", "domain": "salesforce.com" },
+    { "ticker": "AMD", "domain": "amd.com" }
+  ]
+}
