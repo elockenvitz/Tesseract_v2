@@ -1549,6 +1549,34 @@ export function InvestmentTimeline({
   if (hasNoProcess || (workflowStages && timelineStages.length === 0)) {
     return (
       <div className={`space-y-6 ${className}`}>
+        {/*
+          ── The way out, on the one screen that has no other ────────────
+
+          This branch used to return the card alone, and the card's own
+          words are "Pick another process above, or add stages to this
+          one." There was nothing above it. `headerSlot` is what holds the
+          return to the work overview AND the process switcher the sentence
+          names, and this early return was dropping both -- withholding the
+          exit precisely on the screen that is otherwise a dead end.
+
+          Found by clicking Resume on NVDA's Work tab as Emily Thompson.
+          The entire rendered surface was this card: no switcher, no back,
+          no menu, nothing to do but leave the asset. The instruction was
+          not merely unhelpful, it described a control that the same branch
+          had declined to draw.
+
+          Reached whenever a process has no `workflow_stages` rows, which
+          on staging is 7 of 12 workflows -- so this is the common path,
+          not a corner. Why those rows are missing is a data question and
+          is not answered here; a reader who lands on this screen should be
+          able to leave it either way.
+        */}
+        {(headerSlot || headerActions) && (
+          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="process-rail-row">
+            {headerSlot}
+            {headerActions && <div className="ml-auto flex-none">{headerActions}</div>}
+          </div>
+        )}
         <div className="bg-white border border-gray-200 rounded-lg p-12 dark:border-gray-700 dark:bg-gray-800">
           <div className="flex flex-col items-center justify-center text-center">
             <div className="w-16 h-16 rounded-full bg-gray-100 flex items-center justify-center mb-4 dark:bg-gray-800">
