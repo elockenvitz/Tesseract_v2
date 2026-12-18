@@ -238,3 +238,73 @@ Confirm `Logos provided by Logo.dev` is visible on a **production** legal
 page, reachable **without logging in**. Required by the Logo.dev Community
 terms for commercial use. This cannot be verified before the deploy; it is a
 release gate, not a pre-release check.
+
+---
+
+## 6. PRE-PILOT RELEASE BLOCKER — list deletion is not atomic
+
+**Status: open. Not fixed in this change. Needs a migration, which is not
+authorized here.**
+
+### What is wrong
+
+`ListsPage`'s delete runs two statements:
+
+```
+1. delete from asset_list_items where list_id = $1
+2. delete from asset_lists      where id      = $1
+```
+
+These are two separate PostgREST requests. **A client cannot hold a
+transaction across two HTTP calls**, so there is no sense in which they are
+atomic. If step 1 succeeds and step 2 fails — a dropped connection, a
+timeout, a session that expired between the two, an RLS change, or any future
+FK added to `asset_lists` — the result is:
+
+> **a list that still exists and still appears in the index, with every one
+> of its securities silently gone.**
+
+The user sees an error (that part works), but the error says "could not be
+deleted", which is true of the list and false of its contents. Nothing tells
+them the memberships are already gone, and nothing puts them back.
+
+### Why the code is written this way anyway
+
+A single `delete from asset_lists` returns **HTTP 409**. The cascade fires
+`log_list_item_activity`, an AFTER DELETE trigger on `asset_list_items` that
+inserts into `asset_list_activity` carrying the `list_id` of the row being
+deleted. That insert violates the foreign key mid-cascade and Postgres
+rejects the transaction. So the single atomic statement does not work, and
+the two-step version is what makes the feature function at all.
+
+The ordering is deliberately the safe one of the two: memberships first means
+a failure leaves an EMPTY list rather than ORPHANED memberships pointing at a
+deleted parent. It does not make the operation atomic.
+
+### The fix (needs approval — DB change)
+
+Either of these restores atomicity; both are one migration:
+
+1. **Make the trigger cascade-aware.** Have `log_list_item_activity` skip its
+   insert when the parent list is being deleted — e.g. check that the list
+   still exists before logging, or make the activity row's FK
+   `ON DELETE CASCADE` *and* defer it (`DEFERRABLE INITIALLY DEFERRED`), so
+   the trigger's insert is checked at commit, by which time the cascade has
+   removed it.
+2. **A `SECURITY DEFINER` RPC** that performs both deletes in one
+   transaction, authorized against `created_by = auth.uid()` — the same
+   predicate the existing DELETE policy uses. This would need registering in
+   `supabase/functions/authz-registry.json` per CLAUDE.md rule 6.
+
+Option 1 is preferred: it fixes the cause, it makes the plain
+`delete from asset_lists` work for every caller rather than only the one that
+knows the trick, and it leaves no new privileged surface to authorize.
+
+### Scope of the exposure
+
+Low frequency, high consequence. Deleting a list is rare and deliberate, and
+the window is the gap between two requests. But the damage is silent data
+loss in the one operation a user performs *expecting* to lose data — which is
+exactly when they will not notice that they lost the wrong thing.
+
+**Do not ship the pilot without resolving this.**
