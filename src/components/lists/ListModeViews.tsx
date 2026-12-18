@@ -1445,43 +1445,84 @@ export function ResearchMode(p: {
   footer?: React.ReactNode
 }) {
   /*
-   * The whole argument as one strip: VIEW | THESIS | WHERE WE DIFFER | RISKS |
-   * CHANGED SINCE.
+   * A briefing, not a document grid.
    *
-   * It was a hero paragraph over a two-up grid with the evidence in a rail,
-   * which meant the three parts of the case were read in three different
-   * places and at two different sizes. They are one argument. Side by side at
-   * one size, a reader takes the position in seconds and sees immediately
-   * which part is missing — and an unwritten `risks` column is the single most
-   * useful thing this mode can show a reviewer.
+   * This was five equal-height columns -- VIEW | THESIS | WHERE WE DIFFER |
+   * RISKS | CHANGED SINCE -- each with a divider, each as tall as the
+   * tallest. The note it replaces was right that the three parts of the case
+   * are ONE argument and belong at one size. It was wrong that equal columns
+   * are how you show that: the thesis got a 340px measure, about 45
+   * characters, so the argument that matters most was the hardest thing on
+   * the panel to read, and every section was padded to the height of
+   * whichever happened to be longest.
+   *
+   * The structure now follows what each part IS:
+   *
+   *   the conclusion   a compact strip across the top -- rating, target,
+   *                    upside, who wrote it and when. It is a headline, so
+   *                    it reads as one line rather than as a column.
+   *   the argument     the thesis, at a real measure. It is the case.
+   *   the challenge    "where we differ" and "risks to thesis" share a row
+   *                    beneath it. Both are shorter, both answer a question
+   *                    about the thesis above them, and side by side is what
+   *                    makes a variant view and its own counter legible as
+   *                    a pair.
+   *   what changed     moves to the rail, where Overview already puts it --
+   *                    it is context on the argument, not part of it.
+   *
+   * Nothing is hidden and nothing is clamped: every section renders in full,
+   * because a research section that silently truncates is worse than one
+   * that is plainly absent.
    */
   const [thesis, differ, risks] = p.caseSections
   const unread = p.changes.filter(c => c.isNewSinceReview)
-  const band = 'min-w-0 border-l border-gray-900/[0.06] dark:border-white/[0.07] pl-4 first:border-0 first:pl-0'
 
   return (
     <ModeLayout
       footer={p.footer}
+      rail={
+        <>
+          {/* Context on the argument, not part of it -- the same place
+              Overview already puts "changed since review". */}
+          <RailBlock label={unread.length > 0 ? `Changed since review · ${unread.length}` : 'Since review'}>
+            <div className="space-y-2">
+              {p.changes.length > 0
+                ? p.changes.slice(0, 3).map(c => <EvidenceItemView key={c.id} item={c} />)
+                : <Quiet>Nothing new on file.</Quiet>}
+            </div>
+          </RailBlock>
+          {p.coverage && p.coverage.length > 0 && (
+            <div className="mt-3">
+              <Label>Covered by</Label>
+              <div className="mt-1 space-y-0.5">
+                {p.coverage.slice(0, 2).map((c, i) => (
+                  <CoverageChip key={`${c.analyst}-${i}`} analyst={c.analyst} team={c.team} isLead={c.isLead} />
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      }
       main={
-        <div className="grid grid-cols-[150px_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.78fr)_minmax(0,0.95fr)] gap-x-4">
+        <div className="min-w-0 space-y-4">
 
-          {/* ── View: the conclusion the argument reaches ───────── */}
-          <div className={band}>
-            <Label>View</Label>
-            <div className="mt-2">
+          {/* The conclusion, as a headline rather than a column. */}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-3 border-b border-gray-900/[0.07] dark:border-white/[0.07]">
+            <div className="flex items-center gap-2.5">
+              <Label>View</Label>
               <ViewControl
                 value={p.ratingValue} color={p.ratingColor} conviction={p.conviction}
                 scaleValues={p.scaleValues} onRate={p.onRate} onConviction={p.onConviction}
                 busy={p.busy} symbol={p.symbol} size="lg"
               />
+              {p.conviction && (
+                <span className="text-[10.5px] text-gray-400 dark:text-gray-500">
+                  {p.conviction} conviction
+                </span>
+              )}
             </div>
-            {p.conviction && (
-              <div className="mt-1.5 text-[10.5px] text-gray-400 dark:text-gray-500">
-                {p.conviction} conviction
-              </div>
-            )}
             {p.target != null && (
-              <div className="mt-3 flex items-baseline gap-2 tabular-nums">
+              <div className="flex items-baseline gap-2 tabular-nums">
                 <span className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">{money(p.target)}</span>
                 {p.upsidePct != null && (
                   <span className={clsx(
@@ -1491,54 +1532,51 @@ export function ResearchMode(p: {
                 )}
               </div>
             )}
-            <div className="mt-2 text-[10.5px] text-gray-400 dark:text-gray-500 leading-snug">
-              {thesis?.row?.authorName && <>{thesis.row.authorName}<br /></>}
+            {/* Attribution signs the conclusion, so it sits with it and reads
+                as one clause instead of three stacked lines. */}
+            <span className="text-[10.5px] text-gray-400 dark:text-gray-500">
+              {thesis?.row?.authorName ? `${thesis.row.authorName} · ` : ''}
               {p.caseWrittenAt
                 ? `written ${formatDistanceToNow(new Date(p.caseWrittenAt), { addSuffix: true })}`
                 : 'never written'}
-            </div>
+            </span>
           </div>
 
-          {/* ── The three sections, side by side and at one size ── */}
-          {[thesis, differ, risks].map((s, i) => s && (
-            <div key={s.key} className={band}>
+          {/* The argument, at a measure someone can actually read. */}
+          {thesis && (
+            <div className="min-w-0 max-w-[78ch]">
               <CaseSectionEditor
-                sectionKey={s.key}
-                label={SECTION_LABEL[s.key] ?? s.key}
-                content={s.row?.content ?? ''}
-                authorName={i === 0 ? null : s.row?.authorName}
+                sectionKey={thesis.key}
+                label={SECTION_LABEL[thesis.key] ?? thesis.key}
+                content={thesis.row?.content ?? ''}
+                authorName={null}
                 onSave={p.onSaveSection}
               />
-              {/* The gap a reviewer reaches for first, named as a gap. */}
-              {s.key === 'risks_to_thesis' && !(s.row?.content ?? '').trim() && (
-                <div className="mt-2 text-[10.5px] text-gray-400 dark:text-gray-500 leading-snug">
-                  The one section a reviewer would reach for first.
-                </div>
-              )}
             </div>
-          ))}
+          )}
 
-          {/* ── What has happened to the argument since ─────────── */}
-          <div className={band}>
-            <Label>
-              {unread.length > 0 ? `Changed since review · ${unread.length}` : 'Since review'}
-            </Label>
-            <div className="mt-2 space-y-2">
-              {p.changes.length > 0
-                ? p.changes.slice(0, 3).map(c => <EvidenceItemView key={c.id} item={c} />)
-                : <Quiet>Nothing new on file.</Quiet>}
-            </div>
-            {p.coverage && p.coverage.length > 0 && (
-              <div className="mt-3">
-                <Label>Covered by</Label>
-                <div className="mt-1 space-y-0.5">
-                  {p.coverage.slice(0, 2).map((c, i) => (
-                    <CoverageChip key={`${c.analyst}-${i}`} analyst={c.analyst} team={c.team} isLead={c.isLead} />
-                  ))}
+          {/* The variant view and its counter, as a pair. */}
+          {(differ || risks) && (
+            <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+              {[differ, risks].map(sec => sec && (
+                <div key={sec.key} className="min-w-0">
+                  <CaseSectionEditor
+                    sectionKey={sec.key}
+                    label={SECTION_LABEL[sec.key] ?? sec.key}
+                    content={sec.row?.content ?? ''}
+                    authorName={sec.row?.authorName}
+                    onSave={p.onSaveSection}
+                  />
+                  {/* The gap a reviewer reaches for first, named as a gap. */}
+                  {sec.key === 'risks_to_thesis' && !(sec.row?.content ?? '').trim() && (
+                    <div className="mt-2 text-[10.5px] text-gray-400 dark:text-gray-500 leading-snug">
+                      The one section a reviewer would reach for first.
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       }
     />

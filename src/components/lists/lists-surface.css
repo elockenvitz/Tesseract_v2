@@ -315,14 +315,43 @@
  * Recessed rather than raised — the workbench sits inside the list, it does not
  * float above it.
  */
+/*
+ * The panel has to look like it belongs to the row above it.
+ *
+ * It did not. The row carries a 2px accent on its left edge; the panel
+ * carried none, so the accent stopped dead at the boundary and the panel
+ * read as a separate block that happened to appear underneath. And its tint
+ * -- rgb(250,251,253) -- was chosen when the table sat on a white page; now
+ * that the table is a white card, a tint one step off white is invisible.
+ *
+ * Two changes, both restrained: the accent CONTINUES down the panel's left
+ * edge as one unbroken line from the row into the content, and the tint
+ * steps far enough from the card to read as an inset region. The top edge is
+ * deliberately left open -- a rule there would cut the accent in half, which
+ * is the connection this is trying to make.
+ */
 .lists-surface .pro-expanded-row {
-  background: rgb(250 251 253);
-  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgb(246 248 251);
+  box-shadow: inset 2px 0 0 0 rgb(15 23 42);
+  border-bottom: 1px solid rgb(var(--lists-rule));
   padding: 0 !important;
 }
 .dark .lists-surface .pro-expanded-row {
   background: rgb(15 20 30);
+  box-shadow: inset 2px 0 0 0 rgb(241 245 249);
   border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+/*
+ * And the row's own bottom hairline goes, so the accent is ONE line rather
+ * than two segments with a rule across them. The row keeps its inset accent;
+ * only the 1px that separated it from its own panel is dropped.
+ */
+.lists-surface .pro-table-row.expanded {
+  box-shadow: inset 2px 0 0 0 rgb(15 23 42) !important;
+}
+.dark .lists-surface .pro-table-row.expanded {
+  box-shadow: inset 2px 0 0 0 rgb(241 245 249) !important;
 }
 
 /* ── Selection is a property of the CELL ──────────────────────────────────
