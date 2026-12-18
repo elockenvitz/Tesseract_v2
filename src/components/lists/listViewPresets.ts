@@ -220,8 +220,28 @@ const GROW: Record<string, number> = {
    * split, and a company name is not a wide gap. Work stays the largest
    * single weight; it no longer takes three-quarters of everything.
    */
-  ticker: 2.4,
-  list_work: 3.2,
+  /*
+   * ── Measured again in DECIDE, where the surplus is largest ──
+   *
+   * Decide shows seven columns, so each absorbs more of the leftover width
+   * than it does on the fuller Monitor line. At 1,656px that put 479px under
+   * WORK for a cell using 192 -- 287px of void in the widest column on the
+   * view -- while SECURITY beside it ran at 373 of its 391 and had been
+   * truncating company names before the last rebalance.
+   *
+   * A table that fills its container cannot have less slack, only slack in a
+   * better place. So the weight moves to the column that can spend it: the
+   * name every row is identified by. Work keeps more than the ~210 its
+   * longest real string needs and stops being the view's emptiest column.
+   *
+   * It stops at 2.4 rather than going lower because Work must stay above
+   * MARKET (2): the sparkline's width is part of what it says, but a column
+   * carrying words outranks it, and `list-row-cells.test.tsx` holds that
+   * line. 2.0 crossed it -- the test caught the regression, so the value
+   * moved, not the test.
+   */
+  ticker: 3.0,
+  list_work: 2.4,
   list_changed: 4,
   list_market: 2,
   /* The numeric columns barely grow: a price needs its digits and nothing
@@ -329,7 +349,10 @@ export function presetFor(view: ListView) {
  * product moved this", so a stale token silently keeps an old layout. See
  * `columnPersistence.ts`.
  */
-export const LIST_COLUMN_PRESET_VERSION = 'lists-v3-mode-dedup-2026-12-18'
+/* Bumped so the rebalanced weights actually reach a reader who already has a
+   saved layout -- without it the change is invisible to everyone but a new
+   seat, which is the quietest way for a layout fix to look applied and not be. */
+export const LIST_COLUMN_PRESET_VERSION = 'lists-v4-decide-slack-2026-12-18'
 
 /**
  * One saved layout per view.

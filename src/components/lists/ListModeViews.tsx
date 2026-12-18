@@ -494,7 +494,7 @@ export function ModeLayout({
    * plot with width to spare and the narrower rail just made the chart wider
    * without making it taller.
    */
-  railWidth?: 'sm' | 'md' | 'lg'
+  railWidth?: 'sm' | 'md' | 'lg' | 'paired'
 }) {
   return (
     /*
@@ -513,7 +513,26 @@ export function ModeLayout({
             ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,196px)]'
             : railWidth === 'lg'
               ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,320px)]'
-              : 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,236px)]'
+              /*
+               * `paired` is a rail laid out ACROSS rather than down.
+               *
+               * Overview stacked three blocks into a 236px column: 239px of
+               * rail beside three main columns whose content was 102, 106 and
+               * 61. The grid takes the taller side, so the panel was 239px
+               * tall to hold a rail, and the 1,337px of main beside it carried
+               * a 133px band of nothing under its text. The reader saw the
+               * void, not the reason for it.
+               *
+               * Two of the three blocks are tall (latest research, the
+               * list-scoped fields) and one is short (the coverage chips). Put
+               * the tall pair side by side and let the short one run underneath
+               * them, and the rail is 162px instead of 239 -- measured in the
+               * running list, not estimated. Main keeps 369px per column,
+               * which its content never came close to filling.
+               */
+              : railWidth === 'paired'
+                ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,420px)]'
+                : 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,236px)]'
           : 'grid-cols-1',
       )}>
         {/*
@@ -547,7 +566,15 @@ export function ModeLayout({
              * (two research items, two coverage chips). Tightening the gaps is
              * the composition fix; the panel height did not move.
              */
-          <aside className="min-w-0 min-h-0 overflow-hidden sm:border-l border-gray-900/[0.07] dark:border-white/10 sm:pl-6 space-y-2.5">
+          <aside className={clsx(
+            'min-w-0 min-h-0 overflow-hidden sm:border-l border-gray-900/[0.07] dark:border-white/10 sm:pl-6',
+            /* A paired rail is a grid; the blocks place themselves with
+               `sm:col-span-2` / `sm:order-*` at the call site, because only
+               the lens knows which of its blocks are the tall ones. */
+            railWidth === 'paired'
+              ? 'space-y-2.5 sm:space-y-0 sm:grid sm:grid-cols-2 sm:gap-x-[18px] sm:gap-y-2.5 sm:content-start'
+              : 'space-y-2.5',
+          )}>
             {rail}
           </aside>
         )}
@@ -996,7 +1023,7 @@ export function OverviewMode(p: {
   return (
     <ModeLayout
       footer={p.footer}
-      railWidth="md"
+      railWidth="paired"
       main={
         /*
          * Three questions, three columns.
@@ -1132,7 +1159,8 @@ export function OverviewMode(p: {
             * middle. The counts are the budget, and the full set is one
             * click away in Research.
             */}
-          <div>
+          {/* Tall. Pairs with the list-scoped fields; see `railWidth`. */}
+          <div className="sm:order-1">
             <Label>{unread.length > 0 ? 'Changed since review' : 'Latest research'}</Label>
             <div className="mt-1.5 space-y-1.5">
               {p.changes.length > 0
@@ -1141,8 +1169,11 @@ export function OverviewMode(p: {
             </div>
           </div>
 
+          {/* Short, and the one that must not be squeezed into half a rail:
+              a name wrapped onto two lines costs more height than the pairing
+              saves. It runs the full width underneath the tall pair. */}
           {p.coverage && p.coverage.length > 0 && (
-            <div>
+            <div className="sm:order-2 sm:col-span-2">
               <Label>Covered by</Label>
               <div className="mt-1 space-y-0.5">
                 {p.coverage.slice(0, 2).map((c, i) => (
@@ -1163,6 +1194,7 @@ export function OverviewMode(p: {
             */}
           {p.listFieldsSlot && (
             <div className={clsx(
+              'sm:order-1',
               'border-t border-gray-900/[0.05] pt-2.5 dark:border-white/[0.06]',
               /*
                * Subordinate by construction, not by discipline.
@@ -1870,7 +1902,26 @@ export function PositionMode(p: {
            * It collapses back to a stack below `sm`, where two 26px figures and
            * a four-column table cannot share a line.
            */
-          <div className="h-full min-h-0 grid gap-x-7 gap-y-3 grid-cols-1 sm:grid-cols-[minmax(0,300px)_minmax(0,1fr)] sm:items-start">
+          /*
+           * 380, not 300 -- and the books table's cap moved with it.
+           *
+           * At 1,656px the panel allocated 1,392px to main for about 860px of
+           * content: the heroes at 300, the books table pinned to 560, and
+           * then FIVE HUNDRED PIXELS of nothing before the price rail. The
+           * void sat between two things that belong together, which is why it
+           * read as broken rather than as margin.
+           *
+           * Widening both sides closes it to a 220px gutter, measured in the
+           * running list. The table's name column goes to 414px, which is
+           * room for a book name and no more -- stretching it to the rail
+           * instead (654px for a 200px name) would have moved the slack
+           * inside the table rather than removing it, scattering the numbers
+           * away from the names they belong to.
+           *
+           * Both are `minmax(0, ...)` ceilings, so a narrow panel still
+           * shrinks them instead of overflowing.
+           */
+          <div className="h-full min-h-0 grid gap-x-7 gap-y-3 grid-cols-1 sm:grid-cols-[minmax(0,380px)_minmax(0,1fr)] sm:items-start">
             {/*
               * When a recommendation is live, the CHANGE leads — that is what the
               * reader is being asked about. Otherwise the holding does.
@@ -1914,16 +1965,23 @@ export function PositionMode(p: {
             /*
              * Capped, so the exposure reads as a table rather than a spread.
              *
-             * The book name sat in a `1fr` column that absorbed the whole
+             * The book name started in a `1fr` column that absorbed the whole
              * panel: "Brightwater Global Equity" at the far left and its own
              * share count 640px away at the right edge, with nothing between
-             * them. A reader has to saccade across empty space to pair a
-             * book with its numbers, which is exactly the "unnecessary
-             * whitespace" in this lens. 560px holds the longest book name in
-             * the corpus plus all four figures with room to spare, and the
-             * leftover width goes back to the panel instead of into the gap.
+             * them. A reader should not have to saccade across empty space to
+             * pair a book with its numbers, so the column is capped rather
+             * than free.
+             *
+             * 560 was that cap, and it over-corrected. It held the longest
+             * book name and all four figures, but it also left 500px between
+             * this table and the price rail -- the slack moved out of the
+             * name column and into the middle of the panel, which is where
+             * the "excessive horizontal slack" in this lens came from. 760
+             * pairs with the 380px hero column above it (see the note there)
+             * and closes that to a 220px gutter, with the name column at
+             * 414px: room for a book name and not much more.
              */
-            <div className="min-w-0 min-h-0 max-w-[560px]">
+            <div className="min-w-0 min-h-0 max-w-[760px]">
               <div className="grid grid-cols-[minmax(0,1fr)_72px_76px_66px_84px] gap-x-3 pb-1">
                 {['Book', 'Shares', 'Mark', 'Weight', 'Unrealised'].map((h, i) => (
                   <div key={h} className={i === 0 ? '' : 'text-right'}><Label>{h}</Label></div>

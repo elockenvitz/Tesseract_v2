@@ -259,7 +259,19 @@ const MODE_HEIGHT: Readonly<Record<ListRowMode, number>> = {
    * recovered 12px of the 37 (see `OverviewMode`); the remaining 25 is
    * content that exists and has to be shown, so the panel pays for it.
    */
-  overview: 344,
+  /*
+   * 288, down from 344, because the rail no longer stacks.
+   *
+   * Every number above was measured against a rail of three blocks in one
+   * 236px column, which needed 239px and dragged the panel to 404 at
+   * comfortable density. Overview's rail is now paired -- the two tall blocks
+   * side by side, the coverage chips underneath (see `railWidth="paired"`) --
+   * and the measured panel is 301. This is the virtualiser's RESERVATION, so
+   * leaving it at 344 would have the row reserve height the panel no longer
+   * occupies and then correct itself, which is a visible settle on a surface
+   * whose whole point is that the row opens cleanly.
+   */
+  overview: 288,
   /*
    * The chart is the mode, and 360 was not enough for it to be one.
    *
