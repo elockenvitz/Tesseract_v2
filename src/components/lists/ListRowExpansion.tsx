@@ -73,6 +73,7 @@ import { pipelineTabFor } from '../../lib/desktop-ideas'
 import { useContributions } from '../../hooks/useContributions'
 import { CORE_SECTIONS, STATE_LABEL } from '../../lib/desktop-research/model'
 import { windowReturn } from '../../lib/lists/price-metrics'
+import { stageLabel } from '../../lib/lists/work-state'
 import type { ListRowSignal } from '../../hooks/lists/useListRowSignals'
 
 export interface ListRowCoverage {
@@ -359,7 +360,19 @@ export function ListRowExpansion({
        */
       const move = quote?.changePercent == null ? NaN : Number(quote.changePercent)
       const corroborated = Number.isFinite(move) && move !== 0
-      return { displaySpot: live, displaySpotLabel: corroborated ? 'live' : 'undated' }
+      /*
+       * "intraday", not "live".
+       *
+       * The test above proves the quote came from a tape -- it produced a
+       * day's move -- but it says nothing about DELAY. The provider is
+       * EODHD, which is confirmed as serving real requests, and nothing in
+       * the entitlement path establishes a real-time tier rather than the
+       * delayed feed its standard plans serve. "live" asserts real-time to a
+       * portfolio manager; "intraday" claims exactly what was demonstrated,
+       * which is that this is a within-session price rather than a close.
+       * Upgrade the word only alongside evidence of the entitlement.
+       */
+      return { displaySpot: live, displaySpotLabel: corroborated ? 'intraday' : 'undated' }
     }
     if (spot != null) {
       const last = history?.length ? history[history.length - 1] : null
@@ -512,12 +525,36 @@ export function ListRowExpansion({
    * no mapping table, so a stage added to the enum reads correctly here
    * without this file being edited, which a lookup would not.
    */
-  const ideaLabel = activeIdea
+  /*
+   * The table and this panel must name the SAME record in the SAME words.
+   *
+   * They did neither. On META the row read "ADD · Recommendation ready" and
+   * the panel beneath it read "ADD · Developing", which is the interface
+   * contradicting itself about what stage a live recommendation is at.
+   * Three separate causes, all here:
+   *
+   *   1. A different RECORD. The row uses `signal.idea`; this used
+   *      `liveIdeas[0]`, a different query with its own ordering. When a name
+   *      carries more than one live idea the two pick different ones.
+   *   2. A different FIELD. The row reads `direction`, this read `action`.
+   *   3. A different VOCABULARY. The row maps through `stageLabel`, this
+   *      de-underscored the raw enum, so `ready_to_recommend` became "Ready
+   *      to recommend" here and "Recommendation ready" there -- the same
+   *      state, printed two ways, directly above one another.
+   *
+   * The comment this replaces defended (3) on the grounds that a lookup would
+   * need editing when a stage is added. It would not: `stageLabel` already
+   * falls back to the de-underscored value for a stage it has not seen, so
+   * the canonical function has the property the hand-rolled one was written
+   * for, and agrees with the table as well.
+   */
+  const labelledIdea = signal?.idea ?? activeIdea
+  const ideaLabel = labelledIdea
     ? [
-      (activeIdea.action ?? 'idea').toUpperCase(),
-      activeIdea.stage
-        ? String(activeIdea.stage).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
-        : null,
+      ((labelledIdea as { direction?: string | null; action?: string | null }).direction
+        ?? (labelledIdea as { action?: string | null }).action
+        ?? 'idea').toUpperCase(),
+      labelledIdea.stage ? stageLabel(labelledIdea.stage) : null,
     ].filter(Boolean).join(' · ')
     : null
 

@@ -416,9 +416,11 @@ describe('the clicked field decides the mode', () => {
         quote: { price: 207.5, changePercent: 1.2 },
       })
       expect(screen.getByTestId('price-chart-readout')).toHaveTextContent('207.50')
-      // And it says the figure is live rather than dating it to the last
-      // close, which is a day the quote did not come from.
-      expect(screen.getByText('live')).toBeInTheDocument()
+      // And it stamps the figure as intraday rather than dating it to the
+      // last close, which is a day the quote did not come from. Not "live":
+      // the move test proves a tape, not a real-time entitlement.
+      expect(screen.getByText('intraday')).toBeInTheDocument()
+      expect(screen.queryByText('live')).not.toBeInTheDocument()
     })
 
     /**
@@ -1355,7 +1357,7 @@ describe('ownership and list fields stay reachable', () => {
     ]
     renderRow()
     const band = within(screen.getByTestId('verdict-band'))
-    expect(band.getByText('BUY · Ready for decision')).toBeInTheDocument()
+    expect(band.getByText('BUY · Decision ready')).toBeInTheDocument()
     expect(band.queryByText(/ready_for_decision/)).not.toBeInTheDocument()
   })
 
