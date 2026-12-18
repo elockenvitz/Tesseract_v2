@@ -225,6 +225,40 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
 
   return (
     <div className="h-full flex flex-col">
+      {/*
+        * The surface said nothing about itself.
+        *
+        * This page opened straight onto a density toggle and a row of column
+        * headers: no title, no description, no total. A reader arriving from
+        * the launcher could not tell what they were looking at, and because
+        * the table scrolls they could not tell how many names were in it
+        * either -- the only count available was however many rows happened to
+        * fit. Lists, Idea Pipeline and the portfolio surfaces all name
+        * themselves and say how big they are; this one was the exception.
+        *
+        * Deliberately the same shape and type scale as the Lists header, so
+        * the two read as one product rather than two.
+        */}
+      <div className="w-full flex items-end justify-between gap-6 px-4 pt-3 pb-2">
+        <div className="min-w-0">
+          <h1 className="text-[25px] font-bold tracking-[-0.03em] leading-none text-gray-900 dark:text-gray-50">
+            Assets
+          </h1>
+          <p className="mt-1.5 text-[12.5px] text-gray-500 dark:text-gray-400">
+            Every name on the platform, whether or not you hold it.
+          </p>
+        </div>
+        {/* Suppressed while loading rather than reading "0 assets", which is
+            a measurement of nothing and the one number guaranteed wrong. */}
+        {!isLoading && (assets?.length ?? 0) > 0 && (
+          <span className="flex-none text-[12.5px] text-gray-500 dark:text-gray-400 tabular-nums">
+            <span className="font-semibold text-gray-900 dark:text-gray-100">
+              {assets!.length}
+            </span>{' '}
+            asset{assets!.length === 1 ? '' : 's'}
+          </span>
+        )}
+      </div>
       <div className="flex-1 min-h-0">
         <AssetTableView
           assets={assets || []}
