@@ -39,10 +39,22 @@ interface OverviewTabProps {
 /* Null-aware at the formatter, not at each call site: every day-change figure
    on this tab became nullable at once, and a guard per render is a guard per
    render that someone writes as `?? 0`. See `EnrichedHolding.dayChange`. */
-function fmtCcy(value: number | null, opts?: { compact?: boolean; sign?: boolean }) {
+export function fmtCcy(value: number | null, opts?: { compact?: boolean; sign?: boolean }) {
   if (value == null) return '—'
   const abs = Math.abs(value)
-  const prefix = opts?.sign ? (value >= 0 ? '+' : '') : (value < 0 ? '-' : '')
+  /*
+   * A loss keeps its minus sign.
+   *
+   * This read `opts?.sign ? (value >= 0 ? '+' : '') : (value < 0 ? '-' : '')`,
+   * so asking for a sign REMOVED the one that matters: with `sign: true` a
+   * negative produced no prefix at all, and the book's YTD P&L -- a loss of
+   * $3.0M -- rendered as "$3.0M", byte-identical to a $3.0M gain. Only the
+   * red text distinguished them, which is no distinction at all in a
+   * screenshot, in print, or for a reader who cannot separate red from green.
+   *
+   * `sign` means "always show the sign", not "show it only when positive".
+   */
+  const prefix = value < 0 ? '-' : (opts?.sign ? '+' : '')
   if (opts?.compact && abs >= 1_000_000) return `${prefix}$${(abs / 1_000_000).toFixed(1)}M`
   if (opts?.compact && abs >= 1_000) return `${prefix}$${(abs / 1_000).toFixed(0)}K`
   if (abs >= 1_000) return `${prefix}$${abs.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
@@ -230,11 +242,22 @@ export function OverviewTab({
     }).sort((a, b) => b.weight - a.weight)
   }, [holdings, quotes, bookPositions])
 
-  // ── YTD metrics ──────────────────────────────────────────
-  // TODO: Wire to portfolio_nav_history for true YTD (Jan 1 NAV snapshot).
-  // Currently uses inception-to-date P&L as fallback.
-  const ytdPnl = totalReturn
-  const ytdReturnPct = returnPercentage
+  // ── Since-inception metrics ──────────────────────────
+  /*
+   * These are inception-to-date, and the tiles now say so.
+   *
+   * They were labelled "YTD P&L" and "YTD Return" while being computed from
+   * `totalReturn` / `returnPercentage` -- unrealized P&L against cost, over
+   * whatever period each position has been held. The code said as much in a
+   * TODO; the screen did not, and an investor reading "YTD" on an
+   * institutional book has every reason to take it literally.
+   *
+   * Renaming is the honest fix and the cheap one. True YTD needs a Jan 1 NAV
+   * snapshot from `portfolio_nav_history`, which is a data question, not a
+   * labelling one, and is left where it was.
+   */
+  const unrealizedPnl = totalReturn
+  const returnOnCostPct = returnPercentage
 
   // ── Today ────────────────────────────────────────────────
   /*
@@ -428,17 +451,17 @@ export function OverviewTab({
 
         {/* YTD P&L */}
         <div className="bg-white px-3.5 py-2 dark:bg-gray-800">
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider leading-none">YTD P&L</p>
-          <p className={`text-[17px] font-semibold mt-1 tabular-nums leading-none ${clr(ytdPnl)}`}>
-            {fmtCcy(ytdPnl, { sign: true, compact: true })}
+          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider leading-none" title="Unrealized profit and loss since each position was opened. Not calendar year to date.">Unrealized P&amp;L</p>
+          <p className={`text-[17px] font-semibold mt-1 tabular-nums leading-none ${clr(unrealizedPnl)}`}>
+            {fmtCcy(unrealizedPnl, { sign: true, compact: true })}
           </p>
         </div>
 
         {/* YTD Return */}
         <div className="bg-white px-3.5 py-2 dark:bg-gray-800">
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider leading-none">YTD Return</p>
-          <p className={`text-[17px] font-semibold mt-1 tabular-nums leading-none ${clr(ytdReturnPct)}`}>
-            {fmtPct(ytdReturnPct, { sign: true })}
+          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider leading-none" title="Return on cost since each position was opened. Not calendar year to date.">Return on Cost</p>
+          <p className={`text-[17px] font-semibold mt-1 tabular-nums leading-none ${clr(returnOnCostPct)}`}>
+            {fmtPct(returnOnCostPct, { sign: true })}
           </p>
         </div>
 

@@ -43,7 +43,19 @@ interface NavPoint {
 
 function fmtCcy(value: number, opts?: { compact?: boolean; sign?: boolean }) {
   const abs = Math.abs(value)
-  const prefix = opts?.sign ? (value >= 0 ? '+' : '') : (value < 0 ? '-' : '')
+  /*
+   * A loss keeps its minus sign.
+   *
+   * This read `opts?.sign ? (value >= 0 ? '+' : '') : (value < 0 ? '-' : '')`,
+   * so asking for a sign REMOVED the one that matters: with `sign: true` a
+   * negative produced no prefix at all, and the book's YTD P&L -- a loss of
+   * $3.0M -- rendered as "$3.0M", byte-identical to a $3.0M gain. Only the
+   * red text distinguished them, which is no distinction at all in a
+   * screenshot, in print, or for a reader who cannot separate red from green.
+   *
+   * `sign` means "always show the sign", not "show it only when positive".
+   */
+  const prefix = value < 0 ? '-' : (opts?.sign ? '+' : '')
   if (opts?.compact && abs >= 1_000_000) return `${prefix}$${(abs / 1_000_000).toFixed(1)}M`
   if (opts?.compact && abs >= 1_000) return `${prefix}$${(abs / 1_000).toFixed(0)}K`
   if (abs >= 1_000) return `${prefix}$${abs.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`

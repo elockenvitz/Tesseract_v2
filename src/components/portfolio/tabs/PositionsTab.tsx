@@ -56,6 +56,19 @@ function clr(v: number | null) {
   return v > 0 ? 'text-green-600' : v < 0 ? 'text-red-600' : 'text-gray-500 dark:text-gray-400'
 }
 
+/**
+ * The book's market value, compactly.
+ *
+ * Deliberately NOT signed: a NAV is not a gain or a loss, and the one
+ * formatter on this page that takes a `sign` option used to drop the minus
+ * from negatives. There is nothing to sign here, so there is no option.
+ */
+function fmtNav(v: number): string {
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(1)}M`
+  if (v >= 1_000) return `$${Math.round(v).toLocaleString()}`
+  return `$${v.toFixed(2)}`
+}
+
 /** A signed percentage, or an em-dash. Same reasoning as `fmtPnl`. */
 function fmtPct(v: number | null, dp = 1): string {
   if (v == null) return '—'
@@ -563,6 +576,29 @@ export function PositionsTab({
           usefully ("+$1.2" is not a number), so it is `shrink-0` and the
           pickers absorb the width instead. */}
       <div className="shrink-0 flex items-center gap-2 px-2 sm:px-3 py-1.5 border-b border-gray-100 dark:border-gray-800">
+        {/*
+          * What the book is worth, on the tab that lists what it holds.
+          *
+          * Positions showed today's move and every row's weight but never the
+          * total those weights are a share OF -- so the one question the page
+          * exists to answer ("how big is this book?") could only be answered
+          * by switching to Overview. `totalValue` is the parent's figure, the
+          * same denominator `bookPositions` divides by, which is why this
+          * reads it rather than re-summing the rows: a header that sums its
+          * own rows is a second denominator waiting to disagree with the
+          * first. This is the use the prop's own comment reserved.
+          */}
+        {totalValue > 0 && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[10px] font-medium text-gray-400 uppercase tracking-wider">NAV</span>
+            <span className="text-[11px] font-semibold tabular-nums text-gray-900 dark:text-white">
+              {fmtNav(totalValue)}
+            </span>
+          </div>
+        )}
+        {totalValue > 0 && hasQuotes && (
+          <span aria-hidden className="text-gray-200 dark:text-gray-700">·</span>
+        )}
         {hasQuotes && (
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="text-[10px] font-medium text-gray-400 uppercase tracking-wider">Today</span>
