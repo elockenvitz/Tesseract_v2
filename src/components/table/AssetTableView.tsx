@@ -533,6 +533,22 @@ interface AssetTableViewProps {
    */
   expandedRowHeightFor?: (entry: string | undefined, density: FullDensityMode) => number | undefined
   /**
+   * Let an expanded row be as tall as what it actually renders.
+   *
+   * Without this the expansion is a fixed budget: the row, the panel and the
+   * virtualizer all use `expandedRowHeightFor`, and the panel clips at it.
+   * Content that needs more is cut mid-element with no scrollbar and nothing
+   * to say more exists; content that needs less leaves the difference as a
+   * blank gap before the next security. Both were visible on screen -- the
+   * research lens clipped, the position lens padded.
+   *
+   * With it, the fixed height becomes the ESTIMATE the virtualizer starts
+   * from and a minimum for short panels, and the real measured height
+   * replaces it once the panel has laid out. Opt-in, because every surface
+   * sharing this table would otherwise change how its rows size at once.
+   */
+  measureExpandedRows?: boolean
+  /**
    * Per-density COLLAPSED row height, overriding the density default.
    *
    * A surface whose identity cell carries two lines — a ticker with the company
@@ -617,6 +633,7 @@ export function AssetTableView({
   initialExpanded,
   expandedRowHeights,
   expandedRowHeightFor,
+  measureExpandedRows = false,
   rowHeights,
   extraSortComparators,
   expandedRowSlot,
@@ -1883,6 +1900,19 @@ export function AssetTableView({
   const canDragRows = !!onReorderItem && sortBy === null && groupBy === 'none'
   const dragHandleWidth = 24
 
+  /*
+   * Declared BEFORE `visibleColumns`, which reads it.
+   *
+   * `hiddenColumns` below is derived from `visibleColumns`, so reading that
+   * here would be a temporal dead zone -- a documented recurring defect in
+   * this codebase. This counts from `allColumns` directly, which has no such
+   * dependency.
+   */
+  const hiddenColumnCount = useMemo(
+    () => allColumns.filter(c => !c.visible && c.id !== 'select').length,
+    [allColumns],
+  )
+
   const visibleColumns = useMemo(() => {
     // Pinned columns go to the left (after select), unpinned columns follow
     const selectCol = allColumns.find(c => c.id === 'select' && c.visible)
@@ -1915,15 +1945,25 @@ export function AssetTableView({
     if (totalGrow <= 0 || tableVisibleWidth <= 0) return scaled
 
     const fixed = scaled.reduce((s, c) => s + c.width, 0)
-    // The drag handle shares the row, so it is not available to the columns.
-    const available = tableVisibleWidth - (canDragRows ? dragHandleWidth : 0)
+    /*
+     * The drag handle shares the row, so it is not available to the columns.
+     *
+     * Neither is the hidden-columns affordance. The header adds 40px for it
+     * (see `pro-table-header`'s minWidth) but the slack calculation did not
+     * subtract it, so growing columns spent the full width and the header
+     * then asked for 40 more than existed -- a horizontal scrollbar on a
+     * default layout at 1920, scrolling 34px of nothing. Subtracting it here
+     * is what makes "fills the pane" and "does not scroll" the same state.
+     */
+    const reserved = (canDragRows ? dragHandleWidth : 0) + (hiddenColumnCount > 0 ? 40 : 0)
+    const available = tableVisibleWidth - reserved
     const slack = available - fixed
     if (slack <= 0) return scaled
 
     return scaled.map(col => col.grow
       ? { ...col, width: col.width + Math.floor((slack * col.grow) / totalGrow) }
       : col)
-  }, [allColumns, densityConfig.widthScale, tableVisibleWidth, canDragRows, dragHandleWidth])
+  }, [allColumns, densityConfig.widthScale, tableVisibleWidth, canDragRows, dragHandleWidth, hiddenColumnCount])
 
   // Hidden columns for the add column menu
   const hiddenColumns = useMemo(() => allColumns.filter(c => !c.visible && c.id !== 'select'), [allColumns])
@@ -1984,17 +2024,26 @@ export function AssetTableView({
       // Wrap text rows get estimated larger height
       if (hasWrapTextColumn) return densityRowHeight * 2
       return densityRowHeight
-    }, [filteredAssets, expandedRows, densityRowHeight, expandedRowHeight, hasWrapTextColumn]),
+    }, [filteredAssets, expandedRows, densityRowHeight, expandedRowHeight, hasWrapTextColumn, activeExpandedHeight]),
     overscan: 20,
-    // Dynamic measurement only for wrap text AND non-expanded rows
-    measureElement: hasWrapTextColumn ? (element) => {
+    /*
+     * Measure when either the wrap-text columns or the expansion asks for it.
+     *
+     * The expanded branch used to return `activeExpandedHeight` unconditionally
+     * -- it was handed the real element and threw the measurement away, which
+     * is why a clipped panel and a padded one both reported the same height.
+     * Now an opted-in expanded row reports what it rendered, floored at the
+     * estimate so a panel that has not laid out yet cannot collapse the row.
+     */
+    measureElement: (hasWrapTextColumn || measureExpandedRows) ? (element) => {
       const index = element.getAttribute('data-index')
       const asset = index !== null ? filteredAssets[parseInt(index)] : null
-      // Don't dynamically measure expanded rows - they use fixed expandedRowHeight
+      const measured = element.getBoundingClientRect().height
       if (asset && expandedRows.has(asset.id)) {
-        return activeExpandedHeight
+        if (!measureExpandedRows) return activeExpandedHeight
+        return measured > 0 ? Math.max(measured, densityRowHeight) : activeExpandedHeight
       }
-      return element.getBoundingClientRect().height
+      return measured
     } : undefined,
   })
 
@@ -3871,7 +3920,9 @@ export function AssetTableView({
                     return (
                       <div
                         key={asset._rowId || asset.id}
-                        ref={hasWrapTextColumn && !isExpanded ? rowVirtualizer.measureElement : undefined}
+                        ref={(hasWrapTextColumn && !isExpanded) || (measureExpandedRows && isExpanded)
+                          ? rowVirtualizer.measureElement
+                          : undefined}
                         data-index={virtualRow.index}
                         className={clsx(
                           'pro-table-row absolute top-0 left-0 w-full group',
@@ -3895,8 +3946,12 @@ export function AssetTableView({
                         onDrop={canDragRows ? handleRowDrop : undefined}
                         onDragEnd={canDragRows ? handleRowDragEnd : undefined}
                         style={{
-                          height: isExpanded ? activeExpandedHeight : (hasWrapTextColumn ? 'auto' : densityRowHeight),
-                          minHeight: hasWrapTextColumn && !isExpanded ? densityRowHeight : undefined,
+                          height: isExpanded
+                            ? (measureExpandedRows ? 'auto' : activeExpandedHeight)
+                            : (hasWrapTextColumn ? 'auto' : densityRowHeight),
+                          minHeight: isExpanded
+                            ? (measureExpandedRows ? activeExpandedHeight : undefined)
+                            : (hasWrapTextColumn ? densityRowHeight : undefined),
                           transform: `translateY(${virtualRow.start + insertOffset}px)`,
                           boxShadow: accent?.color ? `inset 3px 0 0 0 ${accent.color}` : 'inset 0 0 0 0 transparent',
                           /*
@@ -4433,16 +4488,19 @@ export function AssetTableView({
                         </div>
                         {isExpanded && (
                           <div
-                          className="pro-expanded-row px-5 py-2 overflow-hidden"
+                          className={clsx('pro-expanded-row px-5 py-2', !measureExpandedRows && 'overflow-hidden')}
                           style={{
-                            height: activeExpandedHeight - densityRowHeight,
+                            /* Measuring: the panel states a floor and grows.
+                               Not measuring: the original fixed frame. */
+                            height: measureExpandedRows ? 'auto' : activeExpandedHeight - densityRowHeight,
+                            minHeight: measureExpandedRows ? activeExpandedHeight - densityRowHeight : undefined,
                             position: 'sticky',
                             left: 0,
                             width: tableVisibleWidth || '100%'
                           }}
                         >
-                            <div className="h-full flex flex-col overflow-hidden">
-                              <div className="flex-1 min-h-0 overflow-hidden">
+                            <div className={clsx('flex flex-col', measureExpandedRows ? 'min-h-full' : 'h-full overflow-hidden')}>
+                              <div className={clsx('flex-1 min-h-0', !measureExpandedRows && 'overflow-hidden')}>
                                 {/* A surface that supplies its own expansion owns it outright.
                                     Previously Enter-on-a-focused-cell could swap the slot for
                                     the metric detail panel mid-expansion, so a list row would
@@ -5370,16 +5428,19 @@ export function AssetTableView({
                               {/* Expanded content */}
                               {isExpanded && (
                                 <div
-                          className="pro-expanded-row px-5 py-2 overflow-hidden"
+                          className={clsx('pro-expanded-row px-5 py-2', !measureExpandedRows && 'overflow-hidden')}
                           style={{
-                            height: activeExpandedHeight - densityRowHeight,
+                            /* Same rule as the ungrouped branch above: grouping
+                               a list must not bring the clipping back. */
+                            height: measureExpandedRows ? 'auto' : activeExpandedHeight - densityRowHeight,
+                            minHeight: measureExpandedRows ? activeExpandedHeight - densityRowHeight : undefined,
                             position: 'sticky',
                             left: 0,
                             width: tableVisibleWidth || '100%'
                           }}
                         >
-                                  <div className="h-full flex flex-col overflow-hidden">
-                                    <div className="flex-1 min-h-0 overflow-hidden">
+                                  <div className={clsx('flex flex-col', measureExpandedRows ? 'min-h-full' : 'h-full overflow-hidden')}>
+                                    <div className={clsx('flex-1 min-h-0', !measureExpandedRows && 'overflow-hidden')}>
                                       {/* See the ungrouped branch: the slot owns the expansion. */}
                                       {expandedRowSlot
                                         ? expandedRowSlot(

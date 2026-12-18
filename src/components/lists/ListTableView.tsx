@@ -580,6 +580,17 @@ export function ListTableView({
        * lead with one figure and a paragraph and need the least.
        */
       expandedRowHeightFor={expandedHeightFor}
+      /*
+       * The per-mode heights above are now a FLOOR, not a frame.
+       *
+       * They were both, and content that disagreed with them had nowhere to
+       * go: Research ran past its budget and was cut mid-paragraph with a
+       * blank gap after it, Position came in under and left the remainder as
+       * dead space before the next security. The row measures what it renders
+       * now, so a lens is as tall as it needs to be and `expandedHeightFor`
+       * only stops a thin one collapsing to a strip.
+       */
+      measureExpandedRows
       // The identity cell carries the company under the ticker, which the
       // shared heights were not sized for — at 44px the second line clipped.
       // `micro` keeps the default: it hides the company anyway.
