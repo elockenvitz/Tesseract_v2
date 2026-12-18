@@ -87,7 +87,23 @@ interface LayoutProps {
   never decoration: every pixel taken from the canvas is a bar the analyst
   cannot see.
 */
-const FULL_WIDTH_TAB_TYPES = ['trade-lab', 'trade-queue', 'trade-book', 'coverage', 'organization', 'templates', 'dashboard', 'dashboard-next', 'audit', 'lists', 'idea-generator', 'today', 'ideas', 'ideas-v2', 'research-v2', 'portfolio-v2', 'decisions-v2', 'charting']
+/*
+ * `'list'` is singular and deliberate, and it is NOT a duplicate of `'lists'`.
+ *
+ * `'lists'` is the index — the page that lists your lists. `'list'` is one
+ * list open as a workspace, which is the surface that now carries its own
+ * organisation pane. The index was made full-width long ago; the individual
+ * list never was, so the shared wrapper went on handing it 32px down each
+ * side and 24px top and bottom. That inset is what stopped the pane from
+ * reaching the left edge or the bottom of the workspace: it started 32px in
+ * and floated, which read as a component dropped into a padded page rather
+ * than a structural part of it.
+ *
+ * This is scoped to one tab type. Every other surface keeps the wrapper and
+ * its padding exactly as before; the Lists workspace now owns its own
+ * spacing, which it sets internally rather than inheriting.
+ */
+const FULL_WIDTH_TAB_TYPES = ['trade-lab', 'trade-queue', 'trade-book', 'coverage', 'organization', 'templates', 'dashboard', 'dashboard-next', 'audit', 'lists', 'list', 'idea-generator', 'today', 'ideas', 'ideas-v2', 'research-v2', 'portfolio-v2', 'decisions-v2', 'charting']
 
 export function Layout({
   children,

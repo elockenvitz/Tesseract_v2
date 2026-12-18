@@ -692,7 +692,17 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
       {!isMobileViewport && (
         <ListsPane activeListId={list.id} activeListName={displayList?.name ?? list.name} />
       )}
-      <div className="h-full flex flex-col flex-1 min-w-0">
+      {/*
+        * The workspace now sets its own spacing.
+        *
+        * Dropping the shared wrapper's padding is what lets the pane reach
+        * the left edge and the bottom, but it also means this column inherits
+        * no inset and no scrolling of its own. Both are restated here: 20px
+        * down each side so the title never sits against the pane's divider,
+        * 14px above it, and `overflow-auto` because the wrapper stopped
+        * scrolling for full-width tabs.
+        */}
+      <div className="h-full flex flex-col flex-1 min-w-0 overflow-auto px-5 pt-3.5 pb-4">
       <ListHeaderStrip
         list={displayList}
         onTitleClick={() => setBriefOpen(o => !o)}

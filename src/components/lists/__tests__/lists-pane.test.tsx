@@ -28,6 +28,7 @@ import userEvent from '@testing-library/user-event'
 const surfaces = vi.hoisted(() => ({
   myLists: [] as any[],
   sharedWithMe: [] as any[],
+  collaborative: [] as any[],
   favoriteSet: new Set<string>(),
   isLoading: false,
 }))
@@ -58,6 +59,7 @@ describe('ListsPane', () => {
   beforeEach(() => {
     surfaces.myLists = [list('a', 'Core Holdings'), list('b', 'Dividend Compounders')]
     surfaces.sharedWithMe = [list('c', 'Healthcare Coverage')]
+    surfaces.collaborative = [list('d', 'Semis Watch')]
     surfaces.favoriteSet = new Set<string>()
     surfaces.isLoading = false
     localStorage.clear()
@@ -79,6 +81,29 @@ describe('ListsPane', () => {
     // team or firm list scope, so the pane must not imply one.
     expect(screen.queryByText('Team lists')).not.toBeInTheDocument()
     expect(screen.queryByText('Firm lists')).not.toBeInTheDocument()
+  })
+
+  it('renders every bucket the hook returns, collaborative included', () => {
+    /*
+     * The hook splits lists THREE ways: collaborative by `list_type`
+     * whoever owns it, then the non-collaborative remainder by ownership.
+     * The pane first read only two of the three, so a collaborative list
+     * vanished. Staging has none -- all 19 rows are `mutual` -- so no
+     * fixture and no amount of clicking would have shown it.
+     */
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+
+    expect(screen.getByText('Semis Watch')).toBeInTheDocument()
+    expect(screen.getByText('Collaborative')).toBeInTheDocument()
+  })
+
+  it('does not fall back to "Showing now" for a list it already lists', () => {
+    // The fallback is for a list outside your buckets. A collaborative list
+    // is inside them, so naming it twice would be a bug.
+    render(<ListsPane activeListId="d" activeListName="Semis Watch" />)
+
+    expect(screen.queryByText('Showing now')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Semis Watch')).toHaveLength(1)
   })
 
   it('marks the list the workspace is showing, and only that one', () => {
@@ -198,5 +223,44 @@ describe('the pane stays below the global navigation', () => {
     expect(code).toContain("new CustomEvent('navigate-to-list'")
     // One dispatch site, so there is one thing to audit.
     expect(code.match(/dispatchEvent/g) || []).toHaveLength(1)
+  })
+})
+
+/*
+ * The workspace owns its own edges.
+ *
+ * The shared scrollport in Layout gives most tabs `px-3 py-4 sm:px-6 sm:py-6
+ * lg:px-8`. With that inset the pane started 32px from the left and stopped
+ * 24px short of the bottom, which is what made it read as a component
+ * dropped into a padded page rather than part of the workspace.
+ *
+ * `'list'` is singular and is NOT `'lists'`: the index page was made
+ * full-width long ago, the individual list workspace never was. The scope of
+ * this change is exactly one tab type, which is the thing worth pinning —
+ * widening it to every surface is a decision, not a refactor.
+ */
+describe('the Lists workspace renders full-width', () => {
+  const fullWidthList = () => {
+    const fs = require('fs') as typeof import('fs')
+    const path = require('path') as typeof import('path')
+    const src = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/Layout.tsx'), 'utf8')
+    const start = src.indexOf('const FULL_WIDTH_TAB_TYPES')
+    return src.slice(start, src.indexOf(']', start))
+  }
+
+  it('exempts the individual list tab from the padded scrollport', () => {
+    expect(fullWidthList()).toContain("'list'")
+  })
+
+  it('leaves padded surfaces padded', () => {
+    /*
+     * Non-vacuity in the direction that matters. A blanket change — dropping
+     * the wrapper's padding for everything — would also satisfy the check
+     * above, so this names surfaces that must NOT have been swept in.
+     */
+    const list = fullWidthList()
+    for (const stillPadded of ["'asset'", "'portfolio'", "'note'", "'theme'"]) {
+      expect(list).not.toContain(stillPadded)
+    }
   })
 })

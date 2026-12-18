@@ -3823,7 +3823,12 @@ export function AssetTableView({
                   key={virtualizerKey}
                   style={{
                     height: rowVirtualizer.getTotalSize() + (insertAboveRow !== null ? densityRowHeight : 0),
-                    minWidth: totalTableWidth,
+                    /* Match the header exactly. The header reserves 40px for
+                       the hidden-columns affordance and the body did not, so
+                       the two disagreed by 40px whenever any column was
+                       hidden -- which is why the header could scroll clear of
+                       the rows beneath it at the right-hand edge. */
+                    minWidth: totalTableWidth + (hiddenColumns.length > 0 ? 40 : 0),
                     position: 'relative'
                   }}>
                   {/* Inline Insert Row - renders when insert mode is active */}
@@ -3934,7 +3939,7 @@ export function AssetTableView({
                            */
                           className={clsx('flex items-center', isExpanded ? 'flex-shrink-0' : 'h-full')}
                           style={{
-                            minWidth: totalTableWidth + (canDragRows ? dragHandleWidth : 0),
+                            minWidth: totalTableWidth + (canDragRows ? dragHandleWidth : 0) + (hiddenColumns.length > 0 ? 40 : 0),
                             minHeight: densityRowHeight,
                             height: isExpanded ? densityRowHeight : undefined,
                           }}
@@ -4783,7 +4788,7 @@ export function AssetTableView({
                 </div>
 
                 {/* Grouped Rows */}
-                <div style={{ minWidth: totalTableWidth + (canDragGroupedRows ? dragHandleWidth : 0) }}>
+                <div style={{ minWidth: totalTableWidth + (canDragGroupedRows ? dragHandleWidth : 0) + (hiddenColumns.length > 0 ? 40 : 0) }}>
                 {groupedAssets.map(group => {
                   const isDropTarget = canDragGroupedRows && dropTargetGroupId === group.key && dragGroupSourceKey !== group.key
                   return (

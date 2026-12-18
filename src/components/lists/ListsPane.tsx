@@ -65,7 +65,15 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
   const [managerOpen, setManagerOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
 
-  const { myLists, sharedWithMe, favoriteSet, isLoading } = useListSurfaces('recent')
+  /*
+   * `collaborative` is the third bucket the hook returns and it must not be
+   * dropped. The split is: collaborative is `list_type === 'collaborative'`
+   * whoever owns it; `myLists` and `sharedWithMe` are the non-collaborative
+   * remainder, split on ownership. Reading only the latter two silently hid
+   * an entire class of list. Staging has none today — all 19 rows are
+   * `mutual` — which is exactly why this would have shipped unnoticed.
+   */
+  const { myLists, sharedWithMe, collaborative, favoriteSet, isLoading } = useListSurfaces('recent')
 
   useEffect(() => {
     try {
@@ -92,10 +100,11 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
 
     const mine = (myLists || []).filter(match)
     const shared = (sharedWithMe || []).filter(match)
+    const collab = (collaborative || []).filter(match)
 
     // A favourite is shown once, at the top, and not again in its own group.
     const isFav = (l: ListSurface) => favoriteSet?.has(l.id)
-    const favs = [...mine, ...shared].filter(isFav)
+    const favs = [...mine, ...collab, ...shared].filter(isFav)
     const favIds = new Set(favs.map(l => l.id))
 
     const base: Array<{
@@ -109,6 +118,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
     }> = [
       { key: 'fav', label: 'Favourites', icon: Star, lists: favs },
       { key: 'mine', label: 'My lists', icon: null, lists: mine.filter(l => !favIds.has(l.id)) },
+      { key: 'collab', label: 'Collaborative', icon: Users, lists: collab.filter(l => !favIds.has(l.id)) },
       { key: 'shared', label: 'Shared with me', icon: Users, lists: shared.filter(l => !favIds.has(l.id)) },
     ]
 
@@ -124,7 +134,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
      * screen, with no row highlighted anywhere. It gets its own section
      * rather than being filed under an ownership it does not have.
      */
-    const known = [...mine, ...shared].some(l => l.id === activeListId)
+    const known = [...mine, ...collab, ...shared].some(l => l.id === activeListId)
     if (!known && activeListId && activeListName && !needle) {
       base.unshift({
         key: 'current',
@@ -136,7 +146,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
     }
 
     return base.filter(g => g.lists.length > 0)
-  }, [myLists, sharedWithMe, favoriteSet, query, activeListId, activeListName])
+  }, [myLists, sharedWithMe, collaborative, favoriteSet, query, activeListId, activeListName])
 
   const totalShown = groups.reduce((n, g) => n + g.lists.length, 0)
 
@@ -159,7 +169,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
     return (
       <div
         data-testid="lists-pane-rail"
-        className="w-8 flex-shrink-0 border-r border-gray-900/[0.07] bg-gray-50/60 flex flex-col items-center pt-2 dark:border-white/[0.07] dark:bg-white/[0.02]"
+        className="w-8 flex-shrink-0 border-r border-gray-900/[0.08] bg-gray-50/70 flex flex-col items-center pt-3 dark:border-white/[0.07] dark:bg-white/[0.02]"
       >
         <button
           type="button"
@@ -179,12 +189,15 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
     <>
       <div
         data-testid="lists-pane"
-        className="w-[220px] flex-shrink-0 border-r border-gray-900/[0.07] bg-gray-50/60 flex flex-col min-h-0 dark:border-white/[0.07] dark:bg-white/[0.02]"
+        className="w-[220px] flex-shrink-0 border-r border-gray-900/[0.08] bg-gray-50/70 flex flex-col min-h-0 dark:border-white/[0.07] dark:bg-white/[0.02]"
       >
         {/* Header: the pane's own name and its collapse control. The list's
-            identity is not repeated here — that is the list header's job. */}
-        <div className="flex items-center justify-between gap-1 px-2.5 pt-2 pb-1.5">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-500 dark:text-gray-400">
+            identity is not repeated here — that is the list header's job.
+            One 12px gutter runs the length of the pane, so the heading, the
+            search field, the section labels and the list names all start on
+            the same vertical line. */}
+        <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-2">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-gray-500 dark:text-gray-400">
             Lists
           </span>
           <button
@@ -199,7 +212,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
           </button>
         </div>
 
-        <div className="px-2.5 pb-2">
+        <div className="px-3 pb-2.5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
             <input
@@ -230,24 +243,24 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-1.5 pb-1">
+        <div className="flex-1 min-h-0 overflow-y-auto px-1 pb-1">
           {isLoading && (
-            <div className="px-1.5 py-2 text-[11px] text-gray-400">Loading lists…</div>
+            <div className="px-2 py-2 text-[11px] text-gray-400">Loading lists…</div>
           )}
 
           {/* A search that finds nothing says so, rather than showing an
               empty pane that looks like a failure to load. */}
           {!isLoading && totalShown === 0 && (
-            <div className="px-1.5 py-2 text-[11px] text-gray-500 dark:text-gray-400">
+            <div className="px-2 py-2 text-[11px] text-gray-500 dark:text-gray-400">
               {query ? `No list matches “${query}”.` : 'No lists yet.'}
             </div>
           )}
 
           {groups.map(group => (
             <div key={group.key} className="mb-1.5">
-              <div className="flex items-center gap-1 px-1.5 pt-1.5 pb-1">
+              <div className="flex items-center gap-1 px-2 pt-2 pb-1">
                 {group.icon && <group.icon className="h-2.5 w-2.5 text-gray-400" />}
-                <span className="text-[9.5px] font-semibold uppercase tracking-[0.07em] text-gray-400 dark:text-gray-500">
+                <span className="text-[9.5px] font-semibold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">
                   {group.label}
                 </span>
               </div>
@@ -261,10 +274,17 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
                     aria-current={active ? 'true' : undefined}
                     title={active ? `${list.name} — showing now` : `Open ${list.name}`}
                     className={clsx(
-                      'group flex w-full items-center gap-1.5 rounded-[5px] px-1.5 py-[6px] text-left text-[12px] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500',
+                      /* 34px rows, as the prototype has them: tall enough to
+                         scan a name without the pane turning into a wall of
+                         text, and a comfortable pointer target. */
+                      'group flex w-full items-center gap-2 rounded-[5px] px-2 py-[7px] text-left text-[12px] leading-[1.25] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500',
                       active
-                        ? 'bg-blue-50 font-semibold text-blue-800 dark:bg-blue-500/15 dark:text-blue-200'
-                        : 'text-gray-700 hover:bg-gray-900/[0.045] dark:text-gray-300 dark:hover:bg-white/[0.06]'
+                        /* Restrained: a tinted ground and a weight shift, no
+                           border and no bar. The prototype's #e9eefb/#2449a9
+                           at 650, which reads as selected rather than as a
+                           second kind of button. */
+                        ? 'bg-[#e9eefb] font-semibold text-[#2449a9] dark:bg-blue-500/15 dark:text-blue-200'
+                        : 'text-[#4c5b70] hover:bg-gray-900/[0.05] hover:text-gray-900 dark:text-gray-300 dark:hover:bg-white/[0.06]'
                     )}
                   >
                     {/* The list's own colour, where it has one. A dot, not a
@@ -297,12 +317,12 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
 
         {/* Creation and bulk list management are not reimplemented here. This
             opens the manager the application already has. */}
-        <div className="border-t border-gray-900/[0.06] px-1.5 py-1.5 dark:border-white/[0.07]">
+        <div className="border-t border-gray-900/[0.07] px-1 py-1.5 dark:border-white/[0.07]">
           <button
             type="button"
             onClick={() => setManagerOpen(true)}
             title="Create or manage lists"
-            className="flex w-full items-center gap-1.5 rounded-[5px] px-1.5 py-[6px] text-[12px] text-gray-600 hover:bg-gray-900/[0.045] hover:text-gray-900 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
+            className="flex w-full items-center gap-2 rounded-[5px] px-2 py-[7px] text-[12px] text-[#4c5b70] hover:bg-gray-900/[0.05] hover:text-gray-900 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
           >
             <Plus className="h-3.5 w-3.5" />
             New list
