@@ -18,21 +18,26 @@
  * change a record; the decision and approval paths are unchanged and still
  * run through their own confirmations.
  *
- * ── A known limitation, deliberately not worked around ──
+ * ── The empty composer, and why it is no longer empty ──
  *
- * Opened from a Lists tab, the pane binds the asset and the book as context
- * chips but the composer stays EMPTY: `resolveEvent` drops the event, and
- * with it the seed, unless the target's subject agrees with the active tab's
- * subject. On a Lists tab that subject is the list, not the security, so an
- * asset-scoped event never resolves.
+ * These prompts used to arrive nowhere. Opened from a Lists tab the pane
+ * bound the asset and the book as context chips and the composer stayed
+ * EMPTY, because `resolveEvent` dropped the event -- and with it the seed --
+ * unless the target's subject agreed with the active tab's. On a Lists tab
+ * that subject is the LIST, not the security, so an asset-scoped event could
+ * never resolve.
  *
- * That rule exists to stop one asset's issue being announced over a
- * different asset's thread, and `subjectsAgree` is pinned by its own tests.
- * Relaxing it would change every surface that opens the pane, so it is left
- * alone and the shortfall is reported rather than patched around here. What
- * does work from Lists is the part that matters most for correctness: the
- * right security and the right portfolio arrive attached, verified in the
- * running app, and no provider call is made until the reader sends.
+ * The rule was guarding something real: one asset's issue must not be
+ * announced over a different asset's thread. But a list is not a competing
+ * asset, and the guard was treating "different kind of surface" as
+ * "disagreement". `resolveEvent` now compares only same-kind subjects, so a
+ * different asset still silences the event and a list, portfolio or dashboard
+ * does not. `subjectsAgree` itself is unchanged and still governs its other
+ * caller; see the note on `resolveEvent` in `lib/ai/active-context.ts`.
+ *
+ * What was already true stays true: the right security and the right
+ * portfolio arrive attached, and no provider call is made until the reader
+ * sends.
  */
 import type { ListRowMode } from '../../components/lists/listRowModes'
 
