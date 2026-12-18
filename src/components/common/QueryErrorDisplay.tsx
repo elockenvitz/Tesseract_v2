@@ -5,7 +5,6 @@
  * Provides a consistent error UI across all data fetching operations.
  */
 
-import React from 'react'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { Button } from '../ui/Button'
 

@@ -1,4 +1,3 @@
-import React from 'react'
 import { Play, Pause, CheckCircle, RotateCcw, UserPlus, XCircle } from 'lucide-react'
 import { Button } from '../ui/Button'
 

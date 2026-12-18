@@ -5,7 +5,7 @@
  * Only renders items that are visible in the viewport.
  */
 
-import React, { useRef, ReactElement } from 'react'
+import { useRef, type ReactElement } from 'react'
 import { useVirtualizer, VirtualizerOptions } from '@tanstack/react-virtual'
 
 interface VirtualListProps<T> {

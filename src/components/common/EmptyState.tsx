@@ -5,7 +5,7 @@
  * Improves UX when lists or views have no data.
  */
 
-import React, { ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { LucideIcon } from 'lucide-react'
 import { Button } from '../ui/Button'
 
