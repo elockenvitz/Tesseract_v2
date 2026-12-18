@@ -133,7 +133,16 @@ export function AssetWorkspaceHeader({
         <div className="relative flex min-w-0 gap-3">
           {/* The mark sits OUTSIDE the text column so the two text rows align
               to each other rather than each indenting past the logo. */}
-          <CompanyMark symbol={asset.symbol} name={asset.company_name} size="lg" className="mt-0.5" />
+          <CompanyMark
+            symbol={asset.symbol}
+            name={asset.company_name}
+            /* Initials, not the ticker: the ticker is already the 2xl bold
+               control immediately to the right, and a coloured square
+               reading NVDA beside the word NVDA states it twice. */
+            prefer="name"
+            size="lg"
+            className="mt-0.5"
+          />
 
           <div className="flex flex-col min-w-0">
             <div className="flex items-baseline gap-3 flex-wrap">
