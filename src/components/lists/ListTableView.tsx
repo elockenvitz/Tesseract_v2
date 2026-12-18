@@ -137,7 +137,19 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
       <div
         role="tablist"
         aria-label="List view"
-        className="inline-flex gap-[2px] rounded-lg bg-gray-900/[0.055] p-[2.5px] dark:bg-black/30"
+        /*
+         * Three working modes, not three display settings.
+         *
+         * The feedback was that these read as a small toggle. They were:
+         * 12px/9.5px type in a 3px-tall pill, the same chrome a density
+         * picker gets. But the mode decides what every column in the table
+         * MEANS -- Monitor shows what moved, Research what we think, Decide
+         * what is owed -- so it is the most consequential control on the
+         * surface and should look like it. Larger target, larger type, a
+         * real card for the active one. Still a segmented control, so the
+         * three stay visibly alternatives rather than becoming a nav.
+         */
+        className="inline-flex gap-[3px] rounded-[9px] bg-gray-900/[0.055] p-[3px] dark:bg-black/30"
         onKeyDown={e => {
           if (e.key === 'ArrowRight') { e.preventDefault(); move(1) }
           if (e.key === 'ArrowLeft') { e.preventDefault(); move(-1) }
@@ -160,7 +172,7 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
               tabIndex={on ? 0 : -1}
               onClick={() => onChange(v.id)}
               className={clsx(
-                'rounded-md px-3 py-[3px] text-left leading-[1.15] transition-colors duration-100',
+                'rounded-[7px] px-3.5 py-[6px] text-left leading-[1.2] transition-colors duration-100',
                 /*
                  * The selected mode carries COLOUR, not just a lighter
                  * background. A white pill on a grey track is a weak signal
@@ -174,9 +186,9 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
                   : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100',
               )}
             >
-              <span className="block text-[12px] font-semibold tracking-[-0.005em]">{v.label}</span>
+              <span className="block text-[13px] font-semibold tracking-[-0.01em]">{v.label}</span>
               <span className={clsx(
-                'block text-[9.5px]',
+                'block text-[10px] leading-[1.3]',
                 on ? 'text-blue-600/80 dark:text-blue-300/70' : 'text-gray-400 dark:text-gray-500',
               )}>{v.hint}</span>
             </button>

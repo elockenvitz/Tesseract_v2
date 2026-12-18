@@ -702,7 +702,21 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
         * 14px above it, and `overflow-auto` because the wrapper stopped
         * scrolling for full-width tabs.
         */}
-      <div className="h-full flex flex-col flex-1 min-w-0 overflow-auto px-5 pt-3.5 pb-4">
+      {/*
+        * `lists-workspace` carries the page tint for the WHOLE column.
+        *
+        * The tint first went on `.lists-surface`, which wraps only the table,
+        * and the result was a 307px grey band with the title, the mode
+        * switcher and the summary floating on white above it -- two planes
+        * that disagreed, which looked worse than no tint at all. The
+        * prototype tints the page and puts a white card on it, so the tint
+        * belongs to the column and the card belongs to the table.
+        *
+        * The class does nothing but set a background; all layout stays in the
+        * utilities beside it, and it is scoped to this file's stylesheet so
+        * no other workspace changes.
+        */}
+      <div className="lists-workspace h-full flex flex-col flex-1 min-w-0 overflow-auto px-5 pt-3.5 pb-4">
       <ListHeaderStrip
         list={displayList}
         onTitleClick={() => setBriefOpen(o => !o)}

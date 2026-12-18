@@ -212,8 +212,32 @@ export function ListHeaderStrip({
           </button>
         )}
 
+        {/*
+          * Named, because an icon is not a name.
+          *
+          * The only content was a glyph and, sometimes, a bare number, so a
+          * screen reader announced this as "button" or as "button 3" -- the
+          * one control that changes who can see the list. The count goes into
+          * the label too, since "Share - 3 collaborators" is the useful
+          * announcement, not "3".
+          *
+          * The comment sits ABOVE the guard, not inside it: `&& (` takes a
+          * single element, and a comment beside the element is a second
+          * child. That is a documented recurring break in this codebase and
+          * it broke this build once already.
+          */}
         {permissions.canManageCollaborators && (
-          <Button variant="outline" size="sm" onClick={onShare}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onShare}
+            aria-label={collaborators.length > 0
+              ? `Share this list — ${collaborators.length} collaborator${collaborators.length === 1 ? '' : 's'}`
+              : 'Share this list'}
+            title={collaborators.length > 0
+              ? `Share this list — ${collaborators.length} collaborator${collaborators.length === 1 ? '' : 's'}`
+              : 'Share this list'}
+          >
             <Share2 className="h-3.5 w-3.5" />
             {collaborators.length > 0 && <span className="ml-1">{collaborators.length}</span>}
           </Button>
