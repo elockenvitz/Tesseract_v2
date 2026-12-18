@@ -5,7 +5,7 @@
  * "micro" is a hidden power-user mode (mapped to Ultra in the UI).
  */
 
-import React, { useState, useContext, useEffect, useRef } from 'react'
+import { useState, useContext, useEffect, useRef } from 'react'
 import { Rows3, ChevronDown, Check } from 'lucide-react'
 import { DensityMode, TableContext } from '../../contexts/TableContext'
 import { clsx } from 'clsx'

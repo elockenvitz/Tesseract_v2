@@ -102,7 +102,15 @@ export function ListDestinationDialog({
 
       if (toInsert.length > 0) {
         const { error } = await supabase.from('asset_list_items').insert(
-          toInsert.map(i => ({ list_id: targetId, asset_id: i.assetId, added_by: user?.id })),
+          /*
+           * Cast for the same reason as SaveAsListButton: the `Database`
+           * type does not satisfy supabase-js's schema constraint, so every
+           * Insert resolves to `never` repo-wide. The payload is written
+           * against the real `asset_list_items` Insert type.
+           */
+          toInsert.map(i => ({
+            list_id: targetId, asset_id: i.assetId, added_by: user?.id,
+          })) as never,
         )
         if (error) throw error
       }

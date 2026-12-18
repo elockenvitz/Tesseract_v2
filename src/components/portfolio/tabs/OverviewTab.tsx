@@ -408,9 +408,18 @@ export function OverviewTab({
       {/* ─── KPI STRIP ─────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-px bg-gray-200 rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700">
 
-        {/* NAV */}
-        <div className="bg-white px-3.5 py-2 dark:bg-gray-800">
-          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider leading-none">NAV</p>
+        {/*
+          * Same correction as the Positions header: this is market value,
+          * not net asset value. No liabilities, accruals or fees are
+          * modelled anywhere in the book, so the NAV label was a claim the
+          * data could not support. The two surfaces now agree on both the
+          * figure and what it is called.
+          */}
+        <div
+          className="bg-white px-3.5 py-2 dark:bg-gray-800"
+          title="Market value of all positions, with cash at par. Not net asset value: liabilities, accruals and fees are not modelled."
+        >
+          <p className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider leading-none">Mkt Value</p>
           <p className="text-[17px] font-semibold text-gray-900 mt-1 tabular-nums leading-none dark:text-white">
             {fmtCcy(totalValue, { compact: true })}
           </p>

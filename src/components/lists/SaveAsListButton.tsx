@@ -20,6 +20,27 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ListPlus, Loader2, X } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
+
+/*
+ * Why these two inserts are cast.
+ *
+ * `src/types/database.ts` DOES describe `asset_lists` and `asset_list_items`
+ * correctly -- Row, Insert and Update are all there and all accurate. But the
+ * `Database` interface does not satisfy supabase-js's `GenericSchema`
+ * constraint, so the client's generic degrades and EVERY table's Insert type
+ * resolves to `never`. `AddToListButton` carries the same eight errors for
+ * the same reason, as does most of the write path.
+ *
+ * That is a repo-wide defect with its own entry in the backlog, not something
+ * to fix from inside a feature. The payloads below are written against the
+ * real `Insert` types and checked by eye against them; the cast admits that
+ * the generic is broken rather than claiming the payload is unknown.
+ *
+ * When the `Database` type is repaired, delete these two casts FIRST -- they
+ * are the only thing hiding whether these payloads are right.
+ */
+type ListInsert = { name: string; created_by?: string; list_type?: string; description?: string }
+type ItemInsert = { list_id: string; asset_id: string; added_by?: string }
 import { useAuth } from '../../hooks/useAuth'
 
 interface Props {
@@ -50,22 +71,25 @@ export function SaveAsListButton({ assetIds, totalCount, className }: Props) {
           created_by: user?.id,
           list_type: 'mutual',
           description: `Saved from Assets — ${assetIds.length} of ${totalCount} securities.`,
-        })
+        } satisfies ListInsert as never)
         .select('id, name')
         .single()
       if (error) throw error
 
+      const listRow = list as { id: string; name: string }
       const { error: itemsError } = await supabase.from('asset_list_items').insert(
-        assetIds.map(id => ({ list_id: list.id, asset_id: id, added_by: user?.id })),
+        assetIds.map(id => ({
+          list_id: listRow.id, asset_id: id, added_by: user?.id,
+        } satisfies ItemInsert)) as never,
       )
       /*
        * The list exists but is empty if this fails. Say so rather than
        * reporting success -- a list that silently lost its contents is worse
        * than a visible error, because the reader would not go back and check.
        */
-      if (itemsError) throw new Error(`"${list.name}" was created but the securities could not be added: ${itemsError.message}`)
+      if (itemsError) throw new Error(`"${listRow.name}" was created but the securities could not be added: ${itemsError.message}`)
 
-      return { name: list.name, count: assetIds.length }
+      return { name: listRow.name, count: assetIds.length }
     },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['asset-lists'] })

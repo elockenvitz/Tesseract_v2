@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react'
+import { useState, useRef } from 'react'
 import { Circle, Check } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useListStatuses } from '../../hooks/lists/useListStatuses'

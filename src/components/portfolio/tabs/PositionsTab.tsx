@@ -248,6 +248,7 @@ export function PositionsTab({
   portfolioId,
   holdings,
   sortedHoldings,
+  totalValue,
   bookPositions,
   sortColumn,
   sortDirection,
@@ -589,8 +590,25 @@ export function PositionsTab({
           * first. This is the use the prop's own comment reserved.
           */}
         {totalValue > 0 && (
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] font-medium text-gray-400 uppercase tracking-wider">NAV</span>
+          /*
+            * "MKT VALUE", not "NAV".
+            *
+            * `totalValue` is the sum of the positions' market values with
+            * cash held at par. Net asset value is assets MINUS liabilities,
+            * and this model carries no liabilities at all -- no financing,
+            * no accruals, no fees, no payables. On an unlevered long book
+            * the two happen to coincide; on anything else they do not, and
+            * this one describes itself as a long/short book.
+            *
+            * Calling it NAV would be a claim about the book's liabilities
+            * that the data cannot support, so it says what it actually is
+            * and the title says what it excludes.
+            */
+          <div
+            className="flex items-center gap-1.5 shrink-0"
+            title="Market value of all positions, with cash at par. Not net asset value: liabilities, accruals and fees are not modelled."
+          >
+            <span className="text-[10px] font-medium text-gray-400 uppercase tracking-wider">Mkt Value</span>
             <span className="text-[11px] font-semibold tabular-nums text-gray-900 dark:text-white">
               {fmtNav(totalValue)}
             </span>
@@ -815,7 +833,35 @@ export function PositionsTab({
                             className="!h-4 !w-4"
                           />
                           <div className="min-w-0">
-                            <div className="text-[13px] font-bold text-gray-900 tracking-wide leading-tight dark:text-white">{row.symbol}</div>
+                            {/*
+                              * The ticker is the route to the security.
+                              *
+                              * Portfolio had exactly one way to reach an
+                              * asset page: select a cell, wait for the
+                              * inspector row to open, then click a link
+                              * labelled "Open". Two interactions deep and
+                              * named after nothing in particular. A PM
+                              * looking at a position and wanting the case
+                              * behind it had no obvious way through.
+                              *
+                              * Same gesture as Lists and All Assets: the
+                              * name of the security takes you to the
+                              * security. Falls back to plain text when no
+                              * navigation handler is wired, rather than
+                              * rendering a button that goes nowhere.
+                              */}
+                            {onNavigate ? (
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); navigateToAsset(row.holding) }}
+                                title={`Open the ${row.symbol} asset page`}
+                                className="text-[13px] font-bold text-gray-900 tracking-wide leading-tight dark:text-white rounded hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                              >
+                                {row.symbol}
+                              </button>
+                            ) : (
+                              <div className="text-[13px] font-bold text-gray-900 tracking-wide leading-tight dark:text-white">{row.symbol}</div>
+                            )}
                             {/* Named rather than merely absent from the
                                 total: a holding that silently contributes 0
                                 is indistinguishable from one worth nothing. */}
@@ -853,8 +899,42 @@ export function PositionsTab({
                         )}
                       </td>
                       {/* Price */}
-                      <td className={`px-3 py-2 whitespace-nowrap text-right ${cellCls(ri, 3)}`} onClick={() => handleCellClick(row.holding.asset_id, 3)}>
-                        <span className="text-[13px] text-gray-900 tabular-nums dark:text-white">${(q?.price ?? row.price).toFixed(2)}</span>
+                      <td
+                        title={`Valuation mark: the price this position is marked at, and the one behind its market value, P&L and weight. The asset page may show a later live quote.`}
+                        className={`px-3 py-2 whitespace-nowrap text-right ${cellCls(ri, 3)}`} onClick={() => handleCellClick(row.holding.asset_id, 3)}>
+                        {/*
+                          * The price SHOWN must be the price USED.
+                          *
+                          * This rendered `q?.price ?? row.price` -- the live
+                          * quote when one had arrived -- while market value,
+                          * unrealised P&L, return and weight all came from
+                          * `row.price`, the resolved mark out of `buildBook`.
+                          * Two different marks for one position, one of them
+                          * on screen and the other behind every figure beside
+                          * it.
+                          *
+                          * Measured on Brightwater, 2026-12-18: every holding
+                          * read high, and none of the rows reconciled.
+                          *
+                          *   AAPL  shown 337.47  used 328.99   $469,235
+                          *   AMZN  shown 265.80  used 260.22   $359,262
+                          *   GOOGL shown 282.12  used 277.59   $273,542
+                          *   MSFT  shown 448.16  used 442.94   $266,987
+                          *   AVGO  shown 389.35  used 383.61   $183,922
+                          *                            top five  $1,552,949
+                          *
+                          * A PM checking shares x price against market value
+                          * found it wrong on every line. Now `shares x price
+                          * === marketValue` holds on screen because it holds
+                          * in `buildBook`, by construction.
+                          *
+                          * The quote is NOT discarded -- TODAY P&L is exactly
+                          * the column that should carry the intraday move,
+                          * and it still does. What changed is that the
+                          * position's valuation no longer silently mixes two
+                          * as-of times.
+                          */}
+                        <span className="text-[13px] text-gray-900 tabular-nums dark:text-white">${row.price.toFixed(2)}</span>
                       </td>
                       {/* Unrealized P&L */}
                       <td className={`px-3 py-2 whitespace-nowrap text-right ${cellCls(ri, 4)}`} onClick={() => handleCellClick(row.holding.asset_id, 4)}>
