@@ -149,6 +149,10 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
               key={v.id}
               role="tab"
               aria-selected={on}
+              /* Named explicitly. The two spans concatenate to "Monitorwhat
+                 moved" with no separator, which is what a screen reader
+                 announces for the surface's primary control. */
+              aria-label={`${v.label} — ${v.hint}`}
               // Only the active tab is in the tab order; the arrows move
               // between them. That is the tablist contract, and it stops a
               // three-stop detour on the way to the table.
@@ -156,15 +160,23 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
               onClick={() => onChange(v.id)}
               className={clsx(
                 'rounded-md px-3.5 py-[5px] text-left leading-tight transition-colors duration-100',
+                /*
+                 * The selected mode carries COLOUR, not just a lighter
+                 * background. A white pill on a grey track is a weak signal
+                 * for the control that decides what every column means, and
+                 * at a glance across the room it reads as "nothing is
+                 * selected". The ring holds the pill's edge against the
+                 * track so the shape stays legible in dark mode too.
+                 */
                 on
-                  ? 'bg-white text-gray-900 shadow-[0_1px_2px_rgba(15,23,42,0.12)] dark:bg-gray-700 dark:text-white'
+                  ? 'bg-white text-blue-700 ring-1 ring-blue-600/20 shadow-[0_1px_3px_rgba(15,23,42,0.14)] dark:bg-gray-700 dark:text-blue-300 dark:ring-blue-400/25'
                   : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100',
               )}
             >
               <span className="block text-[12px] font-semibold tracking-[-0.005em]">{v.label}</span>
               <span className={clsx(
                 'block text-[9.5px]',
-                on ? 'text-gray-500 dark:text-gray-400' : 'text-gray-400 dark:text-gray-500',
+                on ? 'text-blue-600/80 dark:text-blue-300/70' : 'text-gray-400 dark:text-gray-500',
               )}>{v.hint}</span>
             </button>
           )

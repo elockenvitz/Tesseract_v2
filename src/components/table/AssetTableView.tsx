@@ -257,6 +257,16 @@ interface AssetTableViewProps {
    * resurrect one the product has removed. See `columnPersistence`.
    */
   columnForcedHidden?: ReadonlySet<string>
+  /**
+   * Show the toolbar's priority / sector / coverage filter.
+   *
+   * Off by default, and off on Lists deliberately: that surface has its own
+   * Filter control for list attention state, and the two sat 200px apart in
+   * the same toolbar both labelled "Filter", which is worse than the problem
+   * this button was added to solve. All Assets has no other filter, which is
+   * where it belongs.
+   */
+  showFilterControl?: boolean
   onAssetSelect?: (asset: any) => void
   hideViewModes?: boolean
   extraColumns?: ColumnConfig[]
@@ -528,6 +538,7 @@ export function AssetTableView({
   isLoading = false,
   onVisibleCountChange,
   columnForcedHidden,
+  showFilterControl = false,
   onAssetSelect,
   hideViewModes = false,
   extraColumns = [],
@@ -2937,7 +2948,7 @@ export function AssetTableView({
           {viewMode === 'table' && <div className="h-4 w-px bg-gray-200 mx-1" />}
 
           {/* Filter — the toolbar's door onto the filters that already existed */}
-          {viewMode === 'table' && (
+          {showFilterControl && viewMode === 'table' && (
             <div className="relative" ref={filterMenuRef}>
               <button
                 onClick={() => setShowFilterMenu(!showFilterMenu)}
@@ -3941,6 +3952,13 @@ export function AssetTableView({
                                         <button
                                           onMouseDown={(e) => e.preventDefault()}
                                           onClick={(e) => { e.stopPropagation(); toggleRowExpansion(asset.id) }}
+                                          /* Named and state-bearing. This is the only way into the
+                                             contextual panel, and it was an unlabelled icon: nothing
+                                             told a reader it existed, what it opened, or whether it
+                                             was already open. */
+                                          aria-expanded={isExpanded}
+                                          aria-label={`${isExpanded ? 'Hide' : 'Show'} details for ${asset.symbol ?? 'this security'}`}
+                                          title={`${isExpanded ? 'Hide' : 'Show'} details`}
                                           className="p-1 rounded hover:bg-gray-100 transition-colors dark:hover:bg-gray-700"
                                         >
                                           <ChevronRight className={clsx('h-3.5 w-3.5 text-gray-400 transition-transform duration-150', isExpanded && 'rotate-90')} />
@@ -4900,6 +4918,13 @@ export function AssetTableView({
                                               <button
                                                 onMouseDown={(e) => e.preventDefault()}
                                                 onClick={(e) => { e.stopPropagation(); toggleRowExpansion(asset.id) }}
+                                                /* Named and state-bearing. This is the only way into the
+                                                   contextual panel, and it was an unlabelled icon: nothing
+                                                   told a reader it existed, what it opened, or whether it
+                                                   was already open. */
+                                                aria-expanded={isExpanded}
+                                                aria-label={`${isExpanded ? 'Hide' : 'Show'} details for ${asset.symbol ?? 'this security'}`}
+                                                title={`${isExpanded ? 'Hide' : 'Show'} details`}
                                                 className="p-1 rounded hover:bg-gray-100 transition-colors dark:hover:bg-gray-700"
                                               >
                                                 <ChevronRight className={clsx('h-3.5 w-3.5 text-gray-400 transition-transform duration-150', isExpanded && 'rotate-90')} />

@@ -290,6 +290,8 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
           assets={assets || []}
           isLoading={isLoading}
           onVisibleCountChange={handleVisibleCountChange}
+          /* All Assets has no other filter, so the toolbar carries it. */
+          showFilterControl
           onAssetSelect={onAssetSelect}
           extraColumns={extraColumns}
           renderExtraCell={renderExtraCell}

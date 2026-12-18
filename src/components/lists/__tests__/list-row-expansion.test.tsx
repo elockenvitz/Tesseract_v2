@@ -1472,3 +1472,46 @@ describe('the height contract', () => {
     expect(cls).not.toMatch(/transition-\[height\]|animate-height|transition-all/)
   })
 })
+
+/**
+ * The section that says something is waiting on you must be reachable.
+ *
+ * "What is owed" named the outstanding decision -- "A decision is outstanding
+ * — ADD · Exploring" -- and contained no button and no link. Of the three
+ * Overview columns it was the only one with nothing to click, which is the
+ * wrong one: belief and history are things to read, and what is owed is a
+ * thing to act on. Work already holds the recommendation, its stage and its
+ * evidence, so the fix is a door, not a new surface.
+ */
+describe('what is owed is a door, not a label', () => {
+  it('offers the decision when one is outstanding', async () => {
+    /* From the ticker, so the panel opens on Overview where the bands are. */
+    openFrom('ticker', {
+      signal: {
+        ...EMPTY_SIGNAL,
+        work: { tier: 'decision', label: 'ADD · Recommendation ready', count: 0, secondary: null },
+        idea: {
+          id: 'i1', direction: 'buy', stage: 'ready_for_decision', portfolioName: 'Growth',
+          proposedWeight: null, rationale: null, authorName: 'D. Liu',
+          createdAt: '2026-09-01T00:00:00Z', conviction: 'medium',
+        },
+      },
+    })
+    const body = screen.getByTestId('overview-bands')
+    const door = within(body).getByRole('button', { name: /Open the decision/ })
+    await userEvent.click(door)
+    // Landing on Work is the whole point: naming the destination is not
+    // the same as arriving at it.
+    expect(screen.getByRole('tab', { name: 'Work' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('offers no door when nothing is outstanding', () => {
+    /* An empty state does not need an action, and an action that leads to an
+       empty Work tab is worse than no action. */
+    hooks.workspace.sections = [section('thesis', 'A view.')]
+    renderRow()
+    const body = screen.getByTestId('overview-bands')
+    expect(within(body).getByText('Nothing outstanding.')).toBeInTheDocument()
+    expect(within(body).queryByRole('button', { name: /Open the (decision|work)/ })).toBeNull()
+  })
+})

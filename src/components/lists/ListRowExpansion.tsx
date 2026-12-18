@@ -1047,6 +1047,8 @@ export function ListRowExpansion({
                 closes={signal?.closes ?? null}
                 // Overview's thumbnail is the door to the real chart.
                 onOpenMarket={() => setMode('market')}
+                // And "What is owed" is the door to the work it names.
+                onOpenWork={availableModes.includes('work') ? () => setMode('work') : undefined}
                 weightPct={weightPct} shares={primaryPosition?.shares ?? null}
                 bookName={primaryPosition?.portfolioName ?? signal?.bookName}
                 proposedWeightPct={signal?.idea?.proposedWeight ?? null}

@@ -784,6 +784,17 @@ export function OverviewMode(p: {
    * entry to the mode that can be. Absent on callers with no mode switcher.
    */
   onOpenMarket?: () => void
+  /**
+   * Switch to Work mode.
+   *
+   * "What is owed" NAMED the outstanding decision and offered no way to reach
+   * it -- the section that tells a reader something is waiting on them was
+   * the one place in the panel with nothing to click. Work is where the
+   * recommendation, its stage and its evidence already live, so the heading
+   * becomes the door to them, exactly as the price thumbnail is the door to
+   * Market. Absent on callers with no mode switcher.
+   */
+  onOpenWork?: () => void
   /** The live idea's proposed weight, where one exists. A stored field. */
   proposedWeightPct?: number | null
   /** `workStateFor`'s own words, so Overview names the work as the row does. */
@@ -924,6 +935,22 @@ export function OverviewMode(p: {
                 <span className="font-medium text-gray-700 dark:text-gray-200">{p.ideaLabel}</span>
               ) : (
                 <Quiet>Nothing outstanding.</Quiet>
+              )}
+              {/*
+                * The way through to the work itself.
+                *
+                * Only when there IS something owed -- an empty state does not
+                * need a door -- and only when the caller has a mode switcher
+                * to drive.
+                */}
+              {p.onOpenWork && (p.awaitingDecision || p.workLabel || p.ideaLabel) && (
+                <button
+                  type="button"
+                  onClick={p.onOpenWork}
+                  className="self-start rounded text-[11.5px] font-medium text-blue-600 underline-offset-2 hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:text-blue-400"
+                >
+                  {p.awaitingDecision ? 'Open the decision' : 'Open the work'}
+                </button>
               )}
               {p.workSecondary && (
                 <span className="text-gray-500 dark:text-gray-400">{p.workSecondary}</span>
