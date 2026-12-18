@@ -561,7 +561,12 @@ export function ExpansionShell({
   onOpenAssetPage?: () => void
 }) {
   return (
-    <div className="h-full min-h-0 flex flex-col px-6 pt-3.5 pb-3.5">
+    /*
+      * Tightened from pt-3.5/pb-3.5 and px-6. On a 260px panel the shell was
+      * spending 28px of vertical padding before anything was drawn; the
+      * reader came here for the content, not the margin.
+      */
+    <div className="h-full min-h-0 flex flex-col px-5 pt-2.5 pb-3">
       {/* ── Identity, state, navigation ──────────────────────────────── */}
       <header className="flex-shrink-0 flex items-start justify-between gap-6 pb-3">
         <div className="min-w-0 flex items-baseline gap-2.5">
@@ -687,9 +692,14 @@ export function ExpansionShell({
           {lead}
         </div>
       )}
-      {lead && <div className="h-3 flex-shrink-0" />}
-
-      <div className="flex-1 min-h-0">{children}</div>
+      {/*
+        * The gap belongs to the body, not to an element of its own.
+        *
+        * This was `<div className="h-3" />` -- a spacer with no content,
+        * costing 12px of a 260px panel where 43% was already chrome. Padding
+        * on the body does the same job and takes no row of its own.
+        */}
+      <div className={clsx('flex-1 min-h-0', lead && 'pt-2.5')}>{children}</div>
 
       {action && <div className="flex-shrink-0 pt-3">{action}</div>}
     </div>
