@@ -167,3 +167,74 @@ allowance renews with:
 
 **Not in this item, deliberately:** expanding the universe beyond the 25
 large caps in `scripts/logos/universe.json`.
+
+---
+
+## 5. Consolidated release gates
+
+Run these together, in this order, before the December 22 release. Each one
+exists because something got past the gates that preceded it.
+
+### 5.1 Typecheck
+```
+npx tsc --noEmit -p tsconfig.json
+```
+Expect `0 errors`. **This is necessary and NOT sufficient** — see 5.2.
+
+### 5.2 Production build  *(added 2026-12-18)*
+```
+npm run build
+```
+Expect exit 0 and `✓ built`.
+
+**Why this is a separate gate.** Four runtime-breaking defects shipped past a
+green typecheck in the week to 2026-12-18:
+
+| Defect | What typecheck said |
+|---|---|
+| `import { CompanyMark }` inserted inside an existing multi-line import, splitting it | 0 errors |
+| `{/* … */}` in JSX **attribute** position (All Assets bundle) | 0 errors |
+| `{/* … */}` where JSX allows no expression container (Lists toolbar) | 0 errors |
+| `sig?.bookId` reading a field that does not exist, through an `any` | 0 errors |
+
+The first three are parse errors that `tsc` tolerates and `esbuild` rejects.
+The fourth is a shape mismatch between two `any`s, which neither tool can see
+— it is listed because it shows the ceiling of static checking here, not
+because the build catches it.
+
+The build gate has already paid for itself: on its first real run it caught
+the Lists toolbar error, which would otherwise have shipped a blank Lists
+page.
+
+### 5.3 Browser smoke test  *(added 2026-12-18)*
+Against the running app, signed in as a demo seat. Minimum path:
+
+1. Dashboard renders — no `ErrorBoundary` fallback, no "Failed to fetch
+   dynamically imported module" in the console.
+2. Open a populated list. Rows render with data.
+3. Switch Monitor → Research → Decide. Columns change; no blank table.
+4. Expand a row. The panel renders.
+5. Click a ticker. The Asset Page opens **with content** — not a blank tab.
+6. Open the Portfolio surface. NAV and the positions table render.
+
+Check the browser console for errors at the end, not just the screen: a lazy
+chunk that fails to load leaves a plausible-looking page behind an error
+boundary.
+
+**Why.** A build succeeding proves the bundle parses, not that the app runs.
+The dead-tab defects were all shape mismatches that built cleanly and failed
+only when a user clicked.
+
+### 5.4 Test suites
+```
+npx vitest run --project unit --project unit-node
+```
+Capture the TRUE exit status (`cmd > file 2>&1; echo $?`) — a pipeline reports
+only its last command, and a suite that finds no test files exits 1 while
+printing nothing alarming.
+
+### 5.5 Logo attribution (mandatory, post-deploy)
+Confirm `Logos provided by Logo.dev` is visible on a **production** legal
+page, reachable **without logging in**. Required by the Logo.dev Community
+terms for commercial use. This cannot be verified before the deploy; it is a
+release gate, not a pre-release check.
