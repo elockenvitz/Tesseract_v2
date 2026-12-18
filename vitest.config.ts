@@ -107,6 +107,13 @@ const TOOLING_TESTS = [
      covers bypasses RLS, so a suite the runner ignores would have been the
      worst possible place for this defect class to recur. */
   'scripts/staging/__tests__/**/*.test.mjs',
+  /* Edge Function shared modules. Same reasoning again: `supabase/functions`
+     is outside `src`, so the `unit` project's `src/**` glob cannot see it,
+     and without this entry the suite would report "No test files found" and
+     exit 1 -- which reads like a tooling fault rather than an ungated
+     directory. The research-vocabulary drift gate lives here, and a gate the
+     runner never loads is the worst kind: it looks like coverage. */
+  'supabase/functions/**/__tests__/**/*.test.ts',
 ];
 
 // More info at: https://storybook.js.org/docs/next/writing-tests/integrations/vitest-addon

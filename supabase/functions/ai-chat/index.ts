@@ -54,6 +54,12 @@ import {
 import { gradeTradesFromEvidence, PROOF_PHRASE } from "../_shared/execution-proof.ts";
 import { describeEmptyResponse } from "../_shared/empty-response.ts";
 import {
+  CASE_SECTIONS,
+  CASE_SECTION_KEYS,
+  resolveContributions,
+  sectionReadKeys,
+} from "../_shared/research-sections.ts";
+import {
   describeAssetPrice,
   hasPrice,
   impliedUpside,
@@ -1682,10 +1688,13 @@ async function buildContextDocuments(
     aiConfig.includeThesis
       ? supabase
           .from("asset_contributions")
-          .select("id, section, content, supporting_detail, updated_at, created_at")
+          .select("id, section, content, supporting_detail, updated_at, created_at, created_by")
           .eq("asset_id", context.id)
           .eq("is_archived", false)
-          .in("section", ["thesis", "business_model", "where_different", "risks_to_thesis", "key_catalysts"])
+          /* Older section names included. `created_by` is selected because
+             resolution is per author: two analysts under different names
+             both keep their paragraph. */
+          .in("section", CASE_SECTION_KEYS)
       : Promise.resolve({ data: null }),
     aiConfig.includeOutcomes
       ? supabase
@@ -1723,8 +1732,13 @@ async function buildContextDocuments(
 
   if (aiConfig.includeThesis) {
     const bySection = new Map<string, any>();
-    for (const c of (contributions || [])) {
-      if (!bySection.has(c.section)) bySection.set(c.section, c);
+    /* Fold older names onto their section: the lookup below asks for
+       canonical keys only, so a raw key would be held and never read. */
+    for (const c of resolveContributions(contributions || [])) {
+      const canonical = Object.keys(SECTION_LABELS).find((s) =>
+        sectionReadKeys(s).includes(String(c.section ?? ""))
+      ) ?? String(c.section ?? "");
+      if (!bySection.has(canonical)) bySection.set(canonical, c);
     }
     for (const [sec, label] of Object.entries(SECTION_LABELS)) {
       const c = bySection.get(sec);
@@ -1818,10 +1832,10 @@ async function buildContextPrompt(
     if (aiConfig.includeThesis) {
       const { data: contributions } = await supabase
         .from("asset_contributions")
-        .select("section, content, supporting_detail, created_at")
+        .select("section, content, supporting_detail, created_at, created_by")
         .eq("asset_id", context.id)
         .eq("is_archived", false)
-        .in("section", ["thesis", "business_model", "where_different", "risks_to_thesis", "key_catalysts"])
+        .in("section", CASE_SECTION_KEYS)
         .order("section", { ascending: true });
 
       if (contributions?.length) {
@@ -1829,8 +1843,24 @@ async function buildContextPrompt(
         // in a deliberate order (thesis first, then supporting frames).
         const bySection = new Map<string, any>();
         const sectionOrder = ["thesis", "business_model", "where_different", "key_catalysts", "risks_to_thesis"];
-        for (const c of contributions) {
-          if (!bySection.has(c.section)) bySection.set(c.section, c);
+        /*
+         * Fold the older section names onto the section they belong to.
+         *
+         * Widening the query alone would have fixed nothing here: this map
+         * was keyed by the RAW section name while the render loop below asks
+         * only for canonical ones, so a row stored as `differentiated_view`
+         * would have been fetched, held, and then never looked up. The bug
+         * had two halves and only one of them was in the filter.
+         *
+         * `resolveContributions` runs first so an analyst who wrote under
+         * both names contributes their canonical paragraph rather than
+         * whichever row sorted first.
+         */
+        for (const c of resolveContributions(contributions)) {
+          const canonical = sectionOrder.find((s) =>
+            sectionReadKeys(s).includes(String(c.section ?? ""))
+          ) ?? String(c.section ?? "");
+          if (!bySection.has(canonical)) bySection.set(canonical, c);
         }
         const labelMap: Record<string, string> = {
           thesis: "THESIS",
@@ -2392,9 +2422,10 @@ async function executeResearchTool(
       // price_targets, valuation_scenarios, notes.
       const [contribs, targets, scenarios, notes, covering] = await Promise.all([
         runQuery<any[]>("get_asset", "contributions",
-          supabase.from("asset_contributions").select("id, section, content, updated_at, created_at")
+          supabase.from("asset_contributions")
+            .select("id, section, content, updated_at, created_at, created_by")
             .eq("asset_id", asset.id).eq("is_archived", false)
-            .in("section", ["thesis", "business_model", "where_different", "risks_to_thesis", "key_catalysts"])),
+            .in("section", CASE_SECTION_KEYS)),
         runQuery<any[]>("get_asset", "price_targets",
           supabase.from("price_targets").select("id, type, price, timeframe, reasoning, created_at")
             .eq("asset_id", asset.id).limit(5)),
@@ -2509,9 +2540,18 @@ async function executeResearchTool(
       const resolvedPrice = await loadAssetPrice(supabase, asset);
 
       const sections: Record<string, { id: string; text: string; updated_at: string | null }> = {};
-      for (const c of (contribs.data || [])) {
-        if (!sections[c.section]) {
-          sections[c.section] = {
+      /*
+       * Keyed by the CANONICAL section, so the tool hands the model one
+       * vocabulary. Without the fold a legacy row would arrive under
+       * `differentiated_view`, and the model would be left to guess whether
+       * that is the same thing as the `where_different` it was told about.
+       */
+      for (const c of resolveContributions(contribs.data || [])) {
+        const canonical = CASE_SECTIONS.find((s) =>
+          sectionReadKeys(s).includes(String(c.section ?? ""))
+        ) ?? String(c.section ?? "");
+        if (!sections[canonical]) {
+          sections[canonical] = {
             id: c.id,
             text: truncate(c.content, 1500),
             updated_at: c.updated_at ?? c.created_at ?? null,
