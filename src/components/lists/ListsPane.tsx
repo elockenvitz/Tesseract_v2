@@ -169,7 +169,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
     return (
       <div
         data-testid="lists-pane-rail"
-        className="w-8 flex-shrink-0 border-r border-gray-900/[0.08] bg-gray-50/70 flex flex-col items-center pt-3 dark:border-white/[0.07] dark:bg-white/[0.02]"
+        className="w-8 flex-shrink-0 border-r border-[#e2e7ee] bg-[#f9fafc] flex flex-col items-center pt-3 dark:border-white/[0.07] dark:bg-white/[0.02]"
       >
         <button
           type="button"
@@ -189,7 +189,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
     <>
       <div
         data-testid="lists-pane"
-        className="w-[220px] flex-shrink-0 border-r border-gray-900/[0.08] bg-gray-50/70 flex flex-col min-h-0 dark:border-white/[0.07] dark:bg-white/[0.02]"
+        className="w-[220px] flex-shrink-0 border-r border-[#e2e7ee] bg-[#f9fafc] flex flex-col min-h-0 dark:border-white/[0.07] dark:bg-white/[0.02]"
       >
         {/* Header: the pane's own name and its collapse control. The list's
             identity is not repeated here — that is the list header's job.
@@ -197,7 +197,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
             search field, the section labels and the list names all start on
             the same vertical line. */}
         <div className="flex items-center justify-between gap-1 px-3 pt-3 pb-2">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-gray-500 dark:text-gray-400">
+          <span className="text-[10px] font-[650] uppercase tracking-[0.045em] text-[#6b7b91] dark:text-gray-400">
             Lists
           </span>
           <button
@@ -206,7 +206,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
             title="Collapse lists pane"
             aria-label="Collapse lists pane"
             aria-expanded
-            className="p-0.5 rounded text-gray-400 hover:text-gray-900 hover:bg-gray-900/[0.05] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:hover:text-white"
+            className="p-1 -mr-1 rounded text-[#8793a3] ring-1 ring-transparent hover:text-gray-900 hover:bg-white hover:ring-[#e2e7ee] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:hover:text-white"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
@@ -260,7 +260,10 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
             <div key={group.key} className="mb-1.5">
               <div className="flex items-center gap-1 px-2 pt-2 pb-1">
                 {group.icon && <group.icon className="h-2.5 w-2.5 text-gray-400" />}
-                <span className="text-[9.5px] font-semibold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">
+                {/* 9.5px gray-400 was a label you had to look for. The
+                    prototype's muted tone at 10px with a tighter track is
+                    legible as structure without competing with the rows. */}
+                <span className="text-[10px] font-semibold uppercase tracking-[0.045em] text-[#6b7b91] dark:text-gray-400">
                   {group.label}
                 </span>
               </div>
@@ -277,13 +280,13 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
                       /* 34px rows, as the prototype has them: tall enough to
                          scan a name without the pane turning into a wall of
                          text, and a comfortable pointer target. */
-                      'group flex w-full items-center gap-2 rounded-[5px] px-2 py-[7px] text-left text-[12px] leading-[1.25] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500',
+                      'group flex w-full items-center gap-2 rounded-[5px] px-[9px] py-2 text-left text-[12px] leading-[1.25] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500',
                       active
                         /* Restrained: a tinted ground and a weight shift, no
                            border and no bar. The prototype's #e9eefb/#2449a9
                            at 650, which reads as selected rather than as a
                            second kind of button. */
-                        ? 'bg-[#e9eefb] font-semibold text-[#2449a9] dark:bg-blue-500/15 dark:text-blue-200'
+                        ? 'bg-[#e9eefb] font-[650] text-[#2449a9] dark:bg-blue-500/15 dark:text-blue-200'
                         : 'text-[#4c5b70] hover:bg-gray-900/[0.05] hover:text-gray-900 dark:text-gray-300 dark:hover:bg-white/[0.06]'
                     )}
                   >
@@ -322,7 +325,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
             type="button"
             onClick={() => setManagerOpen(true)}
             title="Create or manage lists"
-            className="flex w-full items-center gap-2 rounded-[5px] px-2 py-[7px] text-[12px] text-[#4c5b70] hover:bg-gray-900/[0.05] hover:text-gray-900 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
+            className="flex w-full items-center gap-2 rounded-[5px] px-[9px] py-2 text-[12px] text-[#4c5b70] hover:bg-gray-900/[0.05] hover:text-gray-900 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
           >
             <Plus className="h-3.5 w-3.5" />
             New list
