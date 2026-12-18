@@ -3135,11 +3135,26 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
 
       const totals = new Map<string, number>()
       const firstOpen = new Map<string, { stageId: string | null; itemId: string | null }>()
+      /*
+       * Per STAGE as well as per run, so "open" can mean "open now".
+       *
+       * `totals` counts the whole cycle's template requirements -- all three
+       * stages of a pre-earnings review, nine on NVDA. Subtracting the two
+       * that are done gave "7 open", and six of those seven are requirements
+       * of stages the process has not reached: they have no row, no owner and
+       * nothing a reader can do about them. Meanwhile the Overview counted
+       * the CURRENT stage and said "2 of 3, 1 still owed". Two true
+       * statements about different populations, read as a contradiction.
+       */
+      const stageTotals = new Map<string, number>()
       for (const t of ((tmpl.data ?? []) as any[])) {
         totals.set(t.workflow_id, (totals.get(t.workflow_id) ?? 0) + 1)
+        const k = `${t.workflow_id}|${t.stage_id ?? ''}`
+        stageTotals.set(k, (stageTotals.get(k) ?? 0) + 1)
       }
 
       const done = new Map<string, number>()
+      const stageDone = new Map<string, number>()
       const updated = new Map<string, string | null>()
       const satisfied = new Set<string>()
       const rowIdByPair = new Map<string, string>()
@@ -3148,6 +3163,8 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         if (r.completed || r.status === 'completed' || r.status === 'na') {
           satisfied.add(pair)
           done.set(r.workflow_id, (done.get(r.workflow_id) ?? 0) + 1)
+          const k = `${r.workflow_id}|${r.stage_id ?? ''}`
+          stageDone.set(k, (stageDone.get(k) ?? 0) + 1)
         }
         if (r.id) rowIdByPair.set(pair, r.id)
         const prev = updated.get(r.workflow_id) ?? null
@@ -3166,7 +3183,7 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         }
       }
 
-      return { totals, done, updated, firstOpen }
+      return { totals, done, updated, firstOpen, stageTotals, stageDone }
     },
   })
 
@@ -3206,6 +3223,20 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         isCompleted: !!w.is_completed,
         requirementsTotal: runCounts?.totals.get(id) ?? 0,
         requirementsDone: runCounts?.done.get(id) ?? 0,
+        /*
+         * Open IN THE STAGE THE PROCESS IS ON, which is the only place a
+         * reader can act. The cycle-wide figure counted requirements
+         * belonging to stages not yet reached, so NVDA read "7 open" with
+         * one thing actually to do, and disagreed with the Overview's "1
+         * still owed" about the same process on the same screen.
+         */
+        openNow: (() => {
+          const stage = (w.current_stage_key as string | null) ?? ''
+          const k = `${id}|${stage}`
+          const t = runCounts?.stageTotals.get(k) ?? 0
+          const d = runCounts?.stageDone.get(k) ?? 0
+          return Math.max(0, t - d)
+        })(),
         /* The per-run row id if the requirement has been touched,
            otherwise null — the workspace opens the stage and the reader
            picks it up from the rail. */

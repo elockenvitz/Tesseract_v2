@@ -40,6 +40,12 @@ export interface OverviewRunInput {
   /** Requirement rows for THIS run and asset. */
   requirementsTotal: number
   requirementsDone: number
+  /**
+   * Open in the stage the run is ON, which is the only place a reader can
+   * act. Optional: a caller that cannot work it out falls back to the
+   * cycle-wide subtraction below, which is what every caller did before.
+   */
+  openNow?: number
   /** The next requirement with work left, if the caller could identify one. */
   nextRequirementId: string | null
   nextRequirementText: string | null
@@ -74,8 +80,20 @@ export interface AssetWorkOverview {
   quiet: boolean
 }
 
+/*
+ * What is open, preferring the current stage.
+ *
+ * `requirementsTotal` is the whole cycle's definition -- every stage, reached
+ * or not. Subtracting what is done therefore counted requirements belonging
+ * to stages the process has not started, which have no row and no owner: NVDA
+ * read "7 open" with exactly one thing to do, while the Overview said "1
+ * still owed" about the same run on the same screen.
+ *
+ * The cycle-wide subtraction remains the fallback, so a caller that has not
+ * worked out its stage behaves exactly as before rather than reporting zero.
+ */
 const outstandingOf = (r: OverviewRunInput): number =>
-  Math.max(0, r.requirementsTotal - r.requirementsDone)
+  r.openNow ?? Math.max(0, r.requirementsTotal - r.requirementsDone)
 
 const isOverdue = (due: string | null, now: Date): boolean => {
   if (!due) return false
