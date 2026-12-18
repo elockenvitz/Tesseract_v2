@@ -332,3 +332,43 @@ describe('the map covers what the curated line actually shows', () => {
     expect(modeForEntryColumn('a_column_that_does_not_exist')).toBe('overview')
   })
 })
+
+/**
+ * ── The dead tab ──────────────────────────────────────────────────────────
+ *
+ * "Open full case" opened a blank workspace tab. The cause was not routing:
+ * `ListTableView` called `onAssetSelect(asset)` with the raw list row, and on
+ * the desktop shell that lands in `handleSearchResult`, which expects a SEARCH
+ * RESULT -- `{ type, data, id, title }`. A bare row has no `type` and no
+ * `title`, so the shell created a tab with nothing to render and nothing to
+ * label it with.
+ *
+ * It failed silently and no typecheck could see it, because the prop is typed
+ * `(asset: any) => void`: a shape mismatch between two `any`s is invisible.
+ * Hence a source assertion -- the component is virtualised and 5900 lines --
+ * paired with a behavioural one on the descriptor itself below.
+ */
+describe('a row navigates with the typed descriptor, not a bare asset', () => {
+  it('calls openAsset rather than handing the raw row to the shell', () => {
+    expect(LIST).toMatch(/openAsset\(\{/)
+    // The exact call that produced the blank tab.
+    expect(LIST, 'the bare-row call is what opened a tab with no type')
+      .not.toMatch(/onOpenAsset=\{onAssetSelect \? \(\) => onAssetSelect\(asset\) : undefined\}/)
+  })
+
+  it('carries the context a bare row could not', () => {
+    // Each of these was unavailable to the old call. `returnTo` is what puts
+    // "Back to <list>" on the asset page; without it the reader is stranded.
+    for (const key of ['assetId', 'focus', 'portfolioId', 'returnTo', 'origin']) {
+      expect(LIST, `the descriptor must carry ${key}`).toMatch(new RegExp(`${key}:`))
+    }
+  })
+
+  it('sends each button to the part of the page it names', () => {
+    const EXP = codeOf(readFileSync(resolve(SRC, 'components/lists/ListRowExpansion.tsx'), 'utf8'))
+    // All three used to call one no-argument handler, so all three landed in
+    // the same place. "Open full case" means the research, not the overview.
+    expect(EXP).toMatch(/onOpenAsset\('research'\)/)
+    expect(EXP).toMatch(/onOpenAsset\('decisions'\)/)
+  })
+})

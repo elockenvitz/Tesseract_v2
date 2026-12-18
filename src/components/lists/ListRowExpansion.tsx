@@ -58,6 +58,7 @@ import {
   MODE_ORDER, MODE_LABEL, modeForEntryColumn, entryTokenFor, type ListRowMode,
 } from './listRowModes'
 import { pricingSymbolOf } from '../../lib/market-data/identity'
+import type { AssetFocus } from '../../lib/desktop-asset'
 import { useUpdateListItem } from '../../hooks/lists/useUpdateListItem'
 import { useAssetWorkspace } from '../../hooks/useAssetWorkspace'
 import {
@@ -109,7 +110,17 @@ interface ListRowExpansionProps {
   onEntryChange?: (entryColumnId: string) => void
   /** Batched for the whole list by `useListRowSignals`. */
   signal?: ListRowSignal
-  onOpenAsset?: () => void
+  /**
+   * Open the Asset Page for this row.
+   *
+   * Takes the part of the asset the reader asked for, because the three
+   * buttons that use it mean three different destinations: "Open full case"
+   * means the research, "Set a target in the case" means the valuation, and
+   * "Open active idea" means the decision. All three used to call one
+   * no-argument handler, so all three landed in the same place -- and, as it
+   * turned out, in no place at all.
+   */
+  onOpenAsset?: (focus?: AssetFocus) => void
   /**
    * Opens the page-level `AddTradeIdeaModal` with this asset preselected.
    *
@@ -746,7 +757,9 @@ export function ListRowExpansion({
   )
 
   const openFullCase = onOpenAsset ? (
-    <QuietButton onClick={onOpenAsset} icon={ExternalLink}>Open full case</QuietButton>
+    // The case IS the research. Landing on Overview and making the reader
+    // find it again is the thing this button exists to avoid.
+    <QuietButton onClick={() => onOpenAsset('research')} icon={ExternalLink}>Open full case</QuietButton>
   ) : null
 
   const flagButton = (
@@ -803,7 +816,7 @@ export function ListRowExpansion({
       return (
         <>
           {onOpenAsset && (
-            <QuietButton onClick={onOpenAsset} icon={ExternalLink}>Set a target in the case</QuietButton>
+            <QuietButton onClick={() => onOpenAsset('research')} icon={ExternalLink}>Set a target in the case</QuietButton>
           )}
           {common}
         </>
@@ -815,7 +828,7 @@ export function ListRowExpansion({
       <>
         {reviewPrompt}
         {!reviewPrompt && activeIdea && onOpenAsset && (
-          <PrimaryButton onClick={onOpenAsset} icon={ArrowUpRight}>Open active idea</PrimaryButton>
+          <PrimaryButton onClick={() => onOpenAsset('decisions')} icon={ArrowUpRight}>Open active idea</PrimaryButton>
         )}
         {!reviewPrompt && !activeIdea && writtenCaseSections.length === 0 && (
           <PrimaryButton onClick={() => setMode('research')} icon={Pencil}>Write the case</PrimaryButton>

@@ -89,6 +89,16 @@ export interface ListRowSignal {
    * only one.
    */
   bookName: string | null
+  /**
+   * The id of that same book.
+   *
+   * `bookName` alone cannot be navigated with. A row that sends the reader to
+   * the Asset Page needs to name the book as the position context, and
+   * `openAsset` takes an id -- so a surface holding only the name had to
+   * either pass nothing or re-resolve the name to an id it already had.
+   * `topId` was computed here and discarded.
+   */
+  bookId: string | null
   bookCount: number
   closes: number[] | null
   ratingValue: string | null
@@ -123,7 +133,7 @@ export interface ListRowSignal {
 
 const EMPTY: ListRowSignal = {
   state: null, subject: null, weightPct: null, closes: null,
-  bookName: null, bookCount: 0,
+  bookName: null, bookId: null, bookCount: 0,
   ratingValue: null, ratingColor: null, conviction: null, targetPrice: null,
   targetCaseCount: 0, targetAuthority: null, targetRefusal: null,
   work: { tier: 'clear', label: '', count: 0, secondary: null },
@@ -361,7 +371,7 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
    * function four other surfaces depend on.
    */
   const exposure = useMemo(() => {
-    const m = new Map<string, { bookName: string | null; bookCount: number }>()
+    const m = new Map<string, { bookName: string | null; bookId: string | null; bookCount: number }>()
     for (const [assetId, perPortfolio] of weightsByAsset(holdingRows, holdingMarks)) {
       let topId: string | null = null
       let top = -Infinity
@@ -370,6 +380,7 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
       }
       m.set(assetId, {
         bookName: topId ? bookNames.get(topId) ?? null : null,
+        bookId: topId,
         bookCount: perPortfolio.size,
       })
     }
@@ -420,6 +431,7 @@ export function useListRowSignals(assets: Array<{ id?: string | null; symbol?: s
         work: workStateFor(idea, state, subject?.newSinceReview ?? 0),
         weightPct: weights[id] ?? null,
         bookName: exposure.get(id)?.bookName ?? null,
+        bookId: exposure.get(id)?.bookId ?? null,
         bookCount: exposure.get(id)?.bookCount ?? 0,
         closes: (asset?.symbol && sparklines[asset.symbol]?.closes) || null,
         ratingValue: rating?.rating_value ?? null,

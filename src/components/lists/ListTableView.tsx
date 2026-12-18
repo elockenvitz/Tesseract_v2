@@ -33,6 +33,7 @@ import {
 import type { ListPermissions } from '../../hooks/lists/useListPermissions'
 // Scoped under `.lists-surface` below — see the file header for why the table's
 // visual language is overridden here rather than globally or by forking it.
+import { openAsset, type AssetFocus } from '../../lib/desktop-asset'
 import './lists-surface.css'
 
 interface ListTableViewProps {
@@ -393,7 +394,41 @@ export function ListTableView({
         // Already batched for the whole list — the expansion reuses the same
         // sparkline and weight rather than issuing its own.
         signal={signalFor(asset.id)}
-        onOpenAsset={onAssetSelect ? () => onAssetSelect(asset) : undefined}
+        /*
+         * ── The dead tab ────────────────────────────────────────────────
+         *
+         * This called `onAssetSelect(asset)` with the raw list row. On the
+         * desktop shell that lands in `handleSearchResult`, which expects a
+         * SEARCH RESULT -- `{ type: 'asset', data, id, title }` -- so
+         * `result.type` and `result.title` were both undefined, and the
+         * shell opened a tab with no type to render and no title to show.
+         * That is the blank tab "Open full case" produced: not a routing
+         * failure, a shape mismatch, which is why it failed silently and
+         * why a typecheck could not see it (`onAssetSelect` is `(asset:
+         * any) => void`).
+         *
+         * `openAsset` is the typed contract for exactly this and already
+         * dispatches what the shell listens for. It also carries the things
+         * a bare row could not:
+         *   · `focus`      -- which part of the page the button promised
+         *   · `portfolio*` -- the book this row is being read from
+         *   · `returnTo`   -- so the reader can come back to this list
+         *   · `origin`     -- provenance for the workspace and the AI
+         */
+        onOpenAsset={(focus?: AssetFocus) => {
+          const sig = signalFor(asset.id)
+          openAsset({
+            assetId: asset.id,
+            symbol: asset.symbol ?? null,
+            companyName: asset.company_name ?? null,
+            focus: focus ?? 'overview',
+            portfolioId: sig?.bookId ?? null,
+            portfolioName: sig?.bookName ?? null,
+            // The reader came from a list and should be able to get back.
+            returnTo: true,
+            origin: 'lists',
+          })
+        }}
         onCreateTradeIdea={onCreateTradeIdea}
         maximized={isMax}
         onToggleMaximize={() => setMaximizedRowId(cur => (cur === rowId ? null : rowId))}
