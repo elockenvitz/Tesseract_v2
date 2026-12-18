@@ -252,6 +252,11 @@ interface AssetTableViewProps {
    * a second thing to keep in step.
    */
   onVisibleCountChange?: (visible: number) => void
+  /**
+   * Columns the caller's preset refuses to show, so a stored layout cannot
+   * resurrect one the product has removed. See `columnPersistence`.
+   */
+  columnForcedHidden?: ReadonlySet<string>
   onAssetSelect?: (asset: any) => void
   hideViewModes?: boolean
   extraColumns?: ColumnConfig[]
@@ -522,6 +527,7 @@ export function AssetTableView({
   assets,
   isLoading = false,
   onVisibleCountChange,
+  columnForcedHidden,
   onAssetSelect,
   hideViewModes = false,
   extraColumns = [],
@@ -730,7 +736,7 @@ export function AssetTableView({
       const saved = localStorage.getItem(storageKey)
       // `mergeSavedColumns` owns the rules — including when a new preset is
       // allowed to override a stored layout. See `columnPersistence`.
-      if (saved) return mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion)
+      if (saved) return mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion, columnForcedHidden)
     } catch (e) { console.warn('Failed to load columns:', e) }
     return baseColumns
   })
@@ -757,12 +763,12 @@ export function AssetTableView({
     try {
       const saved = localStorage.getItem(storageKey)
       setColumns(saved
-        ? mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion)
+        ? mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion, columnForcedHidden)
         : baseColumns)
     } catch {
       setColumns(baseColumns)
     }
-  }, [storageKey, baseColumns, columnPresetVersion])
+  }, [storageKey, baseColumns, columnPresetVersion, columnForcedHidden])
 
   const [showColumnSettings, setShowColumnSettings] = useState(false)
   const [draftColumns, setDraftColumns] = useState<ColumnConfig[]>([])

@@ -76,8 +76,15 @@ const VIEW_ORDER: Record<ListView, string[]> = {
   ],
   research: [
     'select', 'ticker',
+    /*
+     * `list_view` ONLY. It renders the rating, the target and the upside;
+     * `list_valuation` renders the target and the upside -- a strict subset,
+     * and it sat in the very next column. Every row read "not rated $720.00
+     * +1.0%" immediately followed by "$720.00 +1.0%", which costs a column
+     * slot in the mode that has the most to say and teaches a reader that
+     * two headings can mean one thing.
+     */
     'list_view',
-    'list_valuation',
     'list_case',
     'list_evidence',
     'list_changed',
@@ -86,11 +93,26 @@ const VIEW_ORDER: Record<ListView, string[]> = {
   ],
   decide: [
     'select', 'ticker',
+    /*
+     * `list_work` already carries the stage: it renders "ADD · Recommendation
+     * ready". `list_stage` then rendered "Recommendation ready" beside it, so
+     * the two columns restated one fact.
+     *
+     * `list_sizing` is gone for a harder reason: it CANNOT render. It needs
+     * `trade_queue_items.proposed_weight`, which is NULL on all 37 rows, so
+     * the column was a heading with nothing under it on every row for every
+     * user. It stays defined and available from column settings, so it
+     * returns the day sizing is actually captured -- it is just not holding
+     * a default slot it cannot fill.
+     *
+     * `list_evidence` takes the space: deciding what is owed on a name is
+     * better served by how much research stands behind it than by a second
+     * copy of its stage.
+     */
     'list_work',
-    'list_stage',
     'list_owner',
     'list_age',
-    'list_sizing',
+    'list_evidence',
     'list_valuation',
     'list_exposure',
   ],
@@ -240,6 +262,20 @@ const LABEL_BY_VIEW: Partial<Record<ListView, Record<string, string>>> = {
   decide: { list_work: 'Recommendation' },
 }
 
+/**
+ * The columns a view refuses to show, for the persistence layer.
+ *
+ * `presetFor` already sets `visible: false` on these, but a stored layout is
+ * merged AFTER the preset and could turn them back on. See the
+ * `forcedHidden` note in `columnPersistence`.
+ */
+export function forcedHiddenFor(view: ListView): ReadonlySet<string> {
+  const shown = new Set(VIEW_ORDER[view])
+  const out = new Set<string>(ALWAYS_HIDDEN)
+  for (const id of ALL_LIST_COLUMNS) if (!shown.has(id)) out.add(id)
+  return out
+}
+
 export function presetFor(view: ListView) {
   const order = VIEW_ORDER[view]
   const rank = new Map(order.map((id, i) => [id, i]))
@@ -278,7 +314,7 @@ export function presetFor(view: ListView) {
  * product moved this", so a stale token silently keeps an old layout. See
  * `columnPersistence.ts`.
  */
-export const LIST_COLUMN_PRESET_VERSION = 'lists-v2-market-split-2026-10-09'
+export const LIST_COLUMN_PRESET_VERSION = 'lists-v3-mode-dedup-2026-12-18'
 
 /**
  * One saved layout per view.

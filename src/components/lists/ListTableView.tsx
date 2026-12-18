@@ -27,7 +27,7 @@ import {
 import { useListRowSignals } from '../../hooks/lists/useListRowSignals'
 import { useListPriceHistory } from '../../hooks/lists/useListPriceHistory'
 import {
-  LIST_VIEWS, DEFAULT_LIST_VIEW, presetFor, storageKeyFor,
+  LIST_VIEWS, DEFAULT_LIST_VIEW, presetFor, forcedHiddenFor, storageKeyFor,
   LIST_COLUMN_PRESET_VERSION, type ListView,
 } from './listViewPresets'
 import type { ListPermissions } from '../../hooks/lists/useListPermissions'
@@ -215,6 +215,8 @@ export function ListTableView({
   const view = controlledView ?? ownView
   const setView = onViewChange ?? setOwnView
   const viewPreset = useMemo(() => presetFor(view), [view])
+  /* What this view refuses to show, so a stored layout cannot bring it back. */
+  const viewForcedHidden = useMemo(() => forcedHiddenFor(view), [view])
 
   // Per-row edit gate — mirrors canEditItemNotes for list-scoped fields.
   // In collaborative lists, only the contributor can edit their row; in
@@ -489,6 +491,7 @@ export function ListTableView({
       extraColumns={extraColumns}
       columnPreset={viewPreset}
       columnPresetVersion={LIST_COLUMN_PRESET_VERSION}
+      columnForcedHidden={viewForcedHidden}
       /*
        * One saved layout per view, keyed through `storageKeyFor`.
        *
