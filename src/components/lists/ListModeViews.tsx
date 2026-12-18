@@ -1741,18 +1741,24 @@ export function PositionMode(p: {
   const proposing = p.proposedWeightPct != null
 
   /*
-   * The books list is clamped, because its length is the DATA's.
+   * The books list is clamped for COMPACTNESS, not because it would be cut.
    *
-   * The panel is a fixed-height region inside a virtualised row and
-   * `ModeLayout` clips rather than scrolls — so an unbounded list does not
-   * grow the panel, it gets cut. A name in two books overflowed by 46px and
-   * the second book was sliced through the middle of its own row: half a
-   * number, with no scrollbar and nothing to say more existed.
+   * The reason this clamp used to give is no longer true. It said the panel
+   * was "a fixed-height region inside a virtualised row" where "an unbounded
+   * list does not grow the panel, it gets cut" -- which was the honest
+   * description of a surface that measured its rows against a per-mode
+   * budget. The panel measures its CONTENT now, so a fourth book makes the
+   * panel taller instead of being sliced through the middle of its own row.
    *
-   * Three is what the budget holds beside the heroes. The rest are counted,
-   * not hidden — and the full set is one click away in the case.
+   * A bound is still right: this lens is meant to be a compact exposure
+   * view, and a name held in fifteen books should not produce a panel taller
+   * than the table it sits in. But three was the old budget's number, and
+   * holding to it now would hide books for a reason that has stopped
+   * existing. Six shows every multi-book name in the corpus in full; beyond
+   * that the remainder is counted, as it already was, and the full set is
+   * one click away in the case.
    */
-  const BOOKS_SHOWN = 3
+  const BOOKS_SHOWN = 6
   const shownRows = rows.slice(0, BOOKS_SHOWN)
   const hiddenCount = rows.length - shownRows.length
 
@@ -1821,7 +1827,19 @@ export function PositionMode(p: {
                 when there is nothing held — a recommendation to OPEN a position
                 would otherwise render a header over no rows. */}
             {rows.length > 0 && (
-            <div className="min-w-0 min-h-0">
+            /*
+             * Capped, so the exposure reads as a table rather than a spread.
+             *
+             * The book name sat in a `1fr` column that absorbed the whole
+             * panel: "Brightwater Global Equity" at the far left and its own
+             * share count 640px away at the right edge, with nothing between
+             * them. A reader has to saccade across empty space to pair a
+             * book with its numbers, which is exactly the "unnecessary
+             * whitespace" in this lens. 560px holds the longest book name in
+             * the corpus plus all four figures with room to spare, and the
+             * leftover width goes back to the panel instead of into the gap.
+             */
+            <div className="min-w-0 min-h-0 max-w-[560px]">
               <div className="grid grid-cols-[minmax(0,1fr)_72px_76px_66px_84px] gap-x-3 pb-1">
                 {['Book', 'Shares', 'Mark', 'Weight', 'Unrealised'].map((h, i) => (
                   <div key={h} className={i === 0 ? '' : 'text-right'}><Label>{h}</Label></div>

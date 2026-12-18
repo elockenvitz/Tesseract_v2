@@ -1239,28 +1239,50 @@ describe('Work mode launches the workflow the signal names', () => {
 
 describe('Position and Valuation modes', () => {
   /**
-   * The books list is clamped, because the panel clips rather than scrolls.
+   * The books list is clamped for COMPACTNESS, and what it drops is counted.
    *
-   * `ModeLayout` is `overflow-hidden` by design — a second scroll surface
-   * inside a virtualised row hides content behind a bar nobody looks for. So
-   * a list whose length is the data's has to state what fits and count the
-   * rest. Unclamped, a name in two books overran its box by 46px and the
-   * second book was sliced through the middle of its own figures.
+   * The reason this test used to give -- that `ModeLayout` is
+   * `overflow-hidden` by design, so an unclamped list is sliced through the
+   * middle of its own figures -- is no longer true. The panel measures its
+   * content, so a fourth book makes it taller. The bound stayed because
+   * Position is meant to be a compact exposure view, but it moved from 3 to
+   * 6, since holding at 3 would hide books for a reason that has stopped
+   * existing.
+   *
+   * What this protects is unchanged and is the part that matters: the list
+   * never ends silently. Whatever the bound is, the remainder is counted
+   * and routed to the full case.
    */
   it('clamps the books list and counts what it did not draw', () => {
+    hooks.workspace.positions = Array.from({ length: 9 }, (_, i) => ({
+      portfolioId: `p${i}`, portfolioName: `Book ${i}`, shares: 100 * (9 - i),
+      weightPct: 9 - i, marketValue: 1000 * (9 - i), unrealisedPct: 1,
+    }))
+    openFrom('list_exposure')
+    const body = within(screen.getByTestId('list-row-expansion'))
+    // `Book 0` is also the largest-weight hero's sub and a verdict clause, so
+    // it is the absences that carry this: the seventh book is not drawn.
+    expect(body.getAllByText('Book 0').length).toBeGreaterThan(0)
+    expect(body.getByText('Book 5')).toBeInTheDocument()
+    expect(body.queryByText('Book 6')).not.toBeInTheDocument()
+    expect(body.queryByText('Book 8')).not.toBeInTheDocument()
+    expect(body.getByText('+3 more books — open the full case')).toBeInTheDocument()
+  })
+
+  /*
+   * The bound is no longer 3. A name in six books -- which the old clamp cut
+   * to three and counted as "+3 more" -- now draws every one of them.
+   */
+  it('draws six books in full, which the old bound of three would have cut', () => {
     hooks.workspace.positions = Array.from({ length: 6 }, (_, i) => ({
       portfolioId: `p${i}`, portfolioName: `Book ${i}`, shares: 100 * (6 - i),
       weightPct: 6 - i, marketValue: 1000 * (6 - i), unrealisedPct: 1,
     }))
     openFrom('list_exposure')
     const body = within(screen.getByTestId('list-row-expansion'))
-    // `Book 0` is also the largest-weight hero's sub and a verdict clause, so
-    // it is the absences that carry this: the fourth book is not drawn.
-    expect(body.getAllByText('Book 0').length).toBeGreaterThan(0)
-    expect(body.getByText('Book 2')).toBeInTheDocument()
-    expect(body.queryByText('Book 3')).not.toBeInTheDocument()
-    expect(body.queryByText('Book 5')).not.toBeInTheDocument()
-    expect(body.getByText('+3 more books — open the full case')).toBeInTheDocument()
+    expect(body.getByText('Book 3')).toBeInTheDocument()
+    expect(body.getByText('Book 5')).toBeInTheDocument()
+    expect(body.queryByText(/more books? — open the full case/)).not.toBeInTheDocument()
   })
 
   it('draws every book when they all fit, and counts nothing', () => {
