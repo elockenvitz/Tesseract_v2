@@ -804,4 +804,49 @@ describe('Overview column composition', () => {
       'the case always renders at least four sections',
     ).toBeGreaterThanOrEqual(4)
   })
+
+  it('keeps the decision history with the case, not with the figures', () => {
+    /*
+     * Measured in a browser, not inferred: with the history in the figures
+     * column the two tracks ran 576px and 895px on NVDA, 478px and 841px on
+     * MSFT -- 319px and 363px of white space beside content. Moving it to
+     * the reads column took those to 105px and 61px and shortened the page
+     * by 107px and 151px.
+     *
+     * jsdom does no layout, so this CANNOT assert the heights that justify
+     * the change. It asserts the arrangement that produced them, which is
+     * the part a future edit would undo. Asserted as "same track as the
+     * case" rather than by class name, because a track is a DOM
+     * relationship and a class string is only a restatement of the source.
+     */
+    withLadder()
+    const ladderData = data
+    oneAuthorCase()
+    data = { ...ladderData, ...data }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const history = screen.queryByTestId('snapshot-decision-history')
+    if (!history) return // this fixture owes no decision history
+
+    const caseEl = screen.getByTestId('our-view-business')
+    const figures = screen.getByTestId('snapshot-exposure')
+
+    const caseAncestors = new Set<Element>()
+    for (let e: Element | null = caseEl; e; e = e.parentElement) caseAncestors.add(e)
+    let common: Element | null = figures
+    while (common && !caseAncestors.has(common)) common = common.parentElement
+
+    const tracks = Array.from(common!.children)
+    const caseTrack = tracks.find(t => t.contains(caseEl))
+    const figuresTrack = tracks.find(t => t.contains(figures))
+
+    expect(
+      caseTrack?.contains(history),
+      'the decision history belongs in the reading column, beside the case',
+    ).toBe(true)
+    expect(
+      figuresTrack?.contains(history),
+      'the decision history must NOT be stacked under the valuation ladder',
+    ).toBe(false)
+  })
 })

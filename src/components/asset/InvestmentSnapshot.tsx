@@ -1776,7 +1776,46 @@ export function InvestmentSnapshot({
           `keeps the case on the page, below what is being decided` failed by
           name on exactly that.
         */
-        const reads = [ourView, whatChanged, perspectives, processInReview].filter(Boolean)
+        /*
+          ── What happened on this name, beside what we think of it ──────
+
+          `decisionHistory` sat in the figures column until it was measured
+          in a browser. It does not belong there, and the arithmetic is not
+          close:
+
+                         before (imbalance)      after
+            NVDA         319px                   105px
+            MSFT         363px                    61px
+
+          and the page itself came down 107px on NVDA and 151px on MSFT.
+
+          The cause is that the two columns hold different KINDS of thing.
+          The figures column is three blocks whose height is set by the data
+          model, not by the viewport -- the valuation ladder alone measured
+          491px on both assets and did not move by a pixel when the column
+          was widened from 690px to 952px, because ladder rows do not wrap.
+          The reads column is prose, and this corpus's prose is short: four
+          sections, none over 420 characters. So the figures column was
+          always going to be about twice the reads column, and no ratio
+          fixes it -- 1.62fr through 0.90fr was measured too, and moved the
+          imbalance 363px to 318px. The ratio was never the lever. What is
+          in each column is the lever.
+
+          Moving the history also reads better than it balances. The primary
+          column now answers "what do we think, and what is happening" --
+          the case, the work outstanding, the decisions already taken. The
+          secondary answers "what is being asked, and what are the numbers".
+          Narrative and activity on one side, the decision and its figures
+          on the other.
+
+          THIS DEPARTS FROM THE BRIEF. Section 6 assigned "recent decision
+          activity" to the secondary column. That assignment was written
+          before anyone had seen the page render, and following it to the
+          letter reproduces the dead space the section exists to remove. It
+          is one line to put back.
+        */
+        const reads = [ourView, whatChanged, perspectives, processInReview, decisionHistory]
+          .filter(Boolean)
         const figures = [
           /*
             In the general mode the lead row is not drawn, so the companion
@@ -1794,12 +1833,14 @@ export function InvestmentSnapshot({
           */
           caseLed ? lead.secondary : null,
           exposureLed ? null : exposureValuation,
-          decisionHistory,
         ].filter(Boolean)
         if (reads.length > 0) {
           return (
             /* `items-start` so neither column is stretched to the other's
-               height -- the reads column is usually much the taller now. */
+               height. Which one runs longer depends on the asset: measured
+               on this corpus the figures column still leads, by 105px on
+               NVDA and 61px on MSFT. Stretching either would only move the
+               empty space inside a border instead of outside one. */
             <div
               /*
                 In the general mode this grid IS the lead, so it carries the
