@@ -107,3 +107,44 @@ checked the half nobody opens. These change nothing until a seed runs.
 - Netlify deployments or previews of any kind.
 - The research ontology redesign. The vocabulary correction resolves existing
   section names against each other and does not change what a section is.
+
+---
+
+## 4. Company logos (Logo.dev Community)
+
+**What ships:** static logo images under `public/logos/`, the generated
+`src/lib/logos/manifest.json`, the `CompanyMark` rewrite (a real logo or no
+element), and the attribution link in the public legal-page footer.
+
+**Risk if it ships:** low on the rendering side — a missing image renders
+nothing, which is the intended state, and the `<img>` is lazy and
+async-decoded so it cannot block a row. The real risk is the ATTRIBUTION.
+The provider's free plan requires the link on a public, logged-out page on
+the PRODUCTION site. It is implemented and tested, but it has never been
+seen on production, because the legal routes are a lazily-loaded chunk and a
+new public route has rendered invisibly before on this codebase. **Open the
+production legal pages after the deploy and confirm the link is visible.**
+Until someone does, the logos are being served outside the terms that make
+them free.
+
+**Risk if it does not ship:** none to correctness. Logos simply do not
+appear; every surface falls back to no icon.
+
+**Preconditions, all outstanding as of 18 December:**
+
+1. **24 of 25 logos are not acquired.** Only `NVDA.png` exists. The rest
+   need one run of `node scripts/logos/fetch-logos.mjs --apply` with a
+   Logo.dev **secret** key in `LOGODEV_SECRET_KEY`. The founder holds the
+   key; it must not enter a transcript or a repository file.
+2. **The acquired images must be committed**, as `NVDA.png` was. Netlify
+   builds from the repository, so an image that is only on a local disk
+   does not reach production. The alternative — fetching at build time —
+   would put the secret key in Netlify's environment, which is a larger
+   change and is not what is proposed here.
+3. **The surface sweep is incomplete.** `CompanyMark` is used by the asset
+   header, global search and the All Assets table. **Lists and Portfolio do
+   not use it yet.** Shipping as-is means logos appear on three of five
+   surfaces.
+
+**Not in this item, deliberately:** expanding the universe beyond the 25
+large caps in `scripts/logos/universe.json`.
