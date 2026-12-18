@@ -50,10 +50,16 @@ export const assetListMembershipsKey = (assetId: string | undefined, userId: str
 /**
  * Every cache entry that answers "which lists contain this asset".
  *
- * There are four, owned by four surfaces, and a mutation that misses one
+ * There are five, owned by five surfaces, and a mutation that misses one
  * leaves a stale answer visible next to a fresh one. `asset-context-lists` is
  * the one the header chips read and the one the add path used to forget — the
  * chip count stayed on its old number until something else refetched it.
+ *
+ * `list-surfaces` is the fifth, and it was missing for the same reason: it
+ * belongs to the Lists PANE, not to any asset. It carries `item_count`, the
+ * number beside every list name, so moving a security between two lists left
+ * the pane reading "2" and "0" over a database holding one row each — the
+ * counts only corrected themselves on the next refetch.
  */
 export function invalidateAssetListMembership(qc: QueryClient, assetId: string) {
   qc.invalidateQueries({ queryKey: ['asset-list-memberships', assetId] })
@@ -61,6 +67,7 @@ export function invalidateAssetListMembership(qc: QueryClient, assetId: string) 
   qc.invalidateQueries({ queryKey: ['asset-lists-for-link', assetId] })
   qc.invalidateQueries({ queryKey: ['asset-lists'] })
   qc.invalidateQueries({ queryKey: ['asset-list-items'] })
+  qc.invalidateQueries({ queryKey: ['list-surfaces'] })
 }
 
 export function useAssetListMemberships(assetId: string | undefined) {

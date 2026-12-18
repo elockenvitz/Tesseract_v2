@@ -3211,9 +3211,24 @@ export function AssetTableView({
               'p-1.5 rounded-md transition-colors',
               selectionMode ? 'text-blue-600 bg-blue-50' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:text-gray-300 dark:hover:bg-gray-700'
             )}
-            title={selectionMode ? 'Cancel selection' : 'Select assets'}
+            title={selectionMode ? 'Cancel selection' : 'Select securities for bulk actions'}
+            aria-label={selectionMode ? 'Cancel selection' : 'Select securities for bulk actions'}
+            aria-pressed={selectionMode}
           >
             <CheckSquare className="w-4 h-4" />
+            {/*
+              * The verb, not just the glyph.
+              *
+              * This control was one unlabelled 16px checkbox icon among six
+              * unlabelled icons, and it is the only way into copy, move and
+              * remove -- the whole of bulk management sat behind a glyph with
+              * no name. Once selection is ON the label disappears again,
+              * because the checkbox column and the action bar have taken over
+              * saying what mode the table is in.
+              */}
+            {!selectionMode && (
+              <span className="ml-1 text-[11px] font-medium hidden sm:inline">Select</span>
+            )}
           </button>
 
           {/* Divider */}
@@ -3256,17 +3271,53 @@ export function AssetTableView({
 
       {/* Selection Actions - compact */}
       {!hideToolbar && selectionMode && selectedAssetIds.size > 0 && (() => {
-        const selectedArr = Array.from(selectedAssetIds)
+        /*
+         * A bulk action operates on what the reader can SEE.
+         *
+         * `selectAllFiltered` already scopes selection to the filtered rows,
+         * but nothing re-checked the set afterwards -- so selecting rows and
+         * THEN narrowing the filter left them selected, counted and acted on
+         * while invisible. "3 selected" over a table showing one row, and a
+         * destructive verb that reached all three. The selection is not
+         * discarded (the reader may be about to widen the filter again); it
+         * is intersected with the visible rows at the moment of action, and
+         * the part that is out of view is stated rather than silently
+         * included.
+         */
+        const visibleIds = new Set(filteredAssets.map(a => a.id))
+        const selectedArr = Array.from(selectedAssetIds).filter(id => visibleIds.has(id))
+        const hiddenCount = selectedAssetIds.size - selectedArr.length
         // For row-specific removal checks, resolve selected asset IDs to their rows
         const removableCount = canRemoveRow
-          ? assets.filter(a => selectedAssetIds.has(a.id) && canRemoveRow(a._rowId || a.id)).length
+          ? assets.filter(a => selectedArr.includes(a.id) && canRemoveRow(a._rowId || a.id)).length
           : selectedArr.length
         const hasExclusions = canRemoveRow && removableCount < selectedArr.length
+
+        if (selectedArr.length === 0) {
+          return (
+            <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 border border-blue-100 rounded-md mb-2">
+              <span className="text-xs font-medium text-blue-700">
+                {hiddenCount} selected, none of them visible under this filter
+              </span>
+              <button
+                onClick={clearSelection}
+                className="text-xs text-blue-700 hover:text-blue-900 font-medium ml-auto"
+              >
+                Clear
+              </button>
+            </div>
+          )
+        }
 
         return (
           <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 border border-blue-100 rounded-md mb-2">
             <span className="text-xs font-medium text-blue-700">
               {selectedArr.length} selected
+              {hiddenCount > 0 && (
+                <span className="text-blue-500 font-normal">
+                  {` \u00B7 ${hiddenCount} hidden by the filter, not included`}
+                </span>
+              )}
               {hasExclusions && (
                 <span className="text-blue-500 font-normal">{` \u00B7 ${removableCount} removable`}</span>
               )}

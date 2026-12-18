@@ -142,6 +142,9 @@ export function ListDestinationDialog({
       // Invalidate both ends: the source shrank, the destination grew.
       qc.invalidateQueries({ queryKey: ['asset-list-items'] })
       qc.invalidateQueries({ queryKey: ['list-destinations'] })
+      /* The pane's per-list counts. A move changes TWO lists, and without
+         this the pane kept the pre-move numbers for both. */
+      qc.invalidateQueries({ queryKey: ['list-surfaces'] })
       onDone(parts.join(' · ') || 'Nothing to do')
       onClose()
     },
