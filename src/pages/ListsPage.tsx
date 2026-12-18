@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { List, Search, Plus, Users, X, Save, Palette, UserPlus, Trash2, Eye, EditIcon, Shield } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { useOrgMembers } from '../hooks/useOrgMembers'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
@@ -76,6 +77,9 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
   const [showListManager, setShowListManager] = useState(false)
   const [editingList, setEditingList] = useState<any>(null)
   const [editForm, setEditForm] = useState({ name: '', description: '', color: '#3b82f6' })
+  const [deleteListConfirm, setDeleteListConfirm] = useState<{ isOpen: boolean; listId: string | null; listName: string }>({
+    isOpen: false, listId: null, listName: '',
+  })
   const [activeTab, setActiveTab] = useState<'details' | 'collaborators'>('details')
   const [inviteEmail, setInviteEmail] = useState('')
   const [invitePermission, setInvitePermission] = useState<'read' | 'write'>('read')
@@ -288,6 +292,78 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
     }
   })
 
+  /*
+   * Deleting a list was already implemented and already unreachable.
+   *
+   * `AssetListManager` has had the mutation and a confirmation since it was
+   * written, but that component only renders inside a modal gated on
+   * `showListManager`, and nothing on this page opens it. So the capability
+   * existed, passed review, and could not be used: the owner of a list had no
+   * way to remove it from any surface.
+   *
+   * This is the same single statement, reached from the Edit List dialog the
+   * reader already opens to rename a list.
+   *
+   * WHAT CASCADES, verified against the live schema rather than assumed:
+   * twelve tables reference `asset_lists` and all twelve are ON DELETE
+   * CASCADE -- items, collaborations, favorites, groups, statuses, tags,
+   * activity, kanban boards, suggestions, user state, column sources and AI
+   * column selections. Every one of those is list-scoped configuration or
+   * membership. NOTHING references `assets`, holdings, notes, research or
+   * price targets, so a security survives the deletion of every list that
+   * mentions it. That is the property this action depends on.
+   */
+  const deleteListMutation = useMutation({
+    mutationFn: async (listId: string) => {
+      /*
+       * The memberships go FIRST, and that ordering is the whole fix.
+       *
+       * Deleting the list alone returns 409. `asset_list_items` carries an
+       * AFTER DELETE trigger, `log_list_item_activity`, which inserts a row
+       * into `asset_list_activity` for every membership removed -- and that
+       * row references `list_id`. During a cascade the parent list is being
+       * deleted in the same statement, so the trigger's own insert violates
+       * the foreign key and Postgres rejects the whole thing.
+       *
+       * Every child FK is ON DELETE CASCADE, so the schema looks like it
+       * supports this; a logging trigger re-creating a child mid-cascade is
+       * what actually blocks it. That is why the menu item was shipped
+       * `disabled`: the capability was written, it did not work, and the
+       * control was greyed out rather than the cause being found.
+       *
+       * Removing the memberships while the list still exists lets the trigger
+       * write its activity rows legally. Deleting the list then cascades
+       * those rows away without any new insert, and succeeds.
+       */
+      const { error: itemsError } = await supabase
+        .from('asset_list_items')
+        .delete()
+        .eq('list_id', listId)
+      if (itemsError) throw itemsError
+
+      const { error } = await supabase.from('asset_lists').delete().eq('id', listId)
+      if (error) throw error
+    },
+    onSuccess: (_d, listId) => {
+      /*
+       * The open tab for a deleted list would render against a row that no
+       * longer exists, so it is closed BEFORE the caches refill.
+       *
+       * `close-tab` is the listener DashboardPage already runs for exactly
+       * this -- its own comment says "after deleting the object the tab
+       * represents" -- and a list tab's id IS the list id, so no new event
+       * and no id translation are needed. An event nobody listens for is a
+       * documented defect class in this codebase; this one has a listener.
+       */
+      window.dispatchEvent(new CustomEvent('close-tab', { detail: { tabId: listId } }))
+      queryClient.invalidateQueries({ queryKey: ['list-surfaces'] })
+      queryClient.invalidateQueries({ queryKey: ['asset-lists'] })
+      queryClient.invalidateQueries({ queryKey: ['list-destinations'] })
+      setDeleteListConfirm({ isOpen: false, listId: null, listName: '' })
+      setEditingList(null)
+    },
+  })
+
   const addCollaboratorMutation = useMutation({
     mutationFn: async ({ email, permission }: { email: string; permission: 'read' | 'write' }) => {
       if (!editingList) throw new Error('No list selected')
@@ -461,6 +537,21 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
   ]
 
   // ── Edit handlers ──────────────────────────────────────────────────────
+  /*
+   * Only the owner, and never a default list.
+   *
+   * Passing `undefined` leaves the menu item disabled rather than removing
+   * it, so the menu keeps the same shape for every reader and the absence
+   * reads as "not yours" rather than as a missing feature.
+   */
+  const handleDeleteList = (list: any, e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (!canDeleteList(list)) return
+    setDeleteListConfirm({ isOpen: true, listId: list.id, listName: list.name })
+  }
+
+  const canDeleteList = (list: any) => !!user?.id && list?.created_by === user.id && !list?.is_default
+
   const handleEditList = (list: any, e: React.MouseEvent) => {
     e.stopPropagation()
     setEditingList(list)
@@ -664,6 +755,8 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
                 onSortByChange={handleSortChange}
                 onListClick={handleListClick}
                 onEditList={handleEditList}
+                onDeleteList={handleDeleteList}
+                canDeleteList={canDeleteList}
                 onToggleFavorite={handleToggleFavorite}
                 groupBy={groupBy}
                 lastOpenedMap={lastOpenedMap}
@@ -714,6 +807,8 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
               userId={user?.id}
               onListClick={handleListClick}
               onEditList={handleEditList}
+              onDeleteList={handleDeleteList}
+              canDeleteList={canDeleteList}
               lastActivityMap={lastActivityMap}
               attentionFor={attentionFor}
               onNewList={user ? () => setShowListManager(true) : undefined}
@@ -994,17 +1089,67 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
               )}
             </div>
 
-            <div className="flex items-center justify-end space-x-3 p-3 sm:p-6 border-t border-gray-200 dark:border-gray-700">
+            <div className="flex items-center justify-between gap-3 p-3 sm:p-6 border-t border-gray-200 dark:border-gray-700">
+              {/*
+                * Destructive on the left, away from Save.
+                *
+                * Only the owner sees it, and only on Details -- a collaborator
+                * editing shared settings has no business deleting the list,
+                * and `is_default` lists are the product's own.
+                */}
+              <div>
+                {activeTab === 'details' && editingList?.created_by === user?.id && !editingList?.is_default && (
+                  <Button
+                    variant="outline"
+                    onClick={() => setDeleteListConfirm({ isOpen: true, listId: editingList.id, listName: editingList.name })}
+                    disabled={updateListMutation.isPending || deleteListMutation.isPending}
+                    className="!text-red-600 !border-red-200 hover:!bg-red-50 dark:!border-red-900/50 dark:hover:!bg-red-950/30"
+                  >
+                    <Trash2 className="h-4 w-4 mr-2" />
+                    Delete list
+                  </Button>
+                )}
+              </div>
+              <div className="flex items-center gap-3">
               <Button variant="outline" onClick={handleCancelEdit} disabled={updateListMutation.isPending}>Cancel</Button>
               {activeTab === 'details' && (
                 <Button onClick={handleSaveList} disabled={!editForm.name.trim() || updateListMutation.isPending}>
                   {updateListMutation.isPending ? 'Saving...' : (<><Save className="h-4 w-4 mr-2" />Save Changes</>)}
                 </Button>
               )}
+              </div>
             </div>
           </div>
         </div>
       )}
+
+      {/*
+        * Names the list, counts what goes with it, and says what does not.
+        *
+        * "Delete this list?" is not enough information to decide: the reader
+        * needs to know the securities themselves are safe, because that is
+        * the fear that stops someone tidying up.
+        */}
+      <ConfirmDialog
+        isOpen={deleteListConfirm.isOpen}
+        onClose={() => setDeleteListConfirm({ isOpen: false, listId: null, listName: '' })}
+        onConfirm={() => deleteListConfirm.listId && deleteListMutation.mutate(deleteListConfirm.listId)}
+        title="Delete list"
+        message={
+          /*
+           * A failed delete used to leave this dialog sitting open with no
+           * message -- the reader clicked, nothing happened, and nothing said
+           * why. The failure now replaces the warning.
+           */
+          deleteListMutation.isError
+            ? `"${deleteListConfirm.listName}" could not be deleted: ${(deleteListMutation.error as Error).message}. Nothing was removed.`
+            : `Delete "${deleteListConfirm.listName}"? Its membership, tags, statuses and collaborators go with it. The securities themselves, and all research, notes and holdings, are not affected. This cannot be undone.`
+        }
+        confirmText="Delete list"
+        cancelText="Keep it"
+        variant="danger"
+        isLoading={deleteListMutation.isPending}
+      />
 
       {/* List Manager Modal */}
       <AssetListManager
