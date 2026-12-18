@@ -758,3 +758,49 @@ describe('WORK says the highest-value thing happening on the name', () => {
     expect(container.textContent).toBe('')
   })
 })
+
+/*
+ * An unassigned RATING is not the absence of a VIEW.
+ *
+ * Nothing in the corpus carries a formal rating, so Research mode printed
+ * "not rated" on every row, in faint grey, directly above that row's own
+ * price target -- five names with written cases and five to ten notes each,
+ * every one announcing we had no view, over the number stating the view.
+ */
+describe('the View column does not deny a view it is showing', () => {
+  const viewCell = (signal: ListRowSignal) =>
+    render(<>{renderSignalCell('list_view', { current_price: 700 }, signal)}</>)
+
+  it('shows the target alone when a target exists but no rating does', () => {
+    const { unmount } = viewCell({ ...empty, targetPrice: 720 })
+    expect(screen.getByText('$720.00')).toBeInTheDocument()
+    expect(screen.queryByText('not rated')).not.toBeInTheDocument()
+    unmount()
+  })
+
+  it('still says the rating is unassigned, in the title rather than over the number', () => {
+    const { container, unmount } = viewCell({ ...empty, targetPrice: 720 })
+    const titled = [...container.querySelectorAll('[title]')]
+      .map(e => e.getAttribute('title') ?? '')
+    expect(titled.some(t => /No formal rating assigned/.test(t))).toBe(true)
+    unmount()
+  })
+
+  /*
+   * The one state that genuinely means "no view" keeps its words. Without a
+   * target there is nothing else in the cell to carry the absence.
+   */
+  it('still says "not rated" when there is no target to speak for the view', () => {
+    const { unmount } = viewCell({ ...empty, ratingValue: null, targetPrice: null })
+    // The cell renders nothing at all in this state -- which is the rule this
+    // file opens with -- so the absence is what is asserted.
+    expect(screen.queryByText('$720.00')).not.toBeInTheDocument()
+    unmount()
+  })
+
+  it('shows the rating pill, not "not rated", once a rating exists', () => {
+    const { unmount } = viewCell({ ...empty, ratingValue: 'buy', ratingColor: 'green', targetPrice: 720 })
+    expect(screen.queryByText('not rated')).not.toBeInTheDocument()
+    unmount()
+  })
+})

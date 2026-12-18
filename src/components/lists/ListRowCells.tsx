@@ -665,19 +665,40 @@ function ViewCell({ signal, price }: { signal: ListRowSignal; price: number | nu
 
   return (
     <span className="flex flex-col min-w-0 max-w-full gap-[3px] leading-none">
+      {/*
+        * An unassigned RATING is not the absence of a VIEW.
+        *
+        * Nothing in this corpus carries a formal rating, so every row in
+        * Research mode led with "not rated" printed directly above its own
+        * price target -- five names with written cases and five to ten notes
+        * each, every one of them announcing that we have no view, over the
+        * number that states the view. The target IS the view; the pill is
+        * one particular way of expressing it.
+        *
+        * So "not rated" is shown only where there is no target to speak for
+        * the view instead. It is not information lost: with a target on
+        * screen the absent pill already says no formal rating was assigned,
+        * and the title below says it in words for anyone who wants it. The
+        * cell still renders nothing at all when there is neither, which is
+        * the only state that genuinely means "no view".
+        */}
       {signal.ratingValue ? (
         <Hit entry="case" title={signal.conviction ? `${signal.conviction} conviction` : undefined}>
           <RatingPill value={signal.ratingValue} color={signal.ratingColor} />
           {signal.conviction && <ConvictionBars level={signal.conviction} />}
         </Hit>
-      ) : (
+      ) : signal.targetPrice == null ? (
         <span className="text-[10.5px] leading-none text-gray-300 dark:text-gray-600">not rated</span>
-      )}
+      ) : null}
 
       {signal.targetPrice != null ? (
         <Hit
           entry="valuation"
-          title={price != null ? `Against the last stored price of ${price.toFixed(2)}` : undefined}
+          title={[
+            price != null ? `Against the last stored price of ${price.toFixed(2)}` : null,
+            // Where the pill is absent, say so here rather than over the number.
+            signal.ratingValue ? null : 'No formal rating assigned',
+          ].filter(Boolean).join(' · ') || undefined}
         >
           <span className="text-[11.5px] font-semibold tabular-nums text-gray-700 dark:text-gray-200">
             ${signal.targetPrice.toFixed(2)}
