@@ -8,6 +8,7 @@ import type { PortfolioHolding, NavigateHandler } from './portfolio-tab-types'
 import type { Position } from '../../../lib/portfolio/holdings'
 import type { ValuationReliability } from '../../../lib/portfolio/valuation-reliability'
 import { isAffectedRow } from '../../../lib/portfolio/valuation-reliability'
+import { CompanyMark } from '../../common/CompanyMark'
 import {
   AffectedRowMarker,
   ValuationReliabilityChip,
@@ -765,6 +766,18 @@ export function PositionsTab({
                       >
                         <div className="flex items-center gap-1.5">
                           <div className={`w-1 h-1 rounded-full shrink-0 ${isSelected ? 'bg-primary-500' : 'bg-transparent'}`} />
+                          {/* The same shared mark as the asset header, search,
+                              All Assets and Lists. 16px here because this cell
+                              stacks the ticker over the company name, so the
+                              mark sits against two lines rather than one.
+                              Renders nothing when we hold no logo, so a
+                              position without one keeps its full width. */}
+                          <CompanyMark
+                            symbol={row.symbol}
+                            name={row.companyName}
+                            size="sm"
+                            className="!h-4 !w-4"
+                          />
                           <div className="min-w-0">
                             <div className="text-[13px] font-bold text-gray-900 tracking-wide leading-tight dark:text-white">{row.symbol}</div>
                             {/* Named rather than merely absent from the

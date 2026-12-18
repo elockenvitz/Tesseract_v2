@@ -3940,6 +3940,24 @@ export function AssetTableView({
                                           <ChevronRight className={clsx('h-3.5 w-3.5 text-gray-400 transition-transform duration-150', isExpanded && 'rotate-90')} />
                                         </button>
                                       )}
+                                      {/*
+                                        * Only in the STACKED mode, where the
+                                        * ticker carries the company name on a
+                                        * second line. That column is wide and the
+                                        * mark sits against two lines of text.
+                                        *
+                                        * NOT in the narrow ticker-only mode: a
+                                        * mark there truncated NVDA to "NVD.", and
+                                        * a clipped ticker is worse than no logo.
+                                        */}
+                                      {tickerCarriesCompany && density !== 'micro' && (
+                                        <CompanyMark
+                                          symbol={asset.symbol}
+                                          name={asset.company_name}
+                                          size="sm"
+                                          className="!h-5 !w-5"
+                                        />
+                                      )}
                                       <div className="min-w-0 flex-1">
                                         <div className="flex items-center gap-1.5 min-w-0">
                                           {/* The ticker never truncates. It is the
@@ -4898,8 +4916,22 @@ export function AssetTableView({
                                         </div>
                                       )}
                                       {col.id === 'companyName' && (
-                                        <span className="pro-company-name flex-1 min-w-0 truncate">
-                                          {asset.company_name || '\u2014'}
+                                        /* The Lists rendering path. Same mark,
+                                           same 18px, same column as All Assets:
+                                           a security must not look like two
+                                           different things on two surfaces. */
+                                        <span className="flex items-center gap-2 flex-1 min-w-0">
+                                          {effectiveDensity !== 'micro' && (
+                                            <CompanyMark
+                                              symbol={asset.symbol}
+                                              name={asset.company_name}
+                                              size="sm"
+                                              className="!h-[18px] !w-[18px]"
+                                            />
+                                          )}
+                                          <span className="pro-company-name min-w-0 truncate">
+                                            {asset.company_name || '\u2014'}
+                                          </span>
                                         </span>
                                       )}
                                       {col.id === 'coverage' && (() => {
