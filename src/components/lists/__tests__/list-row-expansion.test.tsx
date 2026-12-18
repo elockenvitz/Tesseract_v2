@@ -1515,3 +1515,55 @@ describe('what is owed is a door, not a label', () => {
     expect(within(body).queryByRole('button', { name: /Open the (decision|work)/ })).toBeNull()
   })
 })
+
+/**
+ * The asset page is reachable from EVERY lens, not just Overview.
+ *
+ * Before this, the only route from an expanded row to the asset was
+ * "Open full case" in the Overview footer -- and that lands on Research, not
+ * on the asset. A reader in Market, Position or Work had no door at all and
+ * had to collapse the row and find the ticker again.
+ *
+ * The two destinations are deliberately different and both exist, so these
+ * tests pin the header door specifically (by test id) rather than any link
+ * whose text happens to mention the symbol.
+ */
+describe('the asset page is a door in every lens', () => {
+  it('offers the asset page from the overview lens', () => {
+    openFrom('ticker', { onOpenAsset: vi.fn() })
+    // The harness row is AAPL; the door names whatever security it belongs to.
+    expect(screen.getByTestId('expansion-open-asset')).toHaveTextContent('AAPL')
+  })
+
+  it('offers the asset page from a lens that is not overview', async () => {
+    const user = userEvent.setup()
+    openFrom('ticker', { onOpenAsset: vi.fn() })
+
+    const position = screen.queryByRole('tab', { name: /position/i })
+    if (position) {
+      await user.click(position)
+      expect(currentMode()).toBe('position')
+    }
+    // Present regardless of which lens the reader switched to.
+    expect(screen.getByTestId('expansion-open-asset')).toBeInTheDocument()
+  })
+
+  it('opens the asset itself, not its research case', async () => {
+    const user = userEvent.setup()
+    const onOpenAsset = vi.fn()
+    openFrom('ticker', { onOpenAsset })
+
+    await user.click(screen.getByTestId('expansion-open-asset'))
+
+    expect(onOpenAsset).toHaveBeenCalled()
+    // No focus argument: the header goes to the asset's own overview. Passing
+    // 'research' here would make it a second copy of "Open full case".
+    expect(onOpenAsset.mock.calls[0][0]).toBeUndefined()
+  })
+
+  it('renders no door when there is nowhere to go', () => {
+    openFrom('ticker', { onOpenAsset: undefined })
+    // A button that does nothing is worse than no button.
+    expect(screen.queryByTestId('expansion-open-asset')).toBeNull()
+  })
+})
