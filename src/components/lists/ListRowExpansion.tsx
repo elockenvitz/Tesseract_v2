@@ -1020,6 +1020,15 @@ export function ListRowExpansion({
         maximized={maximized}
         onToggleMaximize={onToggleMaximize}
         /*
+         * The asset page, reachable from every lens.
+         *
+         * Uses the same `onOpenAsset` the footer's "Open full case" uses, but
+         * with no focus argument, so it lands on the asset's own overview
+         * rather than on Research. The two are different destinations and now
+         * both exist: the header goes to the asset, the footer to its case.
+         */
+        onOpenAssetPage={onOpenAsset ? () => onOpenAsset() : undefined}
+        /*
          * The desk's stance, stated once above every mode.
          *
          * Identical in all six — the view does not change because the reader

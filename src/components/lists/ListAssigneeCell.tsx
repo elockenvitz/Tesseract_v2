@@ -52,9 +52,14 @@ export function ListAssigneeCell({ rowId, listId, assignee, canEdit }: ListAssig
       <span className="text-[13px] font-medium text-gray-700 dark:text-gray-300 truncate">{displayName(assignee)}</span>
     </div>
   ) : (
+    /*
+     * Same reasoning as the status cell: unassigned rendered as "—", which
+     * reads as an empty field rather than as "nobody owns this yet, and you
+     * can fix that". Named only where the reader can actually assign.
+     */
     <div className="inline-flex items-center gap-1 text-gray-400 dark:text-gray-500">
       <User className="h-3.5 w-3.5" />
-      <span className="text-[13px]">—</span>
+      <span className="text-[13px]">{canEdit ? <span className="text-[11.5px]">Assign</span> : '—'}</span>
     </div>
   )
 

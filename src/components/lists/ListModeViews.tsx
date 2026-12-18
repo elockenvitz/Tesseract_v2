@@ -525,7 +525,7 @@ export function ModeLayout({
  */
 export function ExpansionShell({
   symbol, companyName, state, lead, modes, activeMode, onModeChange, action, children,
-  maximized, onToggleMaximize,
+  maximized, onToggleMaximize, onOpenAssetPage,
 }: {
   symbol: string
   companyName?: string | null
@@ -548,15 +548,44 @@ export function ExpansionShell({
    */
   maximized?: boolean
   onToggleMaximize?: () => void
+  /**
+   * The way out to the full Asset Page, from every lens.
+   *
+   * Previously the only route to the asset was "Open full case" in the
+   * Overview footer -- one lens, one phrasing, and it lands on Research
+   * rather than on the asset itself. A reader three lenses deep in Position
+   * or Work had no door at all and had to collapse the row and find the
+   * ticker again. This sits in the header, so it is in the same place
+   * whatever the reader is looking at.
+   */
+  onOpenAssetPage?: () => void
 }) {
   return (
     <div className="h-full min-h-0 flex flex-col px-6 pt-3.5 pb-3.5">
       {/* ── Identity, state, navigation ──────────────────────────────── */}
       <header className="flex-shrink-0 flex items-start justify-between gap-6 pb-3">
         <div className="min-w-0 flex items-baseline gap-2.5">
-          <span className="text-[19px] font-semibold tracking-[-0.02em] text-gray-900 dark:text-white tabular-nums">
-            {symbol}
-          </span>
+          {/*
+            * The ticker is the door, here as in the table.
+            *
+            * Same gesture in both places: the name of the security takes you
+            * to the security. Falls back to plain text when there is nowhere
+            * to go, rather than rendering a button that does nothing.
+            */}
+          {onOpenAssetPage ? (
+            <button
+              type="button"
+              onClick={onOpenAssetPage}
+              title={`Open the ${symbol} asset page`}
+              className="text-[19px] font-semibold tracking-[-0.02em] text-gray-900 dark:text-white tabular-nums rounded hover:underline underline-offset-[3px] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+            >
+              {symbol}
+            </button>
+          ) : (
+            <span className="text-[19px] font-semibold tracking-[-0.02em] text-gray-900 dark:text-white tabular-nums">
+              {symbol}
+            </span>
+          )}
           {companyName && (
             <span className="text-[12.5px] text-gray-400 dark:text-gray-500 truncate max-w-[260px]">
               {companyName}
@@ -607,6 +636,23 @@ export function ExpansionShell({
           * segmented control. `data-testid` because the control is the thing
           * the acceptance pass clicks.
           */}
+        {/*
+          * Named, not an icon. "Open NVDA" says where it goes; an arrow
+          * glyph beside a maximize glyph would be two unlabelled squares.
+          */}
+        {onOpenAssetPage && (
+          <button
+            type="button"
+            data-testid="expansion-open-asset"
+            onClick={onOpenAssetPage}
+            title={`Open the full ${symbol} asset page`}
+            className="flex-shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+          >
+            <ExternalLink className="h-[13px] w-[13px]" aria-hidden />
+            Open {symbol}
+          </button>
+        )}
+
         {onToggleMaximize && (
           <button
             type="button"
