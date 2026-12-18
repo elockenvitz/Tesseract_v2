@@ -1732,9 +1732,37 @@ export function PositionMode(p: {
                 {shownRows.map((r, i) => (
                   <div key={r.portfolioId ?? i}
                     className="grid grid-cols-[minmax(0,1fr)_72px_72px_84px] gap-x-3 py-1.5 text-[12.5px] tabular-nums">
-                    <span className="truncate text-gray-700 dark:text-gray-300">
-                      {r.portfolioName ?? 'Unnamed book'}
-                    </span>
+                    {/*
+                      * The book name is the way into the book.
+                      *
+                      * Position told the reader this security is 5.30% of
+                      * Brightwater Global Equity and then offered no route
+                      * there -- the one surface that could answer the next
+                      * question ("what else is in it, and how is it doing")
+                      * was dead text. `open-portfolio` is the listener
+                      * DashboardPage already runs for this; it needs the id,
+                      * so a row without one stays plain rather than becoming
+                      * a button that goes nowhere.
+                      */}
+                    {r.portfolioId ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          window.dispatchEvent(new CustomEvent('open-portfolio', {
+                            detail: { id: r.portfolioId, name: r.portfolioName },
+                          }))
+                        }}
+                        title={`Open ${r.portfolioName ?? 'this book'}`}
+                        className="truncate text-left text-gray-700 dark:text-gray-300 rounded hover:text-blue-600 hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                      >
+                        {r.portfolioName ?? 'Unnamed book'}
+                      </button>
+                    ) : (
+                      <span className="truncate text-gray-700 dark:text-gray-300">
+                        {r.portfolioName ?? 'Unnamed book'}
+                      </span>
+                    )}
                     <span className="text-right text-gray-500 dark:text-gray-400">
                       {r.shares?.toLocaleString() ?? '—'}
                     </span>
