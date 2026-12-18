@@ -107,6 +107,11 @@ const TOOLING_TESTS = [
      covers bypasses RLS, so a suite the runner ignores would have been the
      worst possible place for this defect class to recur. */
   'scripts/staging/__tests__/**/*.test.mjs',
+  /* Logo acquisition. Same anchoring problem a third time: the pattern above
+     reaches `scripts/staging`, not `scripts/logos`. The parser these tests
+     cover failed silently on all 25 securities because it knew one response
+     shape, so an unrun suite is exactly the wrong outcome here. */
+  'scripts/logos/__tests__/**/*.test.mjs',
   /* Edge Function shared modules. Same reasoning again: `supabase/functions`
      is outside `src`, so the `unit` project's `src/**` glob cannot see it,
      and without this entry the suite would report "No test files found" and
