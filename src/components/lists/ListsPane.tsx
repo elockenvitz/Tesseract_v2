@@ -31,8 +31,11 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Plus, Search, Star, Users, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Plus, Search, Star, Users, X, MoreHorizontal } from 'lucide-react'
 import clsx from 'clsx'
+import { useAuth } from '../../hooks/useAuth'
+import { useDeleteList } from '../../hooks/lists/useDeleteList'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { useListSurfaces, type ListSurface } from '../../hooks/lists/useListSurfaces'
 import { AssetListManager } from './AssetListManager'
 
@@ -63,7 +66,30 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [query, setQuery] = useState('')
   const [managerOpen, setManagerOpen] = useState(false)
+  /* Which row's contextual menu is open, and which list a delete is
+     confirming against. Both are pane-local; neither is persisted. */
+  const [menuFor, setMenuFor] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const { user } = useAuth()
+  const userId = user?.id ?? null
+  const deleteList = useDeleteList(() => setDeleteTarget(null))
+
+  /*
+   * An open menu closes on the next click anywhere else, and on Escape.
+   * Without this the only way to dismiss it is to pick something.
+   */
+  useEffect(() => {
+    if (!menuFor) return
+    const close = () => setMenuFor(null)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuFor(null) }
+    window.addEventListener('click', close)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('click', close)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [menuFor])
 
   /*
    * `collaborative` is the third bucket the hook returns and it must not be
@@ -269,9 +295,22 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
               </div>
               {group.lists.map(list => {
                 const active = list.id === activeListId
+                /*
+                 * Who may manage this list.
+                 *
+                 * Ownership only, from the row the surface already carries.
+                 * The menu shows nothing it cannot perform: a reader looking
+                 * at a list someone else owns gets the settings entry and no
+                 * delete, rather than a greyed-out verb that looks like a
+                 * permission problem.
+                 */
+                const owned = !!userId && list.created_by === userId
                 return (
-                  <button
+                  <div
                     key={list.id}
+                    className="group relative flex items-center"
+                  >
+                  <button
                     type="button"
                     onClick={() => openList(list)}
                     aria-current={active ? 'true' : undefined}
@@ -280,7 +319,7 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
                       /* 34px rows, as the prototype has them: tall enough to
                          scan a name without the pane turning into a wall of
                          text, and a comfortable pointer target. */
-                      'group flex w-full items-center gap-2 rounded-[5px] px-[9px] py-2 text-left text-[12px] leading-[1.25] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500',
+                      'flex w-full min-w-0 items-center gap-2 rounded-[5px] px-[9px] py-2 text-left text-[12px] leading-[1.25] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500',
                       active
                         /* Restrained: a tinted ground and a weight shift, no
                            border and no bar. The prototype's #e9eefb/#2449a9
@@ -305,13 +344,104 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
                       <span
                         className={clsx(
                           'flex-shrink-0 text-[10.5px] tabular-nums',
-                          active ? 'text-blue-700 dark:text-blue-300' : 'text-gray-400'
+                          active ? 'text-blue-700 dark:text-blue-300' : 'text-gray-400',
+                          /* Yields to the menu button on hover rather than
+                             sitting beside it: two small numbers-and-glyphs
+                             at the same end of a 12px row is noise. */
+                          'group-hover:opacity-0 group-focus-within:opacity-0',
+                          menuFor === list.id && 'opacity-0',
                         )}
                       >
                         {list.item_count}
                       </span>
                     )}
                   </button>
+
+                  {/*
+                    * List management, where the list is.
+                    *
+                    * Everything here already existed and was reachable only
+                    * through the manager dialog, which opens on its create
+                    * form -- so from the pane there was no route to a list's
+                    * own settings and no route at all to deleting one. The
+                    * menu performs nothing itself: settings open the manager
+                    * the application already has, and the delete is the same
+                    * mutation that dialog runs, now shared.
+                    */}
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation()
+                      setMenuFor(menuFor === list.id ? null : list.id)
+                    }}
+                    aria-haspopup="menu"
+                    aria-expanded={menuFor === list.id}
+                    aria-label={`Manage ${list.name}`}
+                    title={`Manage ${list.name}`}
+                    className={clsx(
+                      'absolute right-[5px] flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-[#8793a3]',
+                      'opacity-0 transition-opacity hover:bg-white hover:text-gray-900 focus:outline-none',
+                      'focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-blue-500',
+                      'group-hover:opacity-100 group-focus-within:opacity-100',
+                      menuFor === list.id && 'opacity-100 bg-white text-gray-900',
+                      'dark:hover:bg-white/10 dark:hover:text-gray-100',
+                    )}
+                  >
+                    <MoreHorizontal className="h-3.5 w-3.5" aria-hidden />
+                  </button>
+
+                  {menuFor === list.id && (
+                    <div
+                      role="menu"
+                      className="absolute right-0 top-[30px] z-30 w-44 overflow-hidden rounded-md border border-[#e2e7ee] bg-white py-1 shadow-lg dark:border-white/10 dark:bg-gray-800"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => { setMenuFor(null); openList(list) }}
+                        className="block w-full px-3 py-1.5 text-left text-[12px] text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/[0.06]"
+                      >
+                        Open list
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => { setMenuFor(null); setManagerOpen(true) }}
+                        className="block w-full px-3 py-1.5 text-left text-[12px] text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/[0.06]"
+                      >
+                        List settings…
+                      </button>
+                      {/* Sharing lives on the open list's own header, where
+                          the collaborator list is. Routing there beats a
+                          second copy of that dialog. */}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => { setMenuFor(null); openList(list) }}
+                        className="block w-full px-3 py-1.5 text-left text-[12px] text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-white/[0.06]"
+                      >
+                        Open to share…
+                      </button>
+                      {owned && (
+                        <>
+                          <div className="my-1 border-t border-[#edf0f4] dark:border-white/[0.07]" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMenuFor(null)
+                              deleteList.reset()
+                              setDeleteTarget({ id: list.id, name: list.name })
+                            }}
+                            className="block w-full px-3 py-1.5 text-left text-[12px] text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
+                          >
+                            Delete list
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  </div>
                 )
               })}
             </div>
@@ -340,6 +470,36 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
           setManagerOpen(false)
           openList(list)
         }}
+      />
+
+      {/*
+        * Names the list it is about to delete, and says what survives.
+        *
+        * A list owns its membership rows and nothing else: the securities,
+        * their research, the holdings and every investment record belong to
+        * the organisation, not to the list, and none of them are touched.
+        * Saying so is the difference between a confirmation a reader can act
+        * on and one they have to guess at.
+        */}
+      <ConfirmDialog
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => { if (deleteTarget) deleteList.mutate(deleteTarget.id) }}
+        title="Delete list"
+        message={deleteTarget
+          ? (deleteList.isError
+            ? `"${deleteTarget.name}" could not be deleted. A list that still holds `
+              + 'securities cannot be removed yet: the database records the removal of '
+              + 'each one against the list itself, which is gone by then. Remove the '
+              + 'securities from the list first, then delete it. This is a known defect '
+              + 'and it has been reported.'
+            : `Delete "${deleteTarget.name}"? The list and its membership rows go; `
+              + 'the securities, their research and any holdings stay. This cannot be undone.')
+          : ''}
+        confirmText={deleteList.isError ? 'Try again' : 'Delete list'}
+        cancelText="Cancel"
+        variant="danger"
+        isLoading={deleteList.isPending}
       />
     </>
   )

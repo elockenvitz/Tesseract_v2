@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { List, Plus, Search, X, Users, Share2, MoreVertical, Edit3, Trash2, Star, UserPlus } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
+import { useDeleteList } from '../../hooks/lists/useDeleteList'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrganization } from '../../contexts/OrganizationContext'
 import { Card } from '../ui/Card'
@@ -312,20 +313,10 @@ export function AssetListManager({ isOpen, onClose, onListSelect, selectedAssetI
   })
 
   // Delete list mutation
-  const deleteListMutation = useMutation({
-    mutationFn: async (listId: string) => {
-      const { error } = await supabase
-        .from('asset_lists')
-        .delete()
-        .eq('id', listId)
-
-      if (error) throw error
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['asset-lists'] })
-      setDeleteConfirm({ isOpen: false, listId: null, listName: '' })
-    }
-  })
+  /* Shared with the Lists pane's contextual menu. See `useDeleteList`. */
+  const deleteListMutation = useDeleteList(() =>
+    setDeleteConfirm({ isOpen: false, listId: null, listName: '' }),
+  )
 
   // Add asset to list mutation
   const addToListMutation = useMutation({

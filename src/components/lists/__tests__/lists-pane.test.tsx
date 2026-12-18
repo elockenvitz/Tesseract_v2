@@ -44,6 +44,21 @@ vi.mock('../AssetListManager', () => ({
     isOpen ? <div data-testid="asset-list-manager" /> : null,
 }))
 
+/*
+ * The pane owns a delete mutation now (`useDeleteList`, shared with the
+ * manager dialog), so it needs a QueryClient. Mocked rather than provided:
+ * these tests are about grouping, selection and navigation, and a real client
+ * would let a stray fetch decide whether they pass. Every assertion below is
+ * unchanged.
+ */
+vi.mock('../../../hooks/lists/useDeleteList', () => ({
+  useDeleteList: () => ({ mutate: vi.fn(), isPending: false }),
+}))
+
+vi.mock('../../../hooks/useAuth', () => ({
+  useAuth: () => ({ user: { id: 'u1' } }),
+}))
+
 import { ListsPane } from '../ListsPane'
 
 const list = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
@@ -262,5 +277,61 @@ describe('the Lists workspace renders full-width', () => {
     for (const stillPadded of ["'asset'", "'portfolio'", "'note'", "'theme'"]) {
       expect(list).not.toContain(stillPadded)
     }
+  })
+})
+
+/*
+ * List management, reachable from the list.
+ *
+ * Everything the menu offers already existed and was reachable only through
+ * the manager dialog, which opens on its create form -- so from the pane
+ * there was no route to a list's settings and none at all to deleting one.
+ */
+describe('the contextual menu on a pane row', () => {
+  beforeEach(() => {
+    surfaces.myLists = [list('a', 'Core Holdings', { created_by: 'u1' })]
+    surfaces.sharedWithMe = [list('c', 'Healthcare Coverage', { created_by: 'someone-else' })]
+    surfaces.collaborative = []
+    surfaces.favoriteSet = new Set<string>()
+  })
+
+  it('gives every list a named management control', () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    expect(screen.getByRole('button', { name: 'Manage Core Holdings' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Manage Healthcare Coverage' })).toBeInTheDocument()
+  })
+
+  it('offers delete on a list the reader owns', async () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Manage Core Holdings' }))
+    expect(screen.getByRole('menuitem', { name: 'Delete list' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /List settings/ })).toBeInTheDocument()
+  })
+
+  it('does NOT offer delete on a list owned by somebody else', async () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Manage Healthcare Coverage' }))
+    // Absent, not disabled: a greyed-out verb reads as a bug, not a boundary.
+    expect(screen.queryByRole('menuitem', { name: 'Delete list' })).not.toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /List settings/ })).toBeInTheDocument()
+  })
+
+  it('names the exact list in the confirmation, and what survives it', async () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Manage Core Holdings' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete list' }))
+
+    const dialog = screen.getByText(/Delete "Core Holdings"\?/)
+    expect(dialog).toBeInTheDocument()
+    expect(dialog.textContent).toMatch(/securities, their research and any holdings stay/)
+    expect(dialog.textContent).toMatch(/cannot be undone/)
+  })
+
+  it('opens one row\'s menu at a time', async () => {
+    render(<ListsPane activeListId="a" activeListName="Core Holdings" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Manage Core Holdings' }))
+    expect(screen.getAllByRole('menu')).toHaveLength(1)
+    await userEvent.click(screen.getByRole('button', { name: 'Manage Healthcare Coverage' }))
+    expect(screen.getAllByRole('menu')).toHaveLength(1)
   })
 })
