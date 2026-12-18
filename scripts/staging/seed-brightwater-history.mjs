@@ -1907,6 +1907,11 @@ if (DUPLICATE_TEMPLATES.length) {
 const stageRows = []
 const tmplItemRows = []   // workflow_checklist_templates, for the TEMPLATE
 const runRows = []        // branch workflows, one per run
+/* Separate from `stageRows` ONLY because of write order: `stageRows` is
+ * flushed before the branch workflows exist, and a run's stage references
+ * the run, so flushing it there would be a foreign-key violation against a
+ * workflow that has not been inserted yet. Same shape, later write. */
+const runStageRows = []   // workflow_stages, COPIED PER RUN
 const runItemRows = []    // workflow_checklist_templates, COPIED PER RUN
 const assetProgress = []
 const portfolioProgress = []
@@ -1969,6 +1974,37 @@ for (const r of PROCESS_RUNS) {
     metadata: meta({ run: r.key, cycle: r.suffix }),
     created_at: at(r.started_day, `run-${r.key}`),
     updated_at: at(r.started_day, `run-${r.key}`),
+  })
+
+  /* THE PER-RUN STAGE COPY, which is the same omission as the item copy
+   * below and was missed when that one was fixed.
+   *
+   * `InvestmentTimeline` reads `workflow_stages` by the OPEN workflow's id,
+   * and the open workflow is the run, never the template. With no rows for
+   * the run it renders "This process has no stages", so on staging every
+   * single live process run -- 15 of them, across all three branches that
+   * had subjects -- dead-ended the moment a reader pressed Resume. Starting
+   * a brand new process did the same thing, because the picker deliberately
+   * offers branches and not templates ("asset-scoped workflow branches (not
+   * templates)"), so there was no process a user could start that worked.
+   *
+   * This is a copy, not an invention: same stage_key, label, description,
+   * order and deadline as the template the run was branched from, which is
+   * also where `runItemRows` below already takes its stage_id. Nothing here
+   * decides what a stage IS. */
+  t.stages.forEach((s, i) => {
+    runStageRows.push({
+      id: sid('wf-run-stage', `${r.key}-${s.key}`),
+      workflow_id: runId,
+      stage_key: s.key,
+      stage_label: s.label,
+      stage_description: s.description,
+      sort_order: i,
+      standard_deadline_days: s.deadline_days,
+      checklist_items: s.items.map(([id, text, required]) => ({ id, text, required })),
+      created_at: at(r.started_day, `run-stage-${r.key}-${s.key}`),
+      updated_at: at(r.started_day, `run-stage-${r.key}-${s.key}`),
+    })
   })
 
   /* THE PER-RUN TEMPLATE COPY. Without this every requirement below renders
@@ -2093,6 +2129,8 @@ await put('workflows', PROCESS_TEMPLATES.map((t) => ({
 await putChild('workflow_stages', stageRows, 'workflow_id')
 await putChild('workflow_checklist_templates', tmplItemRows, 'workflow_id')
 await put('workflows', runRows, { conflict: 'id', service: true })
+/* After the branches exist, for the foreign key. See `runStageRows`. */
+await putChild('workflow_stages', runStageRows, 'workflow_id')
 await putChild('workflow_checklist_templates', runItemRows, 'workflow_id')
 await putChild('asset_workflow_progress', assetProgress, 'workflow_id')
 await putChild('portfolio_workflow_progress', portfolioProgress, 'workflow_id')
@@ -2620,6 +2658,22 @@ async function verify() {
     .from('workflow_stages').select('workflow_id')).data ?? []).map((s) => s.workflow_id))
   check('every process template has stages', templates.length,
     templates.filter((t) => !stageOwners.has(t.id)), 'are empty shells')
+
+  /*
+   * And every RUN, which is the half this check named but never looked at.
+   *
+   * A template is not what a reader opens. The Work tab opens the BRANCH,
+   * the process switcher offers branches and not templates by design, and
+   * `InvestmentTimeline` looks up `workflow_stages` by whichever workflow is
+   * open. So a run with no stages is the empty shell that actually reaches
+   * a person, and this file reported 24 checks green across every seed while
+   * all 15 live runs on staging dead-ended on "This process has no stages".
+   *
+   * The check above was true the whole time. It was just not a check on the
+   * thing that renders.
+   */
+  check('every process run has stages', runs.length,
+    runs.filter((r) => !stageOwners.has(r.id)), 'are empty shells a reader can open')
 
   const byName = templates.reduce((m, t) => m.set(t.name, (m.get(t.name) ?? 0) + 1), new Map())
   check('no process template name appears twice', templates.length,
