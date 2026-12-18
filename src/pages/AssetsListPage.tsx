@@ -15,6 +15,7 @@ import { useIsMobile } from '../hooks/useMediaQuery'
 import { ListSkeleton } from '../components/common/LoadingSkeleton'
 import { ASSET_REFERENCE_SELECT } from '../lib/assets/asset-columns'
 import { useAssetPortfolioPresence } from '../hooks/useAssetPortfolioPresence'
+import { SaveAsListButton } from '../components/lists/SaveAsListButton'
 import {
   ALL_ASSETS_COLUMN_PRESET,
   ALL_ASSETS_COLUMN_PRESET_VERSION,
@@ -107,6 +108,9 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
    * instead of flashing a zero on first paint.
    */
   const [visible, setVisible] = useState<number | null>(null)
+  /* Which rows survived the table's filters, so the screen can become a list. */
+  const [visibleIds, setVisibleIds] = useState<string[]>([])
+  const handleVisibleAssetsChange = useCallback((ids: string[]) => setVisibleIds(ids), [])
   /* Stable identity, or the effect that calls it re-fires every render. */
   const handleVisibleCountChange = useCallback((n: number) => setVisible(n), [])
   // Fetch all assets
@@ -254,12 +258,22 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
         * Deliberately the same shape and type scale as the Lists header, so
         * the two read as one product rather than two.
         */}
-      <div className="w-full flex items-end justify-between gap-6 px-4 pt-3 pb-2">
-        <div className="min-w-0">
-          <h1 className="text-[25px] font-bold tracking-[-0.03em] leading-none text-gray-900 dark:text-gray-50">
+      {/*
+        * One line, not three.
+        *
+        * The title, the sentence under it and the count stood in a 70px band
+        * of their own, above a 40px toolbar, above a 38px header row -- 183px
+        * of chrome before the first security on a surface whose entire job is
+        * to show a lot of securities at once. The title and the description
+        * are now baseline-aligned on one row, so the sentence costs nothing
+        * extra and disappears first when the window is narrow.
+        */}
+      <div className="w-full flex items-baseline justify-between gap-4 px-4 pt-2 pb-1.5">
+        <div className="flex items-baseline gap-2.5 min-w-0">
+          <h1 className="text-[20px] font-bold tracking-[-0.03em] leading-none text-gray-900 dark:text-gray-50 flex-none">
             Assets
           </h1>
-          <p className="mt-1.5 text-[12.5px] text-gray-500 dark:text-gray-400">
+          <p className="truncate text-[12px] text-gray-500 dark:text-gray-400 hidden sm:block">
             Every name on the platform, whether or not you hold it.
           </p>
         </div>
@@ -273,6 +287,11 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
           * anyone typed: "39 assets" standing over five Healthcare rows. The
           * table now reports how many survived.
           */}
+        <div className="flex items-baseline gap-3 flex-none">
+        {/* The screen is only useful if it can become something. */}
+        {!isLoading && visibleIds.length > 0 && (
+          <SaveAsListButton assetIds={visibleIds} totalCount={total} />
+        )}
         {!isLoading && total > 0 && (
           <span className="flex-none text-[12.5px] text-gray-500 dark:text-gray-400 tabular-nums">
             <span className="font-semibold text-gray-900 dark:text-gray-100">
@@ -284,12 +303,14 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
             asset{(visible ?? total) === 1 ? '' : 's'}
           </span>
         )}
+        </div>
       </div>
       <div className="flex-1 min-h-0">
         <AssetTableView
           assets={assets || []}
           isLoading={isLoading}
           onVisibleCountChange={handleVisibleCountChange}
+          onVisibleAssetsChange={handleVisibleAssetsChange}
           /* All Assets has no other filter, so the toolbar carries it. */
           showFilterControl
           onAssetSelect={onAssetSelect}

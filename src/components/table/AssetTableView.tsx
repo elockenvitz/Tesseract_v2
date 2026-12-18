@@ -253,6 +253,15 @@ interface AssetTableViewProps {
    */
   onVisibleCountChange?: (visible: number) => void
   /**
+   * The ids currently surviving search, filters and the active tab.
+   *
+   * The count alone could say "5 of 39" but not WHICH five, so a caller could
+   * report a screen and not act on it. This is what lets All Assets turn a
+   * filtered view into a list without re-implementing the filter logic that
+   * already lives in `filteredAssets`.
+   */
+  onVisibleAssetsChange?: (assetIds: string[]) => void
+  /**
    * Columns the caller's preset refuses to show, so a stored layout cannot
    * resurrect one the product has removed. See `columnPersistence`.
    */
@@ -557,6 +566,7 @@ export function AssetTableView({
   assets,
   isLoading = false,
   onVisibleCountChange,
+  onVisibleAssetsChange,
   columnForcedHidden,
   showFilterControl = false,
   onAssetSelect,
@@ -1418,6 +1428,18 @@ export function AssetTableView({
   useEffect(() => {
     onVisibleCountChange?.(filteredAssets.length)
   }, [filteredAssets.length, onVisibleCountChange])
+
+  /*
+   * Keyed on the ids themselves, not the array identity.
+   *
+   * `filteredAssets` is a new array on every render that touches its inputs,
+   * so depending on it directly would fire this on renders where the SET had
+   * not changed -- and the caller stores it in state, which would then loop.
+   */
+  const visibleIdsKey = filteredAssets.map(a => a.id).join(',')
+  useEffect(() => {
+    onVisibleAssetsChange?.(visibleIdsKey ? visibleIdsKey.split(',') : [])
+  }, [visibleIdsKey, onVisibleAssetsChange])
 
   // Grouped assets for table view
   const groupedAssets = useMemo(() => {
