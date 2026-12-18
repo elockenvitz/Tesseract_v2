@@ -459,9 +459,17 @@ export function ModeLayout({
   railWidth?: 'sm' | 'md' | 'lg'
 }) {
   return (
-    <div className="flex flex-col h-full min-h-0">
+    /*
+     * `min-h-full`, not `h-full`.
+     *
+     * The panel used to be a fixed-height region and this layout clipped to
+     * it. That premise is gone: the expanded row measures what it renders
+     * (`measureExpandedRows` in AssetTableView), so the panel is now as tall
+     * as its content and this container states a floor instead of a ceiling.
+     */
+    <div className="flex flex-col min-h-full">
       <div className={clsx(
-        'flex-1 min-h-0 grid gap-x-7',
+        'flex-1 grid gap-x-7',
         rail
           ? railWidth === 'sm'
             ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,196px)]'
@@ -471,22 +479,23 @@ export function ModeLayout({
           : 'grid-cols-1',
       )}>
         {/*
-          * `overflow-hidden`, never `auto`.
+          * Neither `overflow-hidden` nor `auto`: the column simply grows.
           *
-          * An inspector is a fixed-height region inside a virtualised row, so
-          * overflowing content used to grow a scrollbar — which put a second
-          * scroll surface inside the one the reader is already scrolling, and
-          * meant a mode could silently hide half its content behind a
-          * 4px-wide bar nobody looks for.
+          * The old rule here was to CLIP, and it was right for a fixed-height
+          * panel -- a scrollbar inside the surface the reader is already
+          * scrolling hides content behind a 4px bar nobody looks for. But
+          * clipping only avoids that by cutting the content instead, which is
+          * what the research lens was doing: sliced mid-paragraph, no
+          * scrollbar, nothing to say more existed.
           *
-          * The honest alternative is to CLAMP: every mode states as much as
-          * fits and links to the workspace for the rest. So the containers
-          * clip, and each mode is responsible for not overrunning its budget
-          * (see the `line-clamp` rules and the per-mode heights in
-          * `ListTableView`). A clipped line is a bug to fix in the mode, not
-          * a scrollbar to add here.
+          * Now the row measures itself, so there is a third option that was
+          * not available before: let the panel be the height of its content
+          * and let the table's own scrollport do the scrolling. No nested
+          * scroll surface, and nothing cut. Per-mode heights survive as the
+          * MINIMUM a panel may occupy, so a thin mode still reads as a panel
+          * rather than collapsing to a strip.
           */}
-        <div className="min-w-0 min-h-0 overflow-hidden sm:pr-1">{main}</div>
+        <div className="min-w-0 sm:pr-1">{main}</div>
         {rail && (
           // One hairline, not a card. The rail is the same surface as the
           // workspace; it is separated by alignment, not by a container.
@@ -1716,9 +1725,21 @@ export function PositionMode(p: {
               <Figure label="Largest weight"
                 value={largest?.weightPct != null ? `${largest.weightPct.toFixed(2)}%` : null}
                 size="hero" sub={largest?.portfolioName} />
+              {/*
+                * The basis is named, because two prices are on screen at once.
+                *
+                * The table's LAST column is a live quote and ticks; this is
+                * the book's valuation mark. For META that is 713.87 against
+                * 709.71, and shares x LAST does not reach this figure -- 18,186
+                * x 713.87 is $12,982,459, not $12,906,786. Neither number is
+                * wrong; they are different as-of times, and saying so is the
+                * fix. The mark itself now appears in the table below so the
+                * arithmetic closes on screen.
+                */}
               <Figure label="Market value" size="hero"
                 value={total > 0 ? `$${Math.round(total).toLocaleString()}` : null}
-                sub={`${rows.length} book${rows.length === 1 ? '' : 's'}`} />
+                title="Valued at the book's mark, not at the live quote in the table's LAST column. Shares x Mark."
+                sub={`${rows.length} book${rows.length === 1 ? '' : 's'} · at mark`} />
             </div>
             )}
 
@@ -1727,15 +1748,15 @@ export function PositionMode(p: {
                 would otherwise render a header over no rows. */}
             {rows.length > 0 && (
             <div className="min-w-0 min-h-0">
-              <div className="grid grid-cols-[minmax(0,1fr)_72px_72px_84px] gap-x-3 pb-1">
-                {['Book', 'Shares', 'Weight', 'Unrealised'].map((h, i) => (
+              <div className="grid grid-cols-[minmax(0,1fr)_72px_76px_66px_84px] gap-x-3 pb-1">
+                {['Book', 'Shares', 'Mark', 'Weight', 'Unrealised'].map((h, i) => (
                   <div key={h} className={i === 0 ? '' : 'text-right'}><Label>{h}</Label></div>
                 ))}
               </div>
               <div className="divide-y divide-gray-150 dark:divide-gray-800">
                 {shownRows.map((r, i) => (
                   <div key={r.portfolioId ?? i}
-                    className="grid grid-cols-[minmax(0,1fr)_72px_72px_84px] gap-x-3 py-1.5 text-[12.5px] tabular-nums">
+                    className="grid grid-cols-[minmax(0,1fr)_72px_76px_66px_84px] gap-x-3 py-1.5 text-[12.5px] tabular-nums">
                     {/*
                       * The book name is the way into the book.
                       *
@@ -1769,6 +1790,14 @@ export function PositionMode(p: {
                     )}
                     <span className="text-right text-gray-500 dark:text-gray-400">
                       {r.shares?.toLocaleString() ?? '—'}
+                    </span>
+                    {/* Derived from the book's own figures rather than fetched:
+                        marketValue is shares x mark by construction, so this
+                        divides back to exactly the price the value was struck
+                        at. It cannot drift from the number beside it. */}
+                    <span className="text-right text-gray-500 dark:text-gray-400"
+                      title="The price this book marks the position at">
+                      {r.marketValue != null && r.shares ? `$${(r.marketValue / r.shares).toFixed(2)}` : '—'}
                     </span>
                     <span className="text-right font-semibold text-gray-900 dark:text-gray-100">
                       {r.weightPct != null ? `${r.weightPct.toFixed(2)}%` : '—'}
@@ -1899,8 +1928,19 @@ export function WorkMode(p: {
         main={
           <div className="space-y-3">
             <div className="flex items-baseline gap-2">
+              {/*
+                * The headline counts the list beneath it.
+                *
+                * It used to print `newSinceReview`, which is computed from
+                * `evidence`, above a list filtered from `changes` -- two
+                * different collections. META read "2 new since the case was
+                * written" and then showed one item. A count a reader can
+                * disprove by looking directly under it is worse than no
+                * count, so the heading now states what is rendered and any
+                * remainder is named separately rather than silently folded in.
+                */}
               <h3 className="text-[15px] font-semibold tracking-tight text-gray-900 dark:text-gray-50">
-                {p.newSinceReview} new since the case was written
+                {unread.length} new since the case was written
               </h3>
               {p.caseWrittenAt && (
                 <span className="text-[10.5px] text-gray-400 dark:text-gray-500">
@@ -1913,6 +1953,21 @@ export function WorkMode(p: {
                 <EvidenceItemView key={c.id} item={c} prominent />
               ))}
             </div>
+            {/* Clamped, and said so. Five is the budget; the rest are counted
+                here and reachable in the case rather than dropped. */}
+            {unread.length > 5 && (
+              <p className="text-[11.5px] text-gray-400 dark:text-gray-500">
+                {unread.length - 5} more in the case.
+              </p>
+            )}
+            {/* The wider evidence file can legitimately hold more than the
+                change feed shows. Naming the difference keeps both numbers
+                true instead of making one of them wrong. */}
+            {p.newSinceReview > unread.length && (
+              <p className="text-[11.5px] text-gray-400 dark:text-gray-500">
+                {p.newSinceReview} new items on the evidence file in total.
+              </p>
+            )}
           </div>
         }
       />
