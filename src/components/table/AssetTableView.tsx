@@ -2705,10 +2705,18 @@ export function AssetTableView({
         quote={quote}
         coverage={coverage}
         workflows={workflows}
-        onOpenAsset={onAssetSelect ? () => onAssetSelect(asset) : undefined}
+        /*
+         * The same blank tab "Open full case" produced on Lists.
+         *
+         * `onAssetSelect(asset)` hands the shell a raw row, which has no
+         * `type` and no `title`, so it opens a tab it cannot render.
+         * `handleAssetClick` already builds the descriptor the shell expects
+         * and sits twenty lines up -- this path simply never used it.
+         */
+        onOpenAsset={onAssetSelect ? () => handleAssetClick(asset) : undefined}
       />
     )
-  }, [onAssetSelect])
+  }, [onAssetSelect, handleAssetClick])
 
   // Quick action buttons rendered at the bottom of expanded rows
   const renderExpandedActions = useCallback((asset: any) => (
@@ -3987,7 +3995,30 @@ export function AssetTableView({
                                           {/* The ticker never truncates. It is the
                                               row's identity; everything beside it
                                               gives way first. */}
-                                          <span className="pro-symbol whitespace-nowrap shrink-0">{asset.symbol}</span>
+                                          {/*
+                                            * The ticker IS the route to the asset.
+                                            *
+                                            * It had no clickable ancestor at all --
+                                            * no button, no link, no title -- so the
+                                            * row's identity, the most obvious thing
+                                            * to press, led nowhere. Expansion is not
+                                            * lost: the named chevron beside it still
+                                            * opens the panel, and every other cell
+                                            * still opens its own lens. Identity goes
+                                            * to the page; data goes to the lens.
+                                            *
+                                            * `stopPropagation` so the row's own
+                                            * cell-click handler does not also fire
+                                            * and open a panel behind the new tab.
+                                            */}
+                                          <button
+                                            type="button"
+                                            onClick={(e) => { e.stopPropagation(); handleAssetClick(asset) }}
+                                            title={`Open the ${asset.symbol} asset page`}
+                                            className="pro-symbol whitespace-nowrap shrink-0 rounded hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                                          >
+                                            {asset.symbol}
+                                          </button>
                                           {/* Hide price target icon in micro mode */}
                                           {density !== 'micro' && asset.price_targets?.length > 0 && (
                                             <Target className="h-3 w-3 text-amber-500 flex-shrink-0" title={`${asset.price_targets.length} price target(s)`} />
@@ -4932,7 +4963,14 @@ export function AssetTableView({
                                             )}
                                             <div className="min-w-0 flex-1">
                                               <div className="flex items-center gap-1.5 min-w-0">
-                                                <span className="pro-symbol">{asset.symbol}</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => { e.stopPropagation(); handleAssetClick(asset) }}
+                                                  title={`Open the ${asset.symbol} asset page`}
+                                                  className="pro-symbol rounded hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                                                >
+                                                  {asset.symbol}
+                                                </button>
                                                 {density !== 'micro' && asset.price_targets?.length > 0 && (
                                                   <Target className="h-3 w-3 text-amber-500 flex-shrink-0" title={`${asset.price_targets.length} price target(s)`} />
                                                 )}
