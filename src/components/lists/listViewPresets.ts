@@ -205,8 +205,23 @@ const GROW: Record<string, number> = {
    * that is either tiny or absent. A watchlist earns its width by showing
    * more names and longer reasons, not wider gaps.
    */
-  ticker: 0.6,
-  list_work: 8,
+  /*
+   * Rebalanced against the measured line, not re-guessed.
+   *
+   * At 1920 these weights gave ATTENTION 626px -- 39% of the table -- for a
+   * two-line cell whose longest real string ("ADD · Recommendation ready" over
+   * "2 new research") needs about 210. Meanwhile SECURITY sat at 212 and
+   * truncated "The Procter & Gamble C…" and "UnitedHealth Group Inc…" on every
+   * row. The table was spending its widest column on whitespace and clipping
+   * the one thing every row must be identifiable by.
+   *
+   * The note below still holds -- Work earns the most slack, and the fix for
+   * the old 325px ticker was right -- but 8 against 0.6 is a thirteen-to-one
+   * split, and a company name is not a wide gap. Work stays the largest
+   * single weight; it no longer takes three-quarters of everything.
+   */
+  ticker: 2.4,
+  list_work: 3.2,
   list_changed: 4,
   list_market: 2,
   /* The numeric columns barely grow: a price needs its digits and nothing
