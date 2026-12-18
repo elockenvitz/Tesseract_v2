@@ -240,6 +240,17 @@ function summarizeText(text: string | null | undefined, maxLength: number = 60):
 interface AssetTableViewProps {
   assets: any[]
   isLoading?: boolean
+  /**
+   * How many rows survive the search and filters, for a caller that prints a
+   * count above the table.
+   *
+   * The filtering lives in here, so a page header counting its own `assets`
+   * prop reports the unfiltered universe and goes quietly wrong the moment
+   * anyone types: "39 assets" over five rows. Reported rather than
+   * recomputed outside, because a second implementation of the predicate is
+   * a second thing to keep in step.
+   */
+  onVisibleCountChange?: (visible: number) => void
   onAssetSelect?: (asset: any) => void
   hideViewModes?: boolean
   extraColumns?: ColumnConfig[]
@@ -509,6 +520,7 @@ interface AssetTableViewProps {
 export function AssetTableView({
   assets,
   isLoading = false,
+  onVisibleCountChange,
   onAssetSelect,
   hideViewModes = false,
   extraColumns = [],
@@ -778,6 +790,19 @@ export function AssetTableView({
   // Grouping state
   const [groupBy, setGroupBy] = useState<GroupByOption>(initialGroupBy || 'none')
   const [showGroupByMenu, setShowGroupByMenu] = useState(false)
+  /*
+   * The toolbar's own way into filtering.
+   *
+   * Priority, sector and coverage filters have existed here all along, but
+   * the ONLY way to reach them was to open a column header's context menu on
+   * one of those three columns. Nothing on the toolbar said filtering was
+   * possible, so on All Assets the screening simply read as missing. This is
+   * a second door onto the same state -- `selectedPriorities`,
+   * `selectedSectors`, `selectedStages` and `clearAllFilters` are untouched,
+   * so the column menu, the active-filter chips and Clear all keep working
+   * exactly as before.
+   */
+  const [showFilterMenu, setShowFilterMenu] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
 
   // Group editing state (for listGroup inline rename and kebab menu)
@@ -832,6 +857,7 @@ export function AssetTableView({
   const tableContainerRef = useRef<HTMLDivElement | null>(null)
   const columnSettingsRef = useRef<HTMLDivElement>(null)
   const groupByMenuRef = useRef<HTMLDivElement>(null)
+  const filterMenuRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   // Visible width of the horizontally-scrollable table container — used to
@@ -1271,6 +1297,11 @@ export function AssetTableView({
 
   // Get unique sectors
   const sectors = useMemo(() => [...new Set(assets.map(a => a.sector).filter(Boolean))].sort(), [assets])
+  /* How many filters are on, for the toolbar badge. Search is deliberately
+     excluded: it has its own visible chip above the table, and counting it
+     here would say "1 filter" over a control whose menu shows none set. */
+  const activeFilterCount =
+    selectedPriorities.length + selectedSectors.length + selectedStages.length
 
   // Filter and sort
   const filteredAssets = useMemo(() => {
@@ -1342,6 +1373,12 @@ export function AssetTableView({
 
     return filtered
   }, [assets, searchQuery, selectedPriorities, selectedSectors, selectedStages, sortBy, sortOrder, extraSortComparators])
+
+  /* Tell a caller that prints a count how many rows actually survived, so its
+     header cannot say "39 assets" over five. */
+  useEffect(() => {
+    onVisibleCountChange?.(filteredAssets.length)
+  }, [filteredAssets.length, onVisibleCountChange])
 
   // Grouped assets for table view
   const groupedAssets = useMemo(() => {
@@ -2574,6 +2611,7 @@ export function AssetTableView({
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (groupByMenuRef.current && !groupByMenuRef.current.contains(e.target as Node)) setShowGroupByMenu(false)
+      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) setShowFilterMenu(false)
       // Close column context menu if clicking outside
       if (columnContextMenu) {
         const target = e.target as HTMLElement
@@ -2634,9 +2672,9 @@ export function AssetTableView({
         }
       }
     }
-    if (showGroupByMenu || columnContextMenu || activeTableFilter || workflowPopover || rowContextMenu || addColumnDropdown || priorityColumnPicker || prioritySourceSelector || groupKebabMenu) document.addEventListener('mousedown', handleClick)
+    if (showFilterMenu || showGroupByMenu || columnContextMenu || activeTableFilter || workflowPopover || rowContextMenu || addColumnDropdown || priorityColumnPicker || prioritySourceSelector || groupKebabMenu) document.addEventListener('mousedown', handleClick)
     return () => document.removeEventListener('mousedown', handleClick)
-  }, [showGroupByMenu, columnContextMenu, activeTableFilter, workflowPopover, rowContextMenu, addColumnDropdown, priorityColumnPicker, prioritySourceSelector, groupKebabMenu])
+  }, [showFilterMenu, showGroupByMenu, columnContextMenu, activeTableFilter, workflowPopover, rowContextMenu, addColumnDropdown, priorityColumnPicker, prioritySourceSelector, groupKebabMenu])
 
   // Render metric detail expansion panel
   // Render metric detail expansion panel — delegates to AssetDetailCarousel,
@@ -2890,6 +2928,71 @@ export function AssetTableView({
 
           {/* Divider */}
           {viewMode === 'table' && <div className="h-4 w-px bg-gray-200 mx-1" />}
+
+          {/* Filter — the toolbar's door onto the filters that already existed */}
+          {viewMode === 'table' && (
+            <div className="relative" ref={filterMenuRef}>
+              <button
+                onClick={() => setShowFilterMenu(!showFilterMenu)}
+                className={clsx(
+                  'flex items-center gap-1.5 px-2 py-1.5 rounded-md transition-colors text-xs font-medium',
+                  activeFilterCount > 0
+                    ? 'text-blue-600 bg-blue-50 dark:bg-blue-500/10'
+                    : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:text-gray-300 dark:hover:bg-gray-800',
+                )}
+                title="Filter"
+              >
+                <Filter className="w-4 h-4" />
+                {activeFilterCount > 0 && <span>{activeFilterCount}</span>}
+              </button>
+              {showFilterMenu && (
+                <div className="absolute right-0 top-full mt-1 w-56 max-h-80 overflow-y-auto bg-white rounded-lg shadow-lg border border-gray-200 z-50 py-1 dark:border-gray-700 dark:bg-gray-900">
+                  {[
+                    { key: 'Priority', options: PRIORITY_OPTIONS as readonly string[], selected: selectedPriorities, toggle: togglePriority, label: (v: string) => PRIORITY_CONFIG[v]?.label ?? v },
+                    { key: 'Sector', options: sectors as readonly string[], selected: selectedSectors, toggle: toggleSector, label: (v: string) => v },
+                    { key: 'Coverage', options: Object.keys(PROCESS_STAGES), selected: selectedStages, toggle: toggleStage, label: (v: string) => (PROCESS_STAGES as Record<string, { label?: string }>)[v]?.label ?? v },
+                  /* A section with nothing in it is a heading over a void. On an
+                     organisation whose assets carry no sector, "Sector" with no
+                     options reads like a broken control rather than an empty one. */
+                  ].filter(g => g.options.length > 0).map(group => (
+                    <div key={group.key}>
+                      <div className="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-[0.12em] text-gray-400 dark:text-gray-600">
+                        {group.key}
+                      </div>
+                      {group.options.map(value => (
+                        <button
+                          key={value}
+                          onClick={() => group.toggle(value)}
+                          className="w-full px-3 py-1.5 text-left text-sm hover:bg-gray-100 flex items-center gap-2 dark:hover:bg-gray-800"
+                        >
+                          <span className={clsx(
+                            'w-3.5 h-3.5 rounded border-2 flex items-center justify-center flex-none',
+                            group.selected.includes(value)
+                              ? 'bg-blue-600 border-blue-600'
+                              : 'border-gray-300 dark:border-gray-600',
+                          )}>
+                            {group.selected.includes(value) && <Check className="w-2.5 h-2.5 text-white" />}
+                          </span>
+                          <span className="truncate">{group.label(value)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                  {activeFilterCount > 0 && (
+                    <>
+                      <div className="h-px bg-gray-100 my-1 dark:bg-gray-800" />
+                      <button
+                        onClick={() => { clearAllFilters(); setShowFilterMenu(false) }}
+                        className="w-full px-3 py-1.5 text-left text-sm text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                      >
+                        Clear all filters
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Group by */}
           {viewMode === 'table' && (

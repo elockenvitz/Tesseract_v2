@@ -5,7 +5,7 @@
  * This is the default "All Assets" list available to all users.
  */
 
-import { useMemo } from 'react'
+import { useMemo, useState, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -96,6 +96,19 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
   // resolves to 390px, and unlike a simulation grid this one is read to find a
   // name rather than to compare numbers across rows, which is a list's job.
   const isMobileViewport = useIsMobile()
+  /*
+   * How many rows survive the table's own search and filters.
+   *
+   * Declared HERE, above the early returns below, not beside the header
+   * that uses it: this component returns early for the mobile, loading
+   * and error branches, and a hook after those runs conditionally.
+   *
+   * `null` until the table reports once, so the header shows the total
+   * instead of flashing a zero on first paint.
+   */
+  const [visible, setVisible] = useState<number | null>(null)
+  /* Stable identity, or the effect that calls it re-fires every render. */
+  const handleVisibleCountChange = useCallback((n: number) => setVisible(n), [])
   // Fetch all assets
   const { data: assets, isLoading } = useQuery({
     queryKey: ['all-assets'],
@@ -223,6 +236,8 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
     )
   }
 
+  const total = assets?.length ?? 0
+
   return (
     <div className="h-full flex flex-col">
       {/*
@@ -250,12 +265,23 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
         </div>
         {/* Suppressed while loading rather than reading "0 assets", which is
             a measurement of nothing and the one number guaranteed wrong. */}
-        {!isLoading && (assets?.length ?? 0) > 0 && (
+        {/*
+          * Counts what is ON SCREEN, and says so when that is not everything.
+          *
+          * The filtering lives inside the table, so a header counting its own
+          * `assets` prop reported the whole universe and went wrong the moment
+          * anyone typed: "39 assets" standing over five Healthcare rows. The
+          * table now reports how many survived.
+          */}
+        {!isLoading && total > 0 && (
           <span className="flex-none text-[12.5px] text-gray-500 dark:text-gray-400 tabular-nums">
             <span className="font-semibold text-gray-900 dark:text-gray-100">
-              {assets!.length}
-            </span>{' '}
-            asset{assets!.length === 1 ? '' : 's'}
+              {visible ?? total}
+            </span>
+            {visible !== null && visible !== total && (
+              <span className="text-gray-400 dark:text-gray-500"> of {total}</span>
+            )}{' '}
+            asset{(visible ?? total) === 1 ? '' : 's'}
           </span>
         )}
       </div>
@@ -263,6 +289,7 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
         <AssetTableView
           assets={assets || []}
           isLoading={isLoading}
+          onVisibleCountChange={handleVisibleCountChange}
           onAssetSelect={onAssetSelect}
           extraColumns={extraColumns}
           renderExtraCell={renderExtraCell}
