@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx'
 import { format } from 'date-fns'
+import { formatScenarioProbability } from '../lib/valuation/scenario-probability'
 
 // ============================================================================
 // TYPES
@@ -80,7 +81,9 @@ export function createAssetExportWorkbook(data: ExportData): XLSX.WorkBook {
       pt.price,
       pt.timeframe,
       pt.targetDate ?? '',
-      pt.probability ? `${(pt.probability * 100).toFixed(0)}%` : '',
+      // Same unit error as the list lens had: already whole percentage
+      // points, so the extra x100 shipped 2500% into exported workbooks.
+      formatScenarioProbability(pt.probability) ?? '',
       pt.reasoning ?? '',
       pt.updatedAt
     ])

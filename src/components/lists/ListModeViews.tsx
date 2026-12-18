@@ -49,6 +49,7 @@ import { SECTION_LABEL } from '../../lib/desktop-research/model'
 import { stageLabel } from '../../lib/lists/work-state'
 import type { ListRowMode } from './listRowModes'
 import { richTextToPlain, richTextToPlainBlock } from '../../lib/text/rich-text-plain'
+import { formatScenarioProbability } from '../../lib/valuation/scenario-probability'
 
 // ── Shared vocabulary ──────────────────────────────────────────────────
 
@@ -1292,9 +1293,12 @@ export function MarketMode(p: {
                   <div key={r.id} className="min-w-0 max-w-[190px]" title={r.reasoning ?? undefined}>
                     <div className="text-[9.5px] font-semibold uppercase tracking-[0.07em] text-gray-400 dark:text-gray-500 truncate">
                       {r.name}
-                      {r.probability != null && (
+                      {/* Stored in whole percentage points, so the multiply
+                          by 100 that used to live here turned a 20% bear case
+                          into 2000% and a set summing to 100 into 10,000. */}
+                      {formatScenarioProbability(r.probability) && (
                         <span className="ml-1.5 font-medium normal-case tracking-normal tabular-nums">
-                          {Math.round(r.probability * 100)}%
+                          {formatScenarioProbability(r.probability)}
                         </span>
                       )}
                     </div>
