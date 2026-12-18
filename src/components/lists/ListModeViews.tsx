@@ -220,79 +220,8 @@ export function VerdictBand(p: {
     ? (p.bookCount && p.bookCount > 1 ? `${p.bookName} +${p.bookCount - 1}` : p.bookName)
     : null
 
-  const clauses: React.ReactNode[] = []
-
-  if (p.ratingValue || p.conviction) {
-    clauses.push(
-      <span key="view" className="inline-flex items-baseline gap-1.5">
-        {p.ratingValue && <RatingPill value={p.ratingValue} color={p.ratingColor} />}
-        {p.conviction && (
-          <span className={quiet}>
-            {p.ratingValue ? 'at ' : ''}<span className="font-semibold text-gray-700 dark:text-gray-200">{p.conviction}</span> conviction
-          </span>
-        )}
-      </span>,
-    )
-  }
-
-  if (p.target != null) {
-    clauses.push(
-      <span key="tgt" className={quiet}>
-        worth <span className={num}>{money(p.target)}</span>
-        {p.upsidePct != null && (
-          <>
-            {', '}
-            <span className={clsx(
-              'font-semibold tabular-nums',
-              p.upsidePct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400',
-            )}>{pct(p.upsidePct)}</span>
-            {' from here'}
-          </>
-        )}
-      </span>,
-    )
-  }
-
-  /*
-   * "not held" is a clause, not a verdict.
-   *
-   * It only earns a place in the sentence when there is a sentence: a name
-   * with no rating, no target, no position and no open work should fall
-   * through to the empty state below rather than produce a two-word line
-   * reading "not held", which states the least interesting of the four
-   * absences and implies the other three were checked and omitted.
-   */
-  const stated = clauses.length > 0
-  if (position) {
-    clauses.push(
-      <span key="pos" className={quiet}>
-        <span className={num}>{position}</span>{book ? <> of {book}</> : ' held'}
-      </span>,
-    )
-  } else if (stated) {
-    clauses.push(<span key="pos" className={quiet}>not held</span>)
-  }
-
-  if (p.awaitingDecision) {
-    clauses.push(
-      <span key="work" className="font-semibold text-primary-700 dark:text-primary-300">
-        awaiting a decision
-        {p.workSince && (
-          <span className="font-normal text-primary-600/80 dark:text-primary-400/80">
-            {' '}since {formatDistanceToNow(new Date(p.workSince))} ago
-          </span>
-        )}
-      </span>,
-    )
-  } else if (p.workLabel) {
-    clauses.push(<span key="work" className="font-medium text-amber-700 dark:text-amber-300">{p.workLabel}</span>)
-  } else if (p.ideaLabel) {
-    // An open recommendation is part of the stance even where no work signal
-    // reached this caller — mobile, and the fixture gallery.
-    clauses.push(<span key="work" className="font-medium text-gray-700 dark:text-gray-200">{p.ideaLabel}</span>)
-  }
-
-  if (!clauses.length) {
+  if (!p.ratingValue && !p.conviction && p.target == null && !position
+    && !p.awaitingDecision && !p.workLabel && !p.ideaLabel) {
     return (
       <p className="text-[13.5px] italic text-gray-400 dark:text-gray-500" data-testid="verdict-band">
         Not yet rated, and not held. Nothing has been decided about this name.
@@ -300,23 +229,131 @@ export function VerdictBand(p: {
     )
   }
 
+  /*
+   * Facts under labels, not clauses joined by dots.
+   *
+   * This was one sentence: "worth $720.00, +1.1% from here \u00B7 5.30% of
+   * Brightwater Global Equity \u00B7 awaiting a decision since about 2 months
+   * ago \u00B7 case written 5 days ago". Every fact in it is one a reader
+   * scans for by name -- the target, the weight, whether a decision is owed --
+   * and prose makes each of them something you have to read past the others
+   * to reach. Under labels they are found at a glance and they align down the
+   * panel instead of wrapping at whatever width the sentence happens to need.
+   *
+   * Deliberately NOT cards: no borders, no tinted boxes, no large numerals.
+   * The label is 9.5px and the value sits at the panel's body size, so the
+   * strip stays one line tall on a populated name.
+   *
+   * The empty state below keeps its sentence. A name with nothing rated,
+   * nothing held and nothing decided is a real state, and the honest
+   * rendering of it is a sentence rather than five headings over five
+   * em-dashes -- which is a decision an existing test pins, not a detail.
+   */
+  const facts: Array<{ key: string; label: string; node: React.ReactNode }> = []
+
+  if (p.ratingValue || p.conviction) {
+    facts.push({
+      key: 'view',
+      label: 'View',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          {p.ratingValue && <RatingPill value={p.ratingValue} color={p.ratingColor} />}
+          {p.conviction && (
+            <span className={quiet}>
+              <span className="font-semibold text-gray-700 dark:text-gray-200">{p.conviction}</span>
+              {' conviction'}
+            </span>
+          )}
+        </span>
+      ),
+    })
+  }
+
+  if (p.target != null) {
+    facts.push({
+      key: 'tgt',
+      label: 'Target',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className={num}>{money(p.target)}</span>
+          {p.upsidePct != null && (
+            <span className={clsx(
+              'font-semibold tabular-nums text-[12px]',
+              p.upsidePct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400',
+            )}>{pct(p.upsidePct)}</span>
+          )}
+        </span>
+      ),
+    })
+  }
+
+  if (position) {
+    facts.push({
+      key: 'pos',
+      label: 'Exposure',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className={num}>{position}</span>
+          {book && <span className={clsx(quiet, 'text-[11.5px]')}>{book}</span>}
+        </span>
+      ),
+    })
+  } else if (facts.length > 0) {
+    facts.push({ key: 'pos', label: 'Exposure', node: <span className={quiet}>not held</span> })
+  }
+
+  if (p.awaitingDecision) {
+    facts.push({
+      key: 'work',
+      label: 'Status',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className="font-semibold text-primary-700 dark:text-primary-300">awaiting a decision</span>
+          {p.workSince && (
+            <span className={clsx(quiet, 'text-[11.5px]')}>
+              {formatDistanceToNow(new Date(p.workSince))}
+            </span>
+          )}
+        </span>
+      ),
+    })
+  } else if (p.workLabel) {
+    facts.push({
+      key: 'work', label: 'Status',
+      node: <span className="font-medium text-amber-700 dark:text-amber-300">{p.workLabel}</span>,
+    })
+  } else if (p.ideaLabel) {
+    facts.push({
+      key: 'work', label: 'Status',
+      node: <span className="font-medium text-gray-700 dark:text-gray-200">{p.ideaLabel}</span>,
+    })
+  }
+
+  if (p.caseWrittenAt) {
+    facts.push({
+      key: 'case', label: 'Case written',
+      node: (
+        <span className={quiet}>
+          {formatDistanceToNow(new Date(p.caseWrittenAt), { addSuffix: true })}
+        </span>
+      ),
+    })
+  }
+
   return (
-    <p
-      className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 text-[13.5px] leading-relaxed"
+    <div
+      className="flex flex-wrap items-start gap-x-7 gap-y-2.5 text-[13.5px]"
       data-testid="verdict-band"
     >
-      {clauses.map((c, i) => (
-        <React.Fragment key={i}>
-          {i > 0 && <span className="text-gray-300 dark:text-gray-600" aria-hidden>·</span>}
-          {c}
-        </React.Fragment>
+      {facts.map(f => (
+        <div key={f.key} className="min-w-0">
+          <div className="text-[9.5px] font-[650] uppercase tracking-[0.055em] text-[#6b7b91] dark:text-gray-500 leading-none">
+            {f.label}
+          </div>
+          <div className="mt-[5px] leading-none">{f.node}</div>
+        </div>
       ))}
-      {p.caseWrittenAt && (
-        <span className="ml-1 text-[11.5px] text-gray-400 dark:text-gray-500">
-          case written {formatDistanceToNow(new Date(p.caseWrittenAt), { addSuffix: true })}
-        </span>
-      )}
-    </p>
+    </div>
   )
 }
 
@@ -2011,12 +2048,80 @@ export function WorkMode(p: {
     </>
   )
 
+  /*
+   * The decision, beside the news rather than instead of it.
+   *
+   * `workShape` resolves to exactly one shape, and `unread` is tested before
+   * `idea` -- so any security with new evidence showed a feed of research
+   * developments and said NOTHING about the recommendation outstanding on
+   * it. META sat at "Recommendation ready" while its Work lens was a list of
+   * three notes. That is the whole of the complaint that Work reads as a
+   * feed: not that the feed is wrong, but that it was the only thing there.
+   *
+   * So when an idea exists, the rail carries the decision context -- what is
+   * proposed, how far along it is, who owns it, and what it would change --
+   * and the main column keeps the developments. Nothing here is new data:
+   * every field is one the lens was already handed and the `idea` shape
+   * already renders. When there is no idea the rail stays as it was.
+   */
+  const decisionRail = p.idea ? (
+    <>
+      <div>
+        <Label>{p.awaitingDecision ? 'Decision owed' : 'In the pipeline'}</Label>
+        <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap">
+          {(p.idea.action ?? '') && (
+            <span className={clsx(
+              'text-[13px] font-bold tracking-wide tabular-nums',
+              (p.idea.action ?? '').toUpperCase() === 'BUY'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-rose-600 dark:text-rose-400',
+            )}>
+              {(p.idea.action ?? '').toUpperCase()}
+            </span>
+          )}
+          <span className="text-[13px] font-semibold tracking-[-0.01em] text-gray-900 dark:text-gray-50">
+            {p.idea.stage ? stageLabel(p.idea.stage) : null}
+          </span>
+        </div>
+        {(p.idea.portfolioName || p.idea.authorName) && (
+          <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400 leading-snug">
+            {[p.idea.portfolioName, p.idea.authorName].filter(Boolean).join(' \u00B7 ')}
+          </p>
+        )}
+      </div>
+      {/* The ask, against what we hold. Both stored; neither inferred. */}
+      {p.idea.proposedWeight != null && (
+        <div>
+          <Label>Exposure</Label>
+          <div className="mt-1.5 flex items-baseline gap-1.5 text-[12.5px] tabular-nums">
+            <span className="font-semibold text-gray-700 dark:text-gray-200">
+              {p.weightPct != null ? `${p.weightPct.toFixed(2)}%` : '\u2014'}
+            </span>
+            <ArrowRight className="h-3 w-3 text-gray-400 flex-shrink-0" />
+            <span className={clsx(
+              'font-semibold',
+              (p.idea.action ?? '').toUpperCase() === 'BUY'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-rose-600 dark:text-rose-400',
+            )}>
+              {p.idea.proposedWeight.toFixed(2)}%
+            </span>
+          </div>
+        </div>
+      )}
+      <Figure label="Target" size="md"
+        value={p.target != null ? money(p.target) : null}
+        tone={p.upsidePct == null ? 'flat' : p.upsidePct >= 0 ? 'up' : 'down'}
+        sub={p.upsidePct != null ? `${pct(p.upsidePct)} upside` : null} />
+    </>
+  ) : null
+
   if (p.shape === 'unread') {
     const unread = p.changes.filter(c => c.isNewSinceReview)
     return (
       <ModeLayout
         footer={p.footer}
-        rail={stateRail}
+        rail={decisionRail ?? stateRail}
         main={
           <div className="space-y-3">
             <div className="flex items-baseline gap-2">
