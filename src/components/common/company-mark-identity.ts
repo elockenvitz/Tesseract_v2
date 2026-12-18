@@ -76,57 +76,12 @@ export const MARK_MAX_CHARS = 4
  * the company name, which is the one case where two letters is the right
  * answer.
  */
-/*
- * Legal forms, not brands. Stripped before initials are taken from a company
- * name. Deliberately short: a word only earns a place here when leaving it in
- * produces a mark that names the wrong company.
- */
-const LEGAL_FORMS = new Set([
-  'CORPORATION', 'CORP', 'INCORPORATED', 'INC', 'COMPANY', 'CO',
-  'LIMITED', 'LTD', 'PLC', 'LLC', 'LP', 'GROUP', 'HOLDINGS', 'HOLDING',
-  'AG', 'SA', 'NV', 'SE', 'AB', 'OYJ', 'AS', 'SPA', 'BV', 'KK',
-  'AND', 'THE',
-])
-
-export function monogramFor(
-  symbol?: string | null,
-  name?: string | null,
-  /*
-   * Which of the two to draw when BOTH are available.
-   *
-   * 'ticker' is the default and what every list wants: at 24px a ticker is
-   * the thing a reader scans for, and the initials of "Thermo Fisher
-   * Scientific Inc." identify nothing.
-   *
-   * 'name' exists for one case -- a header that already prints the ticker
-   * in large bold directly beside the mark, where drawing it twice says
-   * nothing the second time. The COLOUR still comes from the symbol (see
-   * `markPaletteIndex`, seeded on the symbol by its caller), so the same
-   * company keeps the same hue on every surface and cross-surface identity
-   * survives the change of letters.
-   */
-  prefer: 'ticker' | 'name' = 'ticker',
-): string {
+export function monogramFor(symbol?: string | null, name?: string | null): string {
   const ticker = (symbol ?? '').trim().toUpperCase()
   const head = ticker.split(/[.\-/ ]/)[0]?.replace(/[^A-Z0-9]/g, '') ?? ''
-  if (head.length >= 1 && prefer === 'ticker') return head.slice(0, MARK_MAX_CHARS)
+  if (head.length >= 1) return head.slice(0, MARK_MAX_CHARS)
 
   const words = (name ?? '').trim().toUpperCase().split(/\s+/).filter(Boolean)
-  /* Asked for the name and there is none: the ticker beats an em dash. */
-  if (words.length === 0 && head.length >= 1) return head.slice(0, MARK_MAX_CHARS)
-
-  /*
-   * Drop the legal form before taking initials. "NVIDIA Corporation" is one
-   * brand with a suffix, not two words: its initials are "NV", and "NC"
-   * reads as some other company entirely. Same for "Apple Inc." -> AP and
-   * "UnitedHealth Group Incorporated" -> UN.
-   */
-  if (prefer === 'name') {
-    const brand = words.filter(w => !LEGAL_FORMS.has(w.replace(/[.,]/g, '')))
-    const use = brand.length > 0 ? brand : words
-    if (use.length === 1) return use[0].slice(0, 2)
-    if (use.length >= 2) return (use[0][0] ?? '') + (use[1][0] ?? '')
-  }
   if (words.length >= 2) return (words[0][0] ?? '') + (words[1][0] ?? '')
   if (words.length === 1) return words[0].slice(0, 2)
   return '—'

@@ -43,13 +43,6 @@ interface Props {
   src?: string | null
   size?: 'sm' | 'md' | 'lg'
   className?: string
-  /**
-   * Draw the company's initials instead of the ticker. For a header that
-   * already prints the ticker in large bold beside the mark, where a square
-   * repeating it adds nothing. The colour stays seeded on the symbol, so the
-   * company keeps one hue across every surface.
-   */
-  prefer?: 'ticker' | 'name'
 }
 
 /*
@@ -66,7 +59,7 @@ const SIZE = {
   lg: 'h-10 w-10 rounded-md',
 } as const
 
-export function CompanyMark({ symbol, name, src, size = 'md', className, prefer = 'ticker' }: Props) {
+export function CompanyMark({ symbol, name, src, size = 'md', className }: Props) {
   const [failed, setFailed] = useState(false)
 
   const seed = (symbol ?? name ?? '').trim().toUpperCase()
@@ -94,7 +87,7 @@ export function CompanyMark({ symbol, name, src, size = 'md', className, prefer 
     )
   }
 
-  const mark = monogramFor(symbol, name, prefer)
+  const mark = monogramFor(symbol, name)
 
   return (
     <span
