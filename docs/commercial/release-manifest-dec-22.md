@@ -130,7 +130,26 @@ them free.
 **Risk if it does not ship:** none to correctness. Logos simply do not
 appear; every surface falls back to no icon.
 
-**Preconditions, all outstanding as of 18 December:**
+**STATUS AS OF 18 DECEMBER: acquisition and frontend work COMPLETE.** 245
+logos on disk and in the manifest, zero orphans, zero manifest entries
+pointing at a missing file. `CompanyMark` is used by all five surfaces:
+asset header, global search, All Assets, Lists and Portfolio positions.
+
+**THE ONE THING STILL REQUIRED AT RELEASE:** open the production legal pages
+after deploying and confirm the attribution link is visible. It has only
+ever been seen in a test. The legal routes are a lazily-loaded chunk and a
+new public route has rendered invisibly on this codebase before. Until
+someone looks, the logos are being served outside the terms that make them
+free.
+
+**Deferred by decision, not blocked:** nine exchange-qualified listings
+(ADYEN.AS, PRX.AS, 7203.T, 6758.T, 9984.T, 005930.KS, 0700.HK, 1299.HK,
+9988.HK) ran out of credits, not resolution -- suffixed tickers acquired
+fine elsewhere (AIR.PA, MC.PA, OR.PA, NESN.SW). Pick them up when the free
+allowance renews with:
+`node scripts/logos/fetch-logos.mjs --apply --max-credits 20`
+
+**Superseded preconditions, left for the record:**
 
 1. **24 of 25 logos are not acquired.** Only `NVDA.png` exists. The rest
    need one run of `node scripts/logos/fetch-logos.mjs --apply` with a
