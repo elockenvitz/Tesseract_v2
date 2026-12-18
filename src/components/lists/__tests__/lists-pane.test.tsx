@@ -52,7 +52,7 @@ vi.mock('../AssetListManager', () => ({
  * unchanged.
  */
 vi.mock('../../../hooks/lists/useDeleteList', () => ({
-  useDeleteList: () => ({ mutate: vi.fn(), isPending: false }),
+  useDeleteList: () => ({ mutate: vi.fn(), isPending: false, isError: false, reset: vi.fn() }),
 }))
 
 vi.mock('../../../hooks/useAuth', () => ({
