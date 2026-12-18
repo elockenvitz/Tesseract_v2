@@ -38,6 +38,7 @@
 import React, { useState, useEffect } from 'react'
 import {
   ExternalLink, Plus, Pencil, ArrowUpRight, ArrowRight, Check, Maximize2, Minimize2,
+  Sparkles,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { formatDistanceToNow } from 'date-fns'
@@ -570,9 +571,24 @@ export function ModeLayout({
  * opened row read as a workbench attached to the row rather than a div dropped
  * into a table.
  */
+/**
+ * What "Ask ACT AI" means in each lens, for the control's own tooltip.
+ *
+ * Kept beside the shell rather than in the prompt builder because this is
+ * the PROMISE the button makes; the prompt that fulfils it is built by the
+ * caller, which is the only place that holds the security's figures.
+ */
+const ASK_AI_LENS_HINT: Record<string, string> = {
+  overview: 'what changed and what it means',
+  market: 'price against the stored scenarios',
+  research: 'challenge the thesis on file',
+  position: 'the exposure we hold',
+  work: 'what this decision is still missing',
+}
+
 export function ExpansionShell({
   symbol, companyName, state, lead, modes, activeMode, onModeChange, action, children,
-  maximized, onToggleMaximize, onOpenAssetPage,
+  maximized, onToggleMaximize, onOpenAssetPage, onAskAi,
 }: {
   symbol: string
   companyName?: string | null
@@ -606,6 +622,23 @@ export function ExpansionShell({
    * whatever the reader is looking at.
    */
   onOpenAssetPage?: () => void
+  /*
+   * Ask ACT AI about THIS security, from the lens the reader is in.
+   *
+   * One control, not a row of them. The brief asks for contextual access to
+   * what ACT AI already does, and specifically not for every lens to grow a
+   * cluster of buttons -- so the entry point sits in the same place in every
+   * lens, beside the way out to the asset page, and the QUESTION it carries
+   * changes with the lens. Market asks about price against the scenarios,
+   * Research asks what would falsify the thesis, Work asks what the decision
+   * is still missing.
+   *
+   * It seeds the existing composer through the existing engagement seam and
+   * stops there. Nothing is sent, no request is constructed, and no provider
+   * is called until the reader presses send in the pane they already use --
+   * which is also why clicking it during an acceptance pass costs nothing.
+   */
+  onAskAi?: () => void
 }) {
   return (
     /*
@@ -702,6 +735,20 @@ export function ExpansionShell({
           >
             <ExternalLink className="h-[13px] w-[13px]" aria-hidden />
             Open {symbol}
+          </button>
+        )}
+
+        {onAskAi && (
+          <button
+            type="button"
+            data-testid="expansion-ask-ai"
+            onClick={onAskAi}
+            title={`Ask ACT AI about ${symbol} \u2014 ${ASK_AI_LENS_HINT[activeMode] ?? 'this security'}`}
+            aria-label={`Ask ACT AI about ${symbol}`}
+            className="flex-shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-gray-500 transition-colors hover:bg-gray-900/[0.06] hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/10 dark:hover:text-gray-100"
+          >
+            <Sparkles className="h-[13px] w-[13px]" aria-hidden />
+            Ask ACT AI
           </button>
         )}
 

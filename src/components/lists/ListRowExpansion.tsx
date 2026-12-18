@@ -58,6 +58,8 @@ import {
   MODE_ORDER, MODE_LABEL, modeForEntryColumn, entryTokenFor, type ListRowMode,
 } from './listRowModes'
 import { pricingSymbolOf } from '../../lib/market-data/identity'
+import { askAI } from '../../lib/engagement'
+import { askAiIssue, askAiSeedPrompt } from '../../lib/lists/ask-ai-prompts'
 import type { AssetFocus } from '../../lib/desktop-asset'
 import { useUpdateListItem } from '../../hooks/lists/useUpdateListItem'
 import { useAssetWorkspace } from '../../hooks/useAssetWorkspace'
@@ -1065,6 +1067,46 @@ export function ListRowExpansion({
          * both exist: the header goes to the asset, the footer to its case.
          */
         onOpenAssetPage={onOpenAsset ? () => onOpenAsset() : undefined}
+        /*
+         * ACT AI, asked about this security from this lens.
+         *
+         * Goes through `askAI` -- the same engagement seam the Asset Page's
+         * "Ask ACT AI" uses -- so the pane, the thread, the provider and the
+         * authorization are all the ones that already exist. The target
+         * carries the asset and the book so the pane binds to the right
+         * object instead of a bare string; the seed and the issue are built
+         * together because the pane drops a seed that arrives without one.
+         *
+         * Nothing is sent here. The composer is filled and the reader decides
+         * whether to press send, which is both the right behaviour and the
+         * reason this control can be exercised in testing at no cost.
+         */
+        onAskAi={() => {
+          const facts = {
+            symbol: asset.symbol,
+            companyName: asset.company_name,
+            target,
+            upsidePct,
+            weightPct,
+            bookName: primaryPosition?.portfolioName ?? signal?.bookName ?? null,
+            ideaLabel,
+            newSinceReview,
+          }
+          askAI({
+            objectType: 'asset',
+            objectId: asset.id,
+            label: asset.company_name
+              ? `${asset.symbol} ${asset.company_name}`
+              : asset.symbol,
+            symbol: asset.symbol ?? undefined,
+            assetId: asset.id,
+            portfolioId: primaryPosition?.portfolioId ?? undefined,
+            portfolioName: primaryPosition?.portfolioName ?? undefined,
+            origin: { surface: 'lists-expansion' },
+            issue: { title: askAiIssue(activeMode, facts) },
+            seedPrompt: askAiSeedPrompt(activeMode, facts),
+          })
+        }}
         /*
          * The desk's stance, stated once above every mode.
          *
