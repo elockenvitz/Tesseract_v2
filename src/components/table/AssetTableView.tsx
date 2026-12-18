@@ -512,6 +512,18 @@ interface AssetTableViewProps {
    */
   initialExpanded?: { assetId: string; columnId?: string }
   /**
+   * Reports which row is open, and which field it was opened from.
+   *
+   * The counterpart to `initialExpanded`: that prop tells the table where to
+   * open, this one tells the caller where the reader went afterwards. A
+   * surface that wants to restore the row later needs both, and the table is
+   * the only thing that knows -- `expandedRowId` is local state here and dies
+   * with the component when a tab unmounts.
+   *
+   * Reporting, not control. The table still owns the state.
+   */
+  onExpansionChange?: (next: { assetId: string; columnId?: string } | null) => void
+  /**
    * Per-density height for an expanded row, overriding the default.
    *
    * The virtualiser must know row sizes up front, so this cannot be measured
@@ -631,6 +643,7 @@ export function AssetTableView({
   initialSortOrder,
   expansionEntryColumns,
   initialExpanded,
+  onExpansionChange,
   expandedRowHeights,
   expandedRowHeightFor,
   measureExpandedRows = false,
@@ -1849,6 +1862,26 @@ export function AssetTableView({
         : null,
     )
   }, [initialExpanded?.assetId, initialExpanded?.columnId])
+
+  /*
+   * Publish where the reader is, every time it changes.
+   *
+   * Includes the collapse (`null`), so a caller restoring the row does not
+   * spring it back open after the reader deliberately shut it.
+   */
+  useEffect(() => {
+    if (!onExpansionChange) return
+    onExpansionChange(
+      expandedRowId
+        ? {
+            assetId: expandedRowId,
+            columnId: expandedMetricColumn?.assetId === expandedRowId
+              ? expandedMetricColumn.columnId
+              : undefined,
+          }
+        : null,
+    )
+  }, [expandedRowId, expandedMetricColumn, onExpansionChange])
 
   /**
    * The entry column for one asset, or undefined.

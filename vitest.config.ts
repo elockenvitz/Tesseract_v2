@@ -35,7 +35,10 @@ const dirname = typeof __dirname !== 'undefined' ? __dirname : path.dirname(file
  * (`document is not defined`) rather than silently passing; a node test left
  * in jsdom is merely slow. There is no quiet-wrong outcome.
  */
-const DOM_HINT = /@testing-library|\brender\(|document\.|window\.|screen\.|HTMLElement|localStorage/;
+/* `sessionStorage` belongs here for the same reason `localStorage` does: a
+   test touching either needs jsdom, and routing it to the node project gives
+   it a ReferenceError rather than a store. */
+const DOM_HINT = /@testing-library|\brender\(|document\.|window\.|screen\.|HTMLElement|localStorage|sessionStorage/;
 
 /*
  * Files that need a DOM without ever saying so.

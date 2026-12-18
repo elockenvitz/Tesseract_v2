@@ -24,6 +24,7 @@ import {
 import {
   LIST_EXPANSION_ENTRY_COLUMNS, expandedRowHeightFor, modeForEntryColumn,
 } from './listRowModes'
+import { readWorkingContext, writeWorkingContext } from '../../lib/lists/working-context'
 import { useListRowSignals } from '../../hooks/lists/useListRowSignals'
 import { useListPriceHistory } from '../../hooks/lists/useListPriceHistory'
 import {
@@ -299,6 +300,64 @@ export function ListTableView({
   const [modeOverride, setModeOverride] =
     React.useState<{ rowId: string; value: ModeOverride | null } | null>(null)
 
+  /*
+   * ── Where the reader was, kept for the walk to the Asset Page and back ──
+   *
+   * Opening a security's Asset Page unmounts the list tab, and `expandedRowId`
+   * is local state inside `AssetTableView`, so coming back put the reader on a
+   * closed table with no memory of what they had been reading. They then had
+   * to find the row again and reopen the same lens -- every time, for what is
+   * the most ordinary round trip on the surface.
+   *
+   * Stored in `sessionStorage`, not `localStorage` and not a store:
+   *
+   *  - sessionStorage, because this is where you were a moment ago, not a
+   *    preference. Coming back to Lists next week on a closed table is
+   *    correct; coming back thirty seconds later is not.
+   *  - keyed by list, because the row only means anything inside the list it
+   *    belongs to.
+   *  - not a global store, and nothing written into tab data: tab identity,
+   *    grouping and routing stay exactly as they are. This is one key the
+   *    workspace writes and reads itself, the same shape the column layout
+   *    already uses one level down.
+   *
+   * The mode rides along because a lens without its security is useless, and
+   * because the override is already stamped with the entry it was chosen
+   * against -- so a restore that disagrees with the entry is ignored by the
+   * existing rule rather than by a new one.
+   */
+  const restored = React.useMemo(() => readWorkingContext(listId), [listId])
+
+  /* Applied once. A later read must not reopen a row the reader just shut. */
+  const restoreApplied = React.useRef(false)
+  React.useEffect(() => {
+    if (restoreApplied.current || !restored?.assetId || !restored.mode) return
+    restoreApplied.current = true
+    setModeOverride({
+      rowId: restored.assetId,
+      value: { entry: restored.columnId ?? 'list_view', mode: restored.mode },
+    })
+  }, [restored])
+
+  /* So `rememberExpansion` can read the live mode without being rebuilt on
+     every override change, which would re-fire the table's report effect. */
+  const modeOverrideRef = React.useRef(modeOverride)
+  React.useEffect(() => { modeOverrideRef.current = modeOverride }, [modeOverride])
+
+  const rememberExpansion = React.useCallback(
+    (next: { assetId: string; columnId?: string } | null) => {
+      writeWorkingContext(listId, next && {
+        assetId: next.assetId,
+        columnId: next.columnId,
+        /* Read at write time rather than captured: the mode the reader is
+           looking at NOW, not the one in scope when the row opened. */
+        mode: modeOverrideRef.current?.value?.mode,
+      })
+    },
+    [listId],
+  )
+
+
   // Stable per `signalFor`, which is itself memoised on the batch — so the
   // table's filtered-list memo is not invalidated on every render.
   // `marketFor` too, so Last / 1M / 6M / Trend sort by what they display
@@ -562,9 +621,17 @@ export function ListTableView({
       storageKey={storageKeyFor(storageKey, view)}
       expansionEntryColumns={LIST_EXPANSION_ENTRY_COLUMNS}
       // Arrived from an attention row on Lists home; see `focus` above.
+      /*
+       * An arriving intent wins; otherwise resume where the reader was.
+       * A click on Lists home is a fresh instruction and must not be
+       * overridden by a row they happened to be reading earlier.
+       */
       initialExpanded={focus?.assetId
         ? { assetId: focus.assetId, columnId: focus.columnId ?? undefined }
-        : undefined}
+        : restored?.assetId
+          ? { assetId: restored.assetId, columnId: restored.columnId }
+          : undefined}
+      onExpansionChange={rememberExpansion}
       /*
        * Sized so the table survives the inspector.
        *
