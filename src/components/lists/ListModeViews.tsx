@@ -1193,7 +1193,7 @@ export function MarketMode(p: {
     <ModeLayout
       footer={p.footer}
       main={
-        <div className="flex flex-col h-full min-h-0 gap-3">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-stretch xl:gap-5">
           {/*
             * The chart takes the panel. Nothing stands above it and nothing
             * stands beside it.
@@ -1232,8 +1232,23 @@ export function MarketMode(p: {
             * loses anything: a name with no dated history now falls to the
             * scenario axis, or says it has none.
             */}
+          {/*
+            * The chart's box needs HEIGHT to be allowed width.
+            *
+            * `PriceChart` caps its aspect at 4:1 until the box clears 240px,
+            * so that a short box is not stretched into a ribbon. The box here
+            * was 200px, so a 1,641px panel drew an 800x200 plot centred with
+            * 420px of blank on each side -- which is the "chart occupies
+            * about half the available width" report. The clamp was doing its
+            * job; the box was too short.
+            *
+            * It was too short because the panel's height was fixed, so every
+            * pixel the chart took came off something else. That is no longer
+            * true -- the panel measures its content now -- so the box can ask
+            * for the height it needs and the panel simply grows.
+            */}
           {p.series && p.series.length > 1 ? (
-            <div className="flex-1 min-h-0">
+            <div className="min-w-0 flex-1 min-h-[300px]">
               <PriceChart
                 symbol={p.symbol ?? ''}
                 series={p.series}
@@ -1292,14 +1307,35 @@ export function MarketMode(p: {
             * one object, separated by alignment rather than by a box. The
             * chart above carries the shape; this carries the numbers.
             */}
+          {/*
+            * Beside the chart where there is width, stacked where there is
+            * not.
+            *
+            * The note this replaces argued the scenarios had to be one
+            * horizontal line because "in a fixed-height panel those five
+            * lines come out of the chart". True then, not true now: the
+            * panel measures its content.
+            *
+            * The column is ordered HIGH TO LOW, to agree with the axis it
+            * stands next to. Rendered in source order it read BEAR, BASE,
+            * BULL downwards beside a chart whose Bull line is at the top and
+            * whose Bear line is at the bottom -- the same three numbers in
+            * opposite orders, side by side. They are not aligned to their
+            * levels (the group is centred), so the ordering is the only
+            * thing carrying the correspondence; it has to be right.
+            *
+            * Below `xl` it falls back to exactly the old strip: wrapping,
+            * ruled off above, one line per scenario-set. Nothing is dropped
+            * at any width.
+            */}
           {p.rungs.length > 0 && (
-            <div className="flex-shrink-0 flex items-stretch flex-wrap gap-x-6 gap-y-2 pt-2.5 border-t border-gray-900/[0.06] dark:border-white/[0.07]">
-              {p.rungs.map(r => {
+            <div className="flex-shrink-0 flex items-stretch flex-wrap gap-x-6 gap-y-2 pt-2.5 border-t border-gray-900/[0.06] dark:border-white/[0.07] xl:w-[196px] xl:flex-col xl:flex-nowrap xl:justify-center xl:gap-y-4 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-5">
+              {[...p.rungs].sort((a, b) => b.price - a.price).map(r => {
                 const up = p.spot != null && p.spot > 0
                   ? ((r.price - p.spot) / p.spot) * 100
                   : null
                 return (
-                  <div key={r.id} className="min-w-0 max-w-[190px]" title={r.reasoning ?? undefined}>
+                  <div key={r.id} className="min-w-0 max-w-[190px] xl:max-w-none xl:w-full" title={r.reasoning ?? undefined}>
                     <div className="text-[9.5px] font-semibold uppercase tracking-[0.07em] text-gray-400 dark:text-gray-500 truncate">
                       {r.name}
                       {/* Stored in whole percentage points, so the multiply
