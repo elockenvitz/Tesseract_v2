@@ -956,3 +956,83 @@ describe('research stored under an older section name', () => {
     ).not.toContain('BULL 430 BASE 355 BEAR 240.')
   })
 })
+
+/**
+ * A link that offers to write must land somewhere you can write.
+ *
+ * The research surface remembers which perspective you last read for an
+ * asset. That is right for reading and wrong for these two controls: a
+ * reader who once opened the firm's aggregated view was sent back to it by a
+ * link whose own words are "Nobody has written what this company does", and
+ * the firm view is read-only. The page restated the absence and offered no
+ * way to end it.
+ *
+ * Asserted at the seam -- what the component ASKS FOR -- rather than by
+ * driving the research surface, because the destination is the contract and
+ * the research surface's own landing rules have their own tests.
+ */
+describe('a control that offers to write asks to compose', () => {
+  /* `data` is the module fixture the useAssetWorkspace mock returns, not a
+     prop: passing it to renderSnapshot does nothing. */
+  const withoutBusinessModel = () => {
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis', 'business_model'],
+      sections: [
+        {
+          section: 'thesis', content: 'Jeff Bezos has a sick yacht.',
+          supportingDetail: null, updatedAt: WRITTEN, authorName: 'Eric',
+        },
+      ],
+    }
+  }
+
+  it('sends the business-model prompt to the reader\'s own research', () => {
+    withoutBusinessModel()
+    const calls: Array<[string, string | undefined]> = []
+    renderSnapshot({ onOpenSubPage: (page, intent) => calls.push([page, intent]) })
+
+    const link = screen.getByRole('button', {
+      name: /nobody has written what this company does/i,
+    })
+    link.click()
+
+    expect(calls, 'the prompt must navigate at all').toHaveLength(1)
+    expect(
+      calls[0],
+      'a link that says nobody has written this must land where you can write it',
+    ).toEqual(['research', 'compose'])
+  })
+
+  it('sends the empty-case prompt to the reader\'s own research', () => {
+    data = { ...BASE }
+    const calls: Array<[string, string | undefined]> = []
+    renderSnapshot({ onOpenSubPage: (page, intent) => calls.push([page, intent]) })
+
+    const link = screen.queryByRole('button', { name: /write the investment case/i })
+    /* If the fixture ever stops producing the empty case this test would
+       pass by not running, so the control's presence is asserted first. */
+    expect(link, 'the empty-case prompt must be on screen for this test to mean anything').toBeTruthy()
+    link!.click()
+
+    expect(calls[0]).toEqual(['research', 'compose'])
+  })
+
+  it('does not put a compose intent on a plain read link', () => {
+    /* `Open Research` is a reading destination and must keep honouring the
+       perspective the reader last chose. If every link asked to compose, the
+       intent would carry no information. */
+    /* The empty case, where the read link and the write link sit side by
+       side: the sharpest place to show the intent distinguishes them. */
+    data = { ...BASE }
+    const calls: Array<[string, string | undefined]> = []
+    renderSnapshot({ onOpenSubPage: (page, intent) => calls.push([page, intent]) })
+
+    const read = screen.getAllByRole('button', { name: /^open research/i })[0]
+    expect(read, 'a read link must exist for this test to mean anything').toBeTruthy()
+    read.click()
+
+    expect(calls[0]?.[1], 'a read link must not claim a write intent').toBeUndefined()
+  })
+})

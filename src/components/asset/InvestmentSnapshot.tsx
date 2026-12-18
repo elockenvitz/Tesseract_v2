@@ -154,7 +154,17 @@ export interface InvestmentSnapshotProps {
     timestamp?: string | number | Date | null
   } | null
   /** Hand the reader to the workspace that owns a domain. */
-  onOpenSubPage: (page: SnapshotSubPage) => void
+  /**
+   * `intent: 'compose'` means the reader pressed something that offered to
+   * WRITE, not something that offered to read.
+   *
+   * The research surface remembers which perspective you last chose for an
+   * asset, which is right for reading and wrong here: a reader who once
+   * opened the firm's aggregated view gets sent back to it by a link whose
+   * own words are "Nobody has written this", and the firm view is read-only.
+   * The destination has to follow the intent rather than the history.
+   */
+  onOpenSubPage: (page: SnapshotSubPage, intent?: 'compose') => void
   /*
    * The firm's written contributions, passed down rather than re-queried.
    *
@@ -950,7 +960,7 @@ export function InvestmentSnapshot({
             ) : (
               <button
                 type="button"
-                onClick={() => onOpenSubPage('research')}
+                onClick={() => onOpenSubPage('research', 'compose')}
                 className="mt-1.5 text-left text-sm text-primary-600 hover:underline dark:text-primary-400"
               >
                 Nobody has written what this company does →
@@ -1000,7 +1010,7 @@ export function InvestmentSnapshot({
           </p>
           <button
             type="button"
-            onClick={() => onOpenSubPage('research')}
+            onClick={() => onOpenSubPage('research', 'compose')}
             className="mt-1.5 text-sm font-medium text-primary-600 hover:underline dark:text-primary-400"
           >
             Write the investment case →

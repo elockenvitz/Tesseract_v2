@@ -626,14 +626,34 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
   // Research read-mode also unmounts an open inline editor, so route the user
   // controls through the unsaved-research guard. Clean editors pass through
   // synchronously, so behaviour is unchanged when nothing is being edited.
-  const goToSubPage = useCallback((next: AssetSubPage) => {
+  const goToSubPage = useCallback((next: AssetSubPage, intent?: 'compose') => {
     requestUnsavedNavigation(() => {
       setActiveSubPage(next)
+      /*
+       * A link that offered to WRITE lands on the reader's own research,
+       * whatever perspective they last read.
+       *
+       * The research surface remembers the perspective per asset, which is
+       * right for reading: come back to a name and you see what you were
+       * looking at. It is wrong for a control whose own words are "Nobody
+       * has written what this company does", because the remembered
+       * perspective may be the firm's aggregated view, and that view is
+       * read-only. The reader then arrives at a page that restates the
+       * absence and offers no way to end it.
+       *
+       * Only the destination moves. Authorization is untouched -- the
+       * editor still decides what this reader may write, and a reader with
+       * no account has no own-view to land on, so the filter is left alone.
+       */
+      if (intent === 'compose' && next === 'research' && user?.id) {
+        setResearchViewFilter(user.id)
+        setResearchDefaultDecided(true)
+      }
       /* A Work destination asked for explicitly is a scroll, because all
          three already render. Anything else clears a stale anchor. */
       focusWorkSection(workSectionId(next))
     })
-  }, [focusWorkSection])
+  }, [focusWorkSection, user?.id])
   /* The nav. Picking a mode lands on that mode's destination and never sets
      an anchor, so Work opens at the top. */
   const goToMode = useCallback((mode: AssetMode) => {
