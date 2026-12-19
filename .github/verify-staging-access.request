@@ -117,3 +117,11 @@
 # Seat access runs with the corrected user_type invariant: the seat declares
 # the role itself through the authenticated profile path, and the test asserts
 # that it buys no governance reach rather than that the write is refused.
+#
+# 2026-12-19, fifth run. The governance-reach control reported itself
+# insufficient on the fourth: staging holds no extended profiles and no access
+# requests, so "the seat reached none" proved nothing. A disposable extended
+# profile is now planted on a DIFFERENT seat before the probe and removed
+# afterwards, and service_role must be able to see it past RLS, so the denial
+# is falsifiable. Production carries 13 profiles and 20 requests, so the probe
+# is meaningful there without the fixture.

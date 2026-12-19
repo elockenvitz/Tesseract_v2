@@ -628,11 +628,36 @@ console.log('\n   what a Compliance user_type unlocks server-side')
     return { profiles: (profiles ?? []).length, requests: (requests ?? []).length }
   }
 
-  const reachBefore = await governanceReach()
+  /*
+   * Positive control: something must EXIST to be reached. Without it, "the
+   * seat sees 0" and "there is nothing to see" are the same result and every
+   * denial below is unfalsifiable.
+   *
+   * The first run of this check reported the control FAILED -- staging holds
+   * no extended profiles and no access requests at all -- which is the control
+   * doing its job, and the reason a disposable one is planted here. Production
+   * carries 13 and 20 respectively, so the probe is meaningful there as
+   * written; staging needs the fixture.
+   *
+   * Planted on a DIFFERENT seat from the probe seat, because the invariant is
+   * about reading OTHER people's governance data. `user_id` is the only
+   * required column.
+   */
+  const probeSubject = seats.find((s) => s.userId !== seat.userId)
+  let plantedProfileId = null
+  if (probeSubject) {
+    const { data: existing } = await admin
+      .from('user_profile_extended').select('id').eq('user_id', probeSubject.userId).maybeSingle()
+    if (!existing) {
+      const { data: ins, error: insErr } = await admin
+        .from('user_profile_extended')
+        .insert({ user_id: probeSubject.userId, title: 'ZZ ACCEPTANCE PROBE PROFILE' })
+        .select('id')
+      if (insErr) bad(`could not plant the governance-reach fixture: ${insErr.code ?? ''} ${insErr.message}`)
+      else plantedProfileId = ins?.[0]?.id ?? null
+    }
+  }
 
-  // Positive control: the rows exist. Without this, "the seat sees 0" is
-  // indistinguishable from "there is nothing to see", and every negative
-  // result below would be unfalsifiable.
   const { count: allProfiles } = await admin
     .from('user_profile_extended').select('user_id', { count: 'exact', head: true })
   const { count: allRequests } = await admin
@@ -643,6 +668,27 @@ console.log('\n   what a Compliance user_type unlocks server-side')
   } else {
     ok(`positive control: ${allProfiles ?? 0} extended profile(s) and ${allRequests ?? 0} access request(s) exist to be reached`)
   }
+
+  // And the control must be reachable BY SOMEONE, or "the seat cannot read it"
+  // still proves nothing about authorization -- it could be an empty view, a
+  // broken join or a dead policy. service_role sees past RLS by definition.
+  if ((allProfiles ?? 0) > 0) {
+    const { data: adminSees } = await admin
+      .from('user_profile_extended').select('user_id').neq('user_id', seat.userId)
+    if ((adminSees ?? []).length === 0) {
+      bad('positive control FAILED: service_role cannot see any extended profile '
+        + 'belonging to another user, so the seat seeing none proves nothing')
+    } else {
+      ok(`positive control: ${adminSees.length} extended profile(s) belonging to OTHER users are readable past RLS`)
+    }
+  }
+
+  /*
+   * Measured AFTER the fixture is planted, deliberately. If the baseline were
+   * taken first, the fixture itself would show up as a widening and the test
+   * would blame the role change for a row the test created.
+   */
+  const reachBefore = await governanceReach()
 
   // Legitimate onboarding path: the SEAT performs the write itself, which is
   // what SetupWizard does. This is the permitted authenticated operation, and
@@ -711,7 +757,30 @@ console.log('\n   what a Compliance user_type unlocks server-side')
       console.log(`        restored user_type to ${JSON.stringify(before?.user_type)}`)
     }
   }
+
+  // The governance-reach fixture goes back out, and its absence is confirmed
+  // rather than assumed.
+  if (plantedProfileId) {
+    const { error: rmErr } = await admin
+      .from('user_profile_extended').delete().eq('id', plantedProfileId)
+    const { data: stillThere } = await admin
+      .from('user_profile_extended').select('id').eq('id', plantedProfileId).maybeSingle()
+    if (rmErr || stillThere) {
+      bad(`could not remove the governance-reach fixture ${plantedProfileId}`
+        + `${rmErr ? ` (${rmErr.code}: ${rmErr.message})` : ''}. Staging is now dirty.`)
+    } else {
+      console.log(`        removed the governance-reach fixture (${plantedProfileId})`)
+    }
+  }
 }
+
+// Nothing may be left behind by the probe profile either.
+const { count: profileResidue } = await admin
+  .from('user_profile_extended')
+  .select('*', { count: 'exact', head: true })
+  .eq('title', 'ZZ ACCEPTANCE PROBE PROFILE')
+if ((profileResidue ?? 0) > 0) bad(`${profileResidue} probe extended profile(s) remain.`)
+else ok('no probe extended profile remains')
 
 // Nothing may be left behind by the node probe either.
 const { count: nodeResidue } = await admin
