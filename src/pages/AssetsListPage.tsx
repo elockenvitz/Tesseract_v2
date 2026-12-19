@@ -5,12 +5,14 @@
  * This is the default "All Assets" list available to all users.
  */
 
-import { useState } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { AllAssetsSurface } from '../components/lists/AllAssetsSurface'
 import { useScreenResults } from '../hooks/lists/useScreenResults'
 import type { ScreenCriteria } from '../lib/lists/screen-types'
+import { readAllAssetsScreen, writeAllAssetsScreen } from '../lib/lists/all-assets-screen-store'
+import { useOrganizationOptional } from '../contexts/OrganizationContext'
 import { MobileAssetsList } from '../components/mobile/MobileAssetsList'
 import { useIsMobile } from '../hooks/useMediaQuery'
 import { ListSkeleton } from '../components/common/LoadingSkeleton'
@@ -144,7 +146,28 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
    * persist it to, and must not acquire one; a reader who wants to keep a
    * screen saves it as a list, which creates a real row.
    */
-  const [criteria, setCriteria] = useState<ScreenCriteria | null>(null)
+  const currentOrgId = useOrganizationOptional()?.currentOrgId ?? null
+  /*
+   * Seeded from the session store and written back on every change.
+   *
+   * Plain `useState(null)` lost the screen whenever this page remounted —
+   * switching workspace tabs and back was enough, and the reader watched
+   * "14 / 39 match" silently become every security. Keyed by organisation,
+   * so switching tenant yields an empty screen rather than one tenant's
+   * thresholds applied to another's rows.
+   */
+  const [criteria, setCriteriaState] = useState<ScreenCriteria | null>(
+    () => readAllAssetsScreen(currentOrgId),
+  )
+  const setCriteria = useCallback((next: ScreenCriteria | null) => {
+    setCriteriaState(next)
+    writeAllAssetsScreen(currentOrgId, next)
+  }, [currentOrgId])
+
+  /* The reader switched organisation: adopt that organisation's screen. */
+  useEffect(() => {
+    setCriteriaState(readAllAssetsScreen(currentOrgId))
+  }, [currentOrgId])
   const {
     assets: screenMatches,
     universe: screenUniverse,
