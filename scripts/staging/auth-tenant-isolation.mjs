@@ -268,9 +268,29 @@ const cleanup = async () => {
   for (const id of made.memberships) await fixtureAdmin.from('organization_memberships').delete().eq('id', id)
   // Items and activity cascade from the list.
   let gone = 0
+  /*
+   * Report WHY a delete failed, not just that the count came up short.
+   *
+   * The applied-phase run said "removed 8/9" and left two fixtures behind,
+   * and the cause could not be determined afterwards because this loop threw
+   * the error away. A cleanup that counts its failures without naming them
+   * turns a diagnosable fault into a mystery, which is how the residue was
+   * first mistaken for an authorization problem.
+   *
+   * Error text is truncated and no credential, token or connection string is
+   * ever part of a PostgREST error body, so this is safe to print.
+   */
   for (const id of made.lists.filter(Boolean)) {
     const { error } = await fixtureAdmin.from('asset_lists').delete().eq('id', id)
-    if (!error) gone++
+    if (!error) { gone++; continue }
+    const { data: still } = await fixtureAdmin
+      .from('asset_lists').select('id, name').eq('id', id).maybeSingle()
+    console.log(
+      `  CLEANUP FAILED  list ${id}`
+      + (still?.name ? ` ("${still.name}")` : ' (no longer present)')
+      + `\n                  operation: delete asset_lists where id = <that id>`
+      + `\n                  code: ${error.code ?? '<none>'}`
+      + `\n                  message: ${String(error.message ?? '').slice(0, 300)}`)
   }
   const tracked = made.lists.filter(Boolean).length
   console.log(`  removed ${gone}/${tracked} tracked fixture list(s), `
@@ -293,9 +313,66 @@ const cleanup = async () => {
   let swept = 0
   for (const row of stragglers ?? []) {
     const { error } = await fixtureAdmin.from('asset_lists').delete().eq('id', row.id)
-    if (!error) swept++
+    if (!error) { swept++; continue }
+    console.log(
+      `  SWEEP FAILED  list ${row.id} ("${row.name}")`
+      + `\n                code: ${error.code ?? '<none>'}`
+      + `\n                message: ${String(error.message ?? '').slice(0, 300)}`)
   }
   if (swept) console.log(`  swept ${swept} further 'ZZ AUTHTEST' list(s) by name`)
+
+  /*
+   * The two disposable screening lists, removed BY ID and only when the row
+   * still matches the name it was identified by.
+   *
+   * Not a prefix delete. Each id was read from staging and confirmed against
+   * its owner (the demo PM seat) and its name before being written here; the
+   * name is re-checked at delete time so a recycled id cannot take an
+   * unrelated list with it. Deletion is the corrected atomic operation -- the
+   * 20261219151000 cascade guard is what makes deleting a POPULATED list work
+   * at all, and "ZZ Screen To List Check" carries 14 items.
+   */
+  const DISPOSABLE = [
+    { id: 'e12f68f3-6e79-4023-b12a-f10844e9fdd7', name: 'ZZ Screen To List Check' },
+    { id: 'a45133d0-4c1f-4ec5-9bbb-c617b79bfd04', name: 'ZZ Screen Engine Check' },
+  ]
+  for (const want of DISPOSABLE) {
+    const { data: row } = await fixtureAdmin
+      .from('asset_lists').select('id, name, created_by, organization_id').eq('id', want.id).maybeSingle()
+    if (!row) { console.log(`  disposable ${want.name}: already gone`); continue }
+    if (row.name !== want.name) {
+      console.log(`  disposable ${want.id}: REFUSED -- holds "${row.name}", expected "${want.name}". Not deleting.`)
+      continue
+    }
+    const { count: itemCount } = await fixtureAdmin
+      .from('asset_list_items').select('id', { count: 'exact', head: true }).eq('list_id', row.id)
+    const { error } = await fixtureAdmin.from('asset_lists').delete().eq('id', row.id)
+    if (error) {
+      console.log(
+        `  DISPOSABLE DELETE FAILED  "${row.name}" ${row.id}`
+        + `\n                            code: ${error.code ?? '<none>'}`
+        + `\n                            message: ${String(error.message ?? '').slice(0, 300)}`)
+    } else {
+      console.log(`  removed disposable "${row.name}" (${itemCount ?? '?'} item(s)) atomically`)
+    }
+  }
+
+  /*
+   * What must still be there afterwards. Deleting a populated list exercises
+   * the cascade across twelve child tables, so the point is not only that the
+   * list went but that nothing else did.
+   */
+  {
+    const counts = {}
+    for (const t of ['assets', 'asset_lists', 'asset_list_items', 'asset_notes',
+                     'research_fields', 'portfolio_holdings', 'accepted_trades',
+                     'decision_requests', 'organization_memberships']) {
+      const { count, error } = await fixtureAdmin.from(t).select('id', { count: 'exact', head: true })
+      counts[t] = error ? `<${error.code ?? 'err'}>` : count
+    }
+    console.log('  preserved after cleanup: '
+      + Object.entries(counts).map(([t, c]) => `${t}=${c}`).join('  '))
+  }
 
   const { data: leftovers } = await fixtureAdmin.from('asset_lists').select('id').like('name', 'ZZ AUTHTEST %')
   if ((leftovers ?? []).length) console.log(`  WARNING: ${leftovers.length} 'ZZ AUTHTEST' list(s) remain`)
@@ -634,12 +711,134 @@ console.log('\nDeletion — a populated list must delete atomically:')
 
 // ── Multi-organization identity ────────────────────────────────────────────
 
-if (multiOrgSeat) {
-  record('M1', 'a multi-organization identity is bounded by the row\'s organization, not its session',
-    !(await canRead(clients.multiOrg ?? clients.owner, 'asset_lists', foreignList)).visible)
-} else {
-  unverified('M1', 'multi-organization identity behaviour',
-    'no user on this project belongs to more than one organization; needs a seat added to both Brightwater and Kestrel')
+/*
+ * No seat on staging belongs to two organizations, so this scenario needs one
+ * created. The membership is TEMPORARY: the bystander seat -- an existing
+ * dedicated staging test identity, never a real or external-client account --
+ * is given a second membership in the foreign organization, the scenario runs,
+ * and the membership is removed again.
+ *
+ * The original state is captured first and the restoration is verified by
+ * re-reading, because "I deleted the row I added" is not the same claim as
+ * "the seat is back to exactly the memberships it had". No role, admin flag or
+ * platform privilege is granted: the row carries the ordinary member shape.
+ */
+{
+  const subject = SEATS.bystander
+
+  const { data: before } = await fixtureAdmin
+    .from('organization_memberships')
+    .select('id, organization_id, status, is_org_admin, expires_at')
+    .eq('user_id', subject)
+    .order('organization_id')
+
+  const beforeShape = JSON.stringify((before ?? []).map(r =>
+    [r.organization_id, r.status, r.is_org_admin, r.expires_at]))
+
+  const alreadyIn = (before ?? []).some(r => r.organization_id === foreign.id)
+
+  let planted = null
+  if (!alreadyIn) {
+    const { data: ins, error: insErr } = await fixtureAdmin
+      .from('organization_memberships')
+      .insert({ user_id: subject, organization_id: foreign.id, status: 'active', is_org_admin: false })
+      .select('id')
+    if (insErr) {
+      unverified('M1', 'multi-organization identity behaviour',
+        `could not add the temporary second membership: ${insErr.code ?? ''} ${String(insErr.message).slice(0, 200)}`)
+    } else {
+      planted = ins?.[0]?.id ?? null
+    }
+  }
+
+  if (planted || alreadyIn) {
+    const c = clients.bystander
+
+    // Legitimate membership in both organizations, read from the database
+    // rather than assumed from the insert returning no error.
+    const { data: live } = await fixtureAdmin
+      .from('organization_memberships').select('organization_id')
+      .eq('user_id', subject).eq('status', 'active')
+    const orgIds = new Set((live ?? []).map(r => r.organization_id))
+    record('M1a', 'the test identity is now an active member of BOTH organizations',
+      orgIds.has(home.id) && orgIds.has(foreign.id),
+      `active in ${orgIds.size} organization(s)`)
+
+    // Membership alone must not grant list access. privateList belongs to the
+    // home org and was never shared with this seat.
+    record('M1b', 'membership in the owning organization alone does NOT grant list access',
+      !(await canRead(c, 'asset_lists', privateList)).visible,
+      'a dual-org seat must not inherit reads from either membership')
+
+    // The foreign org's list is still out of reach even though the seat now
+    // legitimately belongs to that organization -- authorship and an explicit
+    // share remain separate from membership.
+    record('M1c', 'membership in the FOREIGN organization alone does NOT grant its lists',
+      !(await canRead(c, 'asset_lists', foreignList)).visible,
+      'this is the scenario the single-org seats could not reach')
+
+    // Collaboration stays separately authorized: once shared, the same seat
+    // reads the same row. If this fails the previous two prove nothing, since
+    // a seat that can read nothing would pass them trivially.
+    const shareProbe = await mkList('multiorg share', SEATS.owner, home.id)
+    await fixtureAdmin.from('asset_list_collaborations')
+      .insert({ list_id: shareProbe, user_id: subject, permission: 'read' })
+    record('M1d', 'an explicit collaboration DOES grant the dual-org seat access — the control',
+      (await canRead(c, 'asset_lists', shareProbe)).visible,
+      'without this, M1b and M1c could pass on a seat that reads nothing at all')
+
+    // Switching the active organization must not change row authorization.
+    // current_org_id() is session state; the gate is evaluated per row.
+    const { error: switchErr } = await fixtureAdmin.from('users')
+      .update({ current_organization_id: foreign.id }).eq('id', subject)
+    if (!switchErr) {
+      record('M1e', 'switching the active organization does NOT bypass row authorization',
+        !(await canRead(c, 'asset_lists', privateList)).visible,
+        'the gate is per row, not per session')
+      await fixtureAdmin.from('users').update({ current_organization_id: home.id }).eq('id', subject)
+    } else {
+      unverified('M1e', 'switching the active organization',
+        `could not set the active organization: ${switchErr.code ?? ''}`)
+    }
+
+    // Cross-organization ownership reassignment stays denied for a seat that
+    // belongs to both sides -- the case most likely to slip through.
+    const reassign = await tryWrite(() => c.from('asset_lists')
+      .update({ created_by: subject }).eq('id', privateList).select('id'))
+    record('M1f', 'a dual-org seat CANNOT reassign ownership of a list to itself',
+      !reassign.ok, reassign.code ? `code ${reassign.code}` : 'the reassignment succeeded')
+
+    // Personal default lists stay with their owner regardless of how many
+    // organizations the reader belongs to.
+    record('M1g', 'a dual-org seat cannot read another user\'s personal default list',
+      !(await canRead(c, 'asset_lists', personalList)).visible,
+      'the personal exemption is owner-scoped, not membership-scoped')
+  }
+
+  // ── Restore, then prove the restoration ──────────────────────────────────
+  if (planted) {
+    const { error: delErr } = await fixtureAdmin
+      .from('organization_memberships').delete().eq('id', planted)
+    if (delErr) {
+      console.log(`  RESTORE FAILED  membership ${planted}`
+        + `\n                  code: ${delErr.code ?? '<none>'}`
+        + `\n                  message: ${String(delErr.message ?? '').slice(0, 300)}`)
+    }
+  }
+
+  const { data: after } = await fixtureAdmin
+    .from('organization_memberships')
+    .select('id, organization_id, status, is_org_admin, expires_at')
+    .eq('user_id', subject)
+    .order('organization_id')
+  const afterShape = JSON.stringify((after ?? []).map(r =>
+    [r.organization_id, r.status, r.is_org_admin, r.expires_at]))
+
+  record('M1z', 'the test identity\'s membership state is byte-identical to before the test',
+    afterShape === beforeShape,
+    afterShape === beforeShape
+      ? `${(after ?? []).length} membership(s), unchanged`
+      : `BEFORE ${beforeShape} AFTER ${afterShape}`)
 }
 
 // ── Report ─────────────────────────────────────────────────────────────────
