@@ -160,8 +160,6 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
     })
   }, [])
 
-  const isCollaborative = list.list_type === 'collaborative'
-
   // ── Data queries ─────────────────────────────────────────────────────
 
   // Full list row (incl. lifecycle / deadline / brief) + owner profile,
@@ -1004,10 +1002,10 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
             bulkActionLabel="Remove from List"
             bulkActionIcon={<Trash2 className="h-4 w-4 mr-1" />}
             onRemoveFromList={isScreen ? undefined : handleRemoveFromList}
-            /* `permissions.listType`, not the prop: a list opened from search
-               arrives without `list_type`, so `isCollaborative` above reads
-               false for a list that IS collaborative and the per-row removal
-               gate is skipped. */
+            /* `permissions.listType`, not `list.list_type`: a list opened from
+               search arrives without `list_type`, so reading the prop directly
+               reports false for a list that IS collaborative and the per-row
+               removal gate is skipped. */
             canRemoveRow={(!isScreen && permissions.listType === 'collaborative') ? canRemoveRow : undefined}
             onUpdateListNote={isScreen ? undefined : handleUpdateListNote}
             existingAssetIds={existingAssetIds}

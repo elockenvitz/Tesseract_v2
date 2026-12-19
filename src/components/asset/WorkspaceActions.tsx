@@ -40,8 +40,6 @@
 import { clsx } from 'clsx'
 import { askAI } from '../../lib/engagement'
 import { workspaceAskDraft, type BriefingContext } from '../../lib/ai/briefing'
-import { scrollToSection } from '../../lib/asset-workspace/scroll-to-section'
-import { EXPOSURE_ANCHOR_ID } from '../../lib/asset-workspace/strip-targets'
 import type { AssetSubPage } from '../../lib/asset-workspace/modes'
 import type { WorkspaceEntryMode } from '../../lib/asset-workspace/entry'
 
@@ -108,7 +106,7 @@ interface Action {
 }
 
 export function WorkspaceActions({
-  mode, assetId, symbol, companyName, held, hasCase, hasProcess, onOpenSubPage, className,
+  mode, assetId, symbol, companyName, hasProcess, onOpenSubPage, className,
 }: WorkspaceActionsProps) {
   const ask = () => {
     const reason = ASK_REASON[mode]

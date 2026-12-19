@@ -23,7 +23,7 @@
  * Verified against staging on 2026-12-18: list count 20 -> 19, membership
  * count 53 -> 48, and assets/notes/price targets/holdings all unchanged.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 
 /** Records every delete in the order it was issued. */
 function makeRecordingClient(opts: { failOn?: string } = {}) {

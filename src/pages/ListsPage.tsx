@@ -807,8 +807,6 @@ export function ListsPage({ onListSelect }: ListsPageProps) {
               userId={user?.id}
               onListClick={handleListClick}
               onEditList={handleEditList}
-              onDeleteList={handleDeleteList}
-              canDeleteList={canDeleteList}
               lastActivityMap={lastActivityMap}
               attentionFor={attentionFor}
               onNewList={user ? () => setShowListManager(true) : undefined}

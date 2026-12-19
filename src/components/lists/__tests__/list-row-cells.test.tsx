@@ -62,7 +62,7 @@ const base = () => [
 
 const empty: ListRowSignal = {
   state: null, subject: null, weightPct: null, closes: null,
-  bookName: null, bookCount: 0,
+  bookName: null, bookId: null, bookCount: 0,
   ratingValue: null, ratingColor: null, conviction: null, targetPrice: null,
   // The list now RESOLVES the ladder instead of taking one row out of it,
   // so a signal carries how many cases the number spans and why it is absent

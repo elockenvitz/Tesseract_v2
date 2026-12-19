@@ -3144,7 +3144,7 @@ export function AssetTableView({
               {showFilterMenu && (
                 <div className="absolute right-0 top-full mt-1 w-56 max-h-80 overflow-y-auto bg-white rounded-lg shadow-lg border border-gray-200 z-50 py-1 dark:border-gray-700 dark:bg-gray-900">
                   {[
-                    { key: 'Priority', options: PRIORITY_OPTIONS as readonly string[], selected: selectedPriorities, toggle: togglePriority, label: (v: string) => PRIORITY_CONFIG[v]?.label ?? v },
+                    { key: 'Priority', options: PRIORITY_OPTIONS as readonly string[], selected: selectedPriorities, toggle: togglePriority, label: (v: string) => (PRIORITY_CONFIG as Record<string, { label?: string }>)[v]?.label ?? v },
                     { key: 'Sector', options: sectors as readonly string[], selected: selectedSectors, toggle: toggleSector, label: (v: string) => v },
                     { key: 'Coverage', options: Object.keys(PROCESS_STAGES), selected: selectedStages, toggle: toggleStage, label: (v: string) => (PROCESS_STAGES as Record<string, { label?: string }>)[v]?.label ?? v },
                   /* A section with nothing in it is a heading over a void. On an
@@ -4251,7 +4251,7 @@ export function AssetTableView({
                                         * mark there truncated NVDA to "NVD.", and
                                         * a clipped ticker is worse than no logo.
                                         */}
-                                      {tickerCarriesCompany && density !== 'micro' && (
+                                      {tickerCarriesCompany && (density as FullDensityMode) !== 'micro' && (
                                         <CompanyMark
                                           symbol={asset.symbol}
                                           name={asset.company_name}
@@ -4312,7 +4312,7 @@ export function AssetTableView({
                                    * so rows without one keep their full width.
                                    */
                                   <span className="flex items-center gap-2 flex-1 min-w-0">
-                                    {density !== 'micro' && (
+                                    {(density as FullDensityMode) !== 'micro' && (
                                       <CompanyMark
                                         symbol={asset.symbol}
                                         name={asset.company_name}
@@ -5282,7 +5282,7 @@ export function AssetTableView({
                                            a security must not look like two
                                            different things on two surfaces. */
                                         <span className="flex items-center gap-2 flex-1 min-w-0">
-                                          {effectiveDensity !== 'micro' && (
+                                          {(effectiveDensity as FullDensityMode) !== 'micro' && (
                                             <CompanyMark
                                               symbol={asset.symbol}
                                               name={asset.company_name}

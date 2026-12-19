@@ -625,7 +625,9 @@ export function InvestmentTimeline({
 
     const stages = workflowStages.map(stage => ({
       id: stage.stage_key,
-      label: stage.stage_label,
+      // A stage with no label still has to be identifiable: fall back to the
+      // key rather than rendering an empty node.
+      label: stage.stage_label || stage.stage_key,
       description: stage.stage_description || '',
       checklist: getDefaultChecklistForStage(stage.stage_key)
     }))

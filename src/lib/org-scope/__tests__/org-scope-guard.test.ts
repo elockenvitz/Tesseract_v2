@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-// @ts-expect-error — plain ESM helper, intentionally untyped
 import { scanTree, ORG_SCOPED_TABLES } from '../org-scope-scan.mjs'
 import baseline from '../known-unscoped-queries.json'
 

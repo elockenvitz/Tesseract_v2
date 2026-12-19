@@ -652,7 +652,10 @@ export function ThesisSummaryView({
           />
         </div>
         <div>
-          <SentimentMeter breakdown={analysis.sentimentBreakdown} />
+          <SentimentMeter
+            sentiment={analysis.overallSentiment}
+            analystCount={analysis.contributionCount}
+          />
         </div>
       </div>
 

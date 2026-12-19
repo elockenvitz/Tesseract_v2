@@ -2200,9 +2200,12 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
 
     researchFirmFallbackApplied.current = true
 
-    const hasOtherAnalystResearch = thesisContributions.some(
-      c => c.created_by && c.created_by !== user.id
-    )
+    // The query's row type widens to `never` here, as it does for the other
+    // `created_by` reads in this file; narrow it locally rather than leaving
+    // the property access untyped.
+    const hasOtherAnalystResearch = (
+      thesisContributions as Array<{ created_by?: string | null }>
+    ).some(c => c.created_by && c.created_by !== user.id)
     const next = resolveResearchDefault({ hasOtherAnalystResearch, userId: user.id })
     if (next !== researchViewFilter) setResearchViewFilter(next)
   }, [thesisContributions, researchViewChosen, user?.id, researchViewFilter])
