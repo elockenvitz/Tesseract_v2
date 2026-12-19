@@ -18,6 +18,7 @@ import { RequirementWorkspace } from '../asset/work/RequirementWorkspace'
 import { StageOverview } from '../asset/work/StageOverview'
 import { PriorWorkPanel } from '../asset/work/PriorWorkPanel'
 import { supabase } from '../../lib/supabase'
+import { loadWorkflowStages } from '../../lib/asset-work/workflow-stages'
 import { useAuth } from '../../hooks/useAuth'
 import { useToastOptional } from '../common/toast-context'
 import { useOrganization } from '../../contexts/OrganizationContext'
@@ -375,60 +376,19 @@ export function InvestmentTimeline({
     return defaultStage?.checklist || []
   }
 
-  // Query to load workflow stages
+  /*
+   * Query to load workflow stages.
+   *
+   * The resolution order -- pinned template version, own rows, then the
+   * parent's rows for a run that has neither -- lives in
+   * `loadWorkflowStages` so it can be asserted against a fake client. It was
+   * inline here, which is why nothing caught that a run with a null
+   * `template_version_id` and no rows of its own resolved to no stages at
+   * all rather than to the parent that defines them.
+   */
   const { data: workflowStages } = useQuery({
     queryKey: ['workflow-stages', workflowId],
-    queryFn: async () => {
-      if (!workflowId) return []
-
-      // Check if this is a workflow branch (has parent_workflow_id) and verify it's active
-      const { data: workflow, error: workflowError } = await supabase
-        .from('workflows')
-        .select('template_version_id, parent_workflow_id, status, archived, deleted')
-        .eq('id', workflowId)
-        .single()
-
-      // Don't load stages for archived/ended/deleted workflows
-      if (workflowError || !workflow || workflow.archived || workflow.status === 'ended' || workflow.deleted) {
-        return []
-      }
-
-      // If it's a branch (has parent_workflow_id), get stages from template version
-      if (workflow?.parent_workflow_id && workflow?.template_version_id) {
-        const { data: templateVersion, error } = await supabase
-          .from('workflow_template_versions')
-          .select('stages')
-          .eq('id', workflow.template_version_id)
-          .single()
-
-        if (error) {
-          console.error('Error fetching template version stages:', error)
-          throw error
-        }
-
-        // Normalize template version stage format to match workflow_stages table format
-        const normalizedStages = (templateVersion.stages || []).map((stage: any) => ({
-          stage_key: stage.key || stage.stage_key,
-          stage_label: stage.name || stage.stage_label,
-          stage_description: stage.description || stage.stage_description,
-          stage_color: stage.color || stage.stage_color,
-          stage_icon: stage.icon || stage.stage_icon,
-          sort_order: stage.order_index || stage.sort_order,
-          checklist: stage.checklist || []
-        }))
-        return normalizedStages
-      }
-
-      // Otherwise, it's a template - get stages from workflow_stages table
-      const { data, error } = await supabase
-        .from('workflow_stages')
-        .select('*')
-        .eq('workflow_id', workflowId)
-        .order('sort_order')
-
-      if (error) throw error
-      return data || []
-    },
+    queryFn: () => loadWorkflowStages(supabase, workflowId),
     enabled: !!workflowId,
     ...WORK_QUERY_FRESHNESS,
   })
