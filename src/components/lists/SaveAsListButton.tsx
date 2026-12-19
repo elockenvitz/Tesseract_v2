@@ -39,9 +39,10 @@ import { supabase } from '../../lib/supabase'
  * When the `Database` type is repaired, delete these two casts FIRST -- they
  * are the only thing hiding whether these payloads are right.
  */
-type ListInsert = { name: string; created_by?: string; list_type?: string; description?: string }
+type ListInsert = { name: string; created_by?: string; list_type?: string; description?: string; organization_id?: string | null }
 type ItemInsert = { list_id: string; asset_id: string; added_by?: string }
 import { useAuth } from '../../hooks/useAuth'
+import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 
 interface Props {
   /** Ids surviving the table's current search, filters and tab. */
@@ -53,6 +54,18 @@ interface Props {
 
 export function SaveAsListButton({ assetIds, totalCount, className }: Props) {
   const { user } = useAuth()
+  /*
+   * The tenant this list belongs to, stamped at write time.
+   *
+   * `CaptureFilePicker` already does this and says why: the org-scope guard
+   * reads the CALL SITE, not the schema, and it is right to -- a reader of
+   * the insert below should be able to see which tenant the row lands in
+   * without going to find a trigger. This insert had no `organization_id` at
+   * all, so a list saved from All Assets was born with no owning org, which
+   * is the one thing CLAUDE.md's tenant rule says must never be derived
+   * later.
+   */
+  const currentOrgId = useOrganizationOptional()?.currentOrgId ?? null
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
@@ -70,6 +83,7 @@ export function SaveAsListButton({ assetIds, totalCount, className }: Props) {
           name: trimmed,
           created_by: user?.id,
           list_type: 'mutual',
+          organization_id: currentOrgId,
           description: `Saved from Assets — ${assetIds.length} of ${totalCount} securities.`,
         } satisfies ListInsert as never)
         .select('id, name')
