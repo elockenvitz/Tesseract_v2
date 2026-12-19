@@ -74,3 +74,13 @@
 #
 # The phase is detected from whether list_org_gate exists, not declared here,
 # so these two files cannot drift out of step.
+#
+# Touched again on the SECOND release push, after the two migrations are
+# applied. The harness detects `applied` from list_org_gate being present and
+# every negative assertion must now DENY. The eight KNOWN-OPEN results from the
+# baseline run are the ones to watch: N1, N2, N4, N8, N11, N12, N13 and D1.
+#
+# Three harness defects found by the baseline run are fixed in this push: N9
+# was measuring a UNIQUE violation rather than a policy denial, N4 was reading
+# a list that P9 had already shared with the same seat, and R1 could not plant
+# its share for the same reason. Each colliding scenario now owns its fixture.

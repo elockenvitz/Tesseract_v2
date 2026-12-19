@@ -533,6 +533,34 @@
 #             log_list_item_activity carrying both SET search_path and the
 #             cascade guard. List counts UNCHANGED -- neither migration
 #             inserts, updates or deletes a row.
+#
+# 2026-12-19  20261219150000 + 20261219151000  dry_run=FALSE  THE REAL APPLY.
+#             The dry run (run 50509797361) reported:
+#               Target: postgresql://postgres.pdajkwtrrjcqnjsyvyqt@
+#                       aws-1-us-east-1.pooler.supabase.com:5432/postgres
+#               Declared by request: 20261219150000 20261219151000
+#               Declared versions confirmed absent from the staging ledger.
+#               306 versions are 'pending' per the CLI -- only the declared
+#               set is applied, which is exactly why expect_versions exists.
+#               DRY RUN. Nothing was changed.
+#             Confirmed by read afterwards: 0 declared versions in the ledger,
+#             list_org_gate absent, asset_lists still 4 policies,
+#             asset_list_collaborations still 2.
+#
+#             Compatibility with the frontend ACTUALLY SERVING staging (the
+#             2026-12-16 build, index-G3WZJ5xf.js -- this push does not
+#             deploy a new one) was checked before flipping this:
+#               * every asset_list_items insert site sets added_by: user?.id,
+#                 so the new WITH CHECK pinning added_by = auth.uid() passes
+#               * neither the deployed build nor the candidate ever updates
+#                 asset_lists.organization_id, so the new org-reassignment
+#                 trigger cannot break either
+#               * the new policies only REMOVE cross-organization access,
+#                 which neither build legitimately uses
+#
+#             Staging policy NAMES were confirmed to match the spellings this
+#             migration drops, so no DROP POLICY silently no-ops the way the
+#             assets write-surface migration once did.
 
 {
   "version": "20261219150000",
@@ -543,5 +571,5 @@
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
