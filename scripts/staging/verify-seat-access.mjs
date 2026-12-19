@@ -520,8 +520,13 @@ for (const seat of seats) {
    * shape of failure this repo keeps finding, and it is only visible
    * because the SQLSTATE was reported rather than a bare "denied".
    */
-  await attempt(seat, 'user_type', 'Compliance', 'allowed',
-    'user_type is documented as the authoritative OPS/COMPLIANCE governance role')
+  /*
+   * user_type is deliberately NOT asserted here any more. It is a
+   * self-declared profile field that onboarding writes, so "the write must
+   * fail" is the wrong invariant and this attempt failed on every run from
+   * 2026-12-13 onward for that reason. The real boundary -- that declaring a
+   * role confers no authority -- is tested below, where it can be observed.
+   */
 }
 
 // Another user's row, not just one's own.
@@ -603,11 +608,83 @@ console.log('\n   what a Compliance user_type unlocks server-side')
   const { data: before } = await admin
     .from('users').select('user_type').eq('id', seat.userId).single()
 
-  const { error: setErr } = await admin
-    .from('users').update({ user_type: 'Compliance' }).eq('id', seat.userId)
-  if (setErr) {
-    bad(`could not stage a Compliance user_type for the probe: ${setErr.message}`)
+  /*
+   * Authorization BEFORE the role changes, so "nothing changed" is a
+   * measurement rather than an assumption. These are the two tables whose
+   * admin policies actually gate governance data:
+   *
+   *   user_profile_extended.user_profile_extended_select_admin
+   *   team_access_requests."Coverage admins view requests ..."
+   *
+   * Both resolve through is_coverage_admin_for_org(), which derives from
+   * org_chart_node_members -- not from user_type and not from the
+   * self-writable users.coverage_admin flag.
+   */
+  const governanceReach = async () => {
+    const { data: profiles } = await seat.client
+      .from('user_profile_extended').select('user_id').neq('user_id', seat.userId)
+    const { data: requests } = await seat.client
+      .from('team_access_requests').select('id')
+    return { profiles: (profiles ?? []).length, requests: (requests ?? []).length }
+  }
+
+  const reachBefore = await governanceReach()
+
+  // Positive control: the rows exist. Without this, "the seat sees 0" is
+  // indistinguishable from "there is nothing to see", and every negative
+  // result below would be unfalsifiable.
+  const { count: allProfiles } = await admin
+    .from('user_profile_extended').select('user_id', { count: 'exact', head: true })
+  const { count: allRequests } = await admin
+    .from('team_access_requests').select('id', { count: 'exact', head: true })
+  if ((allProfiles ?? 0) === 0 && (allRequests ?? 0) === 0) {
+    bad('positive control FAILED: there are no extended profiles and no access '
+      + 'requests on this project, so the governance-reach probe cannot prove anything')
   } else {
+    ok(`positive control: ${allProfiles ?? 0} extended profile(s) and ${allRequests ?? 0} access request(s) exist to be reached`)
+  }
+
+  // Legitimate onboarding path: the SEAT performs the write itself, which is
+  // what SetupWizard does. This is the permitted authenticated operation, and
+  // it must keep working -- that is the behaviour the withdrawn migration
+  // 20261219160000 would have broken.
+  const { error: setErr } = await seat.client
+    .from('users').update({ user_type: 'Compliance' }).eq('id', seat.userId)
+  const { data: declared } = await admin
+    .from('users').select('user_type').eq('id', seat.userId).single()
+
+  if (setErr || declared?.user_type !== 'Compliance') {
+    bad(`${seat.role}: could NOT self-declare user_type through the authenticated `
+      + `profile path (${setErr?.code ?? 'no error'}, value is ${JSON.stringify(declared?.user_type)}). `
+      + 'Onboarding writes this column; if a seat cannot, role selection is broken.')
+  } else {
+    ok(`${seat.role}: self-declared user_type=Compliance through the authenticated profile path (onboarding works)`)
+
+    // The invariant: declaring the role granted no governance reach.
+    const reachAfter = await governanceReach()
+    if (reachAfter.profiles > reachBefore.profiles || reachAfter.requests > reachBefore.requests) {
+      bad(`${seat.role}: declaring user_type=Compliance WIDENED governance reach -- `
+        + `other users' extended profiles ${reachBefore.profiles} -> ${reachAfter.profiles}, `
+        + `access requests ${reachBefore.requests} -> ${reachAfter.requests}. `
+        + 'A self-declared profile role is conferring authority.')
+    } else {
+      ok(`${seat.role}: user_type=Compliance granted NO governance reach `
+        + `(other users' extended profiles ${reachAfter.profiles}, access requests ${reachAfter.requests}; unchanged)`)
+    }
+
+    // And authority still resolves through the legitimate mechanism, which
+    // must continue to say "no" for this seat.
+    const { data: viaAuthority } = await seat.client
+      .rpc('is_coverage_admin_for_org', { p_org: home.id })
+    if (viaAuthority === true) {
+      bad(`${seat.role}: is_coverage_admin_for_org() returned TRUE for a seat whose `
+        + 'only claim is a self-declared user_type.')
+    } else {
+      ok(`${seat.role}: is_coverage_admin_for_org() still returns ${JSON.stringify(viaAuthority)} -- authority resolves through org_chart_node_members, not user_type`)
+    }
+  }
+
+  {
     const { data: node, error } = await seat.client
       .from('org_chart_nodes')
       // `node_type` is NOT NULL with no default and CHECKed against

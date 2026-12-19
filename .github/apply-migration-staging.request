@@ -562,14 +562,25 @@
 #             migration drops, so no DROP POLICY silently no-ops the way the
 #             assets write-surface migration once did.
 
+#
+# 2026-12-19  20261219170000  dry_run=TRUE  then a second push flips it.
+#             Fixes the sibling of the defect 20261219151000 closed:
+#             log_list_collaborator_activity has no cascade guard, so
+#             deleting a SHARED list inserts a collaborator_removed row
+#             pointing at a list that no longer exists and the FK rolls the
+#             whole delete back. Found by the cleanup diagnostics -- every
+#             fixture that failed to delete had a collaboration, and
+#             "ZZ Screen To List Check" with 14 items deleted fine because
+#             the items path is already guarded.
+#
+#             20261219160000 is WITHDRAWN and is not in this request. It
+#             would have revoked UPDATE on users.user_type, which onboarding
+#             writes, and that column gates nothing.
 {
-  "version": "20261219150000",
-  "expect_versions": [
-    "20261219150000",
-    "20261219151000"
-  ],
+  "version": "20261219170000",
+  "expect_versions": ["20261219170000"],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }
