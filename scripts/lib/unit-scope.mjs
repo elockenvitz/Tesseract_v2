@@ -232,6 +232,15 @@ export const GATED_DIRS = [
   // reported "Thin evidence", so the loudest thing on the row was the least
   // important true thing about it.
   'src/lib/lists',
+  // The local logo resolver. Gated rather than deferred because its failure
+  // mode is the quiet kind: the acquisition parser already failed on all 25
+  // securities at once while reporting nothing, and a resolver that silently
+  // returns no logo renders a plausible-looking initials fallback instead of
+  // an error. Listing it here is also what unblocks the deploy -- `guard:unit`
+  // is the FIRST command in the Netlify build command, and it fails closed on
+  // an unclassified directory, so this one unlisted directory would have
+  // failed the consolidated staging build before Vite ever ran.
+  'src/lib/logos',
   // `columnPersistence` — whether a curated default or a reader's saved layout
   // wins. See above: it failed silently once already.
   'src/components/table',
