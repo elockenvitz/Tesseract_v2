@@ -31,7 +31,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Plus, Search, Star, Users, X, MoreHorizontal } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Layers, Plus, Search, Star, Users, X, MoreHorizontal } from 'lucide-react'
 import clsx from 'clsx'
 import { useAuth } from '../../hooks/useAuth'
 import { useDeleteList } from '../../hooks/lists/useDeleteList'
@@ -176,6 +176,28 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
 
   const totalShown = groups.reduce((n, g) => n + g.lists.length, 0)
 
+  /*
+   * All Assets answers the pane's search like any other row.
+   *
+   * Matched on the words a user would actually type for it. Without this the
+   * entry would stay pinned at the top of a filtered pane, as though the
+   * search had not been applied to it.
+   */
+  const matchesAllAssets = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return true
+    return ['all assets', 'universe', 'securities', 'screen'].some(t => t.includes(needle))
+  }, [query])
+
+  /*
+   * "No lists yet" must not appear while All Assets is the only row.
+   *
+   * The empty state is about the reader's own lists; with the universe entry
+   * present the pane is not empty, and an empty-state line above a visible
+   * row reads as a bug.
+   */
+  const showEmptyState = totalShown === 0 && !matchesAllAssets
+
   const openList = (list: Pick<ListSurface, 'id' | 'name'>) => {
     if (list.id === activeListId) return
     window.dispatchEvent(
@@ -276,9 +298,56 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
 
           {/* A search that finds nothing says so, rather than showing an
               empty pane that looks like a failure to load. */}
-          {!isLoading && totalShown === 0 && (
+          {!isLoading && showEmptyState && (
             <div className="px-2 py-2 text-[11px] text-gray-500 dark:text-gray-400">
               {query ? `No list matches “${query}”.` : 'No lists yet.'}
+            </div>
+          )}
+
+          {/*
+            * ── All Assets: the system-managed universe ──────────────────
+            *
+            * The second authorised entry point. All Assets keeps its home in
+            * the global Assets tab group; this is a convenience route for
+            * someone already organising lists, and it lands on exactly that
+            * workspace — `open-assets-list` calls `handleTabChange`, which
+            * focuses the existing `assets-list` tab or creates the canonical
+            * one. No new tab type, no second workspace, no duplicate
+            * implementation.
+            *
+            * Visually separated from the ownership groups by its own rule
+            * and a layers glyph rather than a colour dot, because it is not
+            * a list anyone owns: nobody can rename it, share it, delete it,
+            * or remove a security from it. Hiding it when a search is
+            * running would be wrong in the other direction — it is matched
+            * against the query like everything else, so "all" finds it.
+            */}
+          {!isLoading && matchesAllAssets && (
+            <div className="mb-1 border-b border-gray-900/[0.06] pb-1.5 dark:border-white/[0.06]">
+              <div className="flex items-center gap-1 px-2 pt-2 pb-1">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.045em] text-[#6b7b91] dark:text-gray-400">
+                  Universe
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('open-assets-list'))}
+                title="Open All Assets — every registered security"
+                className="flex w-full min-w-0 items-center gap-2 rounded-[5px] px-[9px] py-2 text-left text-[12px] leading-[1.25] text-[#4c5b70] hover:bg-gray-900/[0.05] hover:text-gray-900 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:text-gray-300 dark:hover:bg-white/[0.06]"
+              >
+                <Layers className="h-3 w-3 flex-shrink-0 text-[#8793a3]" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">All Assets</span>
+                {/*
+                  * No count. The pane prints item counts from
+                  * `asset_lists.item_count`; All Assets has no membership
+                  * row to count, and printing the universe size here would
+                  * need a second query on every pane render to state a
+                  * number nobody asked for.
+                  */}
+                <span className="flex-shrink-0 text-[9.5px] uppercase tracking-[0.04em] text-gray-400">
+                  System
+                </span>
+              </button>
             </div>
           )}
 

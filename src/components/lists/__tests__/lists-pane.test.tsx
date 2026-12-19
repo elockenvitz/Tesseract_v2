@@ -233,11 +233,24 @@ describe('the pane stays below the global navigation', () => {
     }
   })
 
-  it('moves the workspace only by dispatching navigate-to-list', () => {
+  it('moves the workspace only by dispatching events the dashboard owns', () => {
     const code = read()
     expect(code).toContain("new CustomEvent('navigate-to-list'")
-    // One dispatch site, so there is one thing to audit.
-    expect(code.match(/dispatchEvent/g) || []).toHaveLength(1)
+    // All Assets is the second authorised entry point. It routes through
+    // `handleTabChange('assets-list')`, so the pane still creates no tab.
+    expect(code).toContain("new CustomEvent('open-assets-list'")
+
+    /*
+     * This used to assert exactly one `dispatchEvent`, which was a proxy for
+     * "there is one thing to audit". With a second authorised route the
+     * count is no longer the invariant, so the events are enumerated
+     * instead — which is stricter than the count ever was: a count of one
+     * admitted ANY single event name, while this admits only these two and
+     * fails on a third the moment it appears.
+     */
+    const dispatched = [...code.matchAll(/new CustomEvent\('([^']+)'/g)].map(m => m[1])
+    expect(new Set(dispatched)).toEqual(new Set(['navigate-to-list', 'open-assets-list']))
+    expect(code.match(/dispatchEvent/g) || []).toHaveLength(dispatched.length)
   })
 })
 
