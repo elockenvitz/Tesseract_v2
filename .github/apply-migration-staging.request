@@ -576,9 +576,36 @@
 #             20261219160000 is WITHDRAWN and is not in this request. It
 #             would have revoked UPDATE on users.user_type, which onboarding
 #             writes, and that column gates nothing.
+# ── 2026-12-19  Brightwater DEMO AI request limit, 40 -> 100 ────────────────
+#
+# Demo-readiness, authorized for video recording. NOT a schema change: one
+# UPDATE to organization_ai_entitlements for a single organization id.
+#
+# WHY: measured on staging 2026-12-19, request_count was 40 of 40 while
+# actual_usd was $0.793681 of a $2.00 cap. The request counter was stopping the
+# org at 40% of its approved spend, at ~$0.0198 per request.
+#
+# WHAT IS NOT TOUCHED: monthly_budget_usd. It stays at $2.00, and the migration
+# raises an exception if it changes. The two ceilings are separate AND'd
+# predicates in reserve_platform_ai_budget():
+#
+#     and c.reserved_usd + p_estimate_usd <= v_budget
+#     and (v_req_limit is null or c.request_count < v_req_limit)
+#
+# so raising the request limit cannot relax the money limit. A spend-side
+# refusal resolves to 'budget_exhausted', not 'request_limit_reached'.
+#
+# PRODUCTION SAFETY: scoped to organization 456942a9-…, verified on 2026-12-19
+# to have 0 rows in `organizations` and 0 in `organization_ai_entitlements` on
+# production. Against production the statement matches nothing. It cannot
+# create an entitlement, so it can never switch AI on for an unentitled org.
+#
+# EXPECTED: one row updated, notice "Brightwater demo AI request limit: 40 ->
+# 100 (1 row). Budget unchanged at 2.00".
+
 {
-  "version": "20261219170000",
-  "expect_versions": ["20261219170000"],
+  "version": "20261219190000",
+  "expect_versions": ["20261219190000"],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
