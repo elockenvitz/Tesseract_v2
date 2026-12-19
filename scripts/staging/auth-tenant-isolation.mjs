@@ -268,12 +268,35 @@ const cleanup = async () => {
   for (const id of made.memberships) await fixtureAdmin.from('organization_memberships').delete().eq('id', id)
   // Items and activity cascade from the list.
   let gone = 0
-  for (const id of made.lists) {
+  for (const id of made.lists.filter(Boolean)) {
     const { error } = await fixtureAdmin.from('asset_lists').delete().eq('id', id)
     if (!error) gone++
   }
-  console.log(`  removed ${gone}/${made.lists.length} fixture list(s), `
-    + `${made.collabs.length} collaboration(s), ${made.memberships.length} membership row(s)`)
+  const tracked = made.lists.filter(Boolean).length
+  console.log(`  removed ${gone}/${tracked} tracked fixture list(s), `
+    + `${made.collabs.filter(Boolean).length} collaboration(s), ${made.memberships.length} membership row(s)`)
+
+  /*
+   * Sweep by name as well as by tracked id.
+   *
+   * The first run left FOUR lists behind. Two causes, both mine: assertions
+   * that create a list through a SEAT client get no id back when the write is
+   * denied, so `push(null)` recorded a hole rather than a row; and a list
+   * created by an assertion that then succeeded was never tracked at all.
+   *
+   * Deleting by the fixture name prefix catches both, and catches residue
+   * from any earlier aborted run. The prefix is specific enough that nothing
+   * a person would create can match it.
+   */
+  const { data: stragglers } = await fixtureAdmin
+    .from('asset_lists').select('id, name').like('name', 'ZZ AUTHTEST %')
+  let swept = 0
+  for (const row of stragglers ?? []) {
+    const { error } = await fixtureAdmin.from('asset_lists').delete().eq('id', row.id)
+    if (!error) swept++
+  }
+  if (swept) console.log(`  swept ${swept} further 'ZZ AUTHTEST' list(s) by name`)
+
   const { data: leftovers } = await fixtureAdmin.from('asset_lists').select('id').like('name', 'ZZ AUTHTEST %')
   if ((leftovers ?? []).length) console.log(`  WARNING: ${leftovers.length} 'ZZ AUTHTEST' list(s) remain`)
   else console.log('  no ZZ AUTHTEST residue remains')
@@ -365,11 +388,19 @@ if (assetId) {
 }
 
 {
-  // The control that caught a real would-have-shipped outage locally.
-  const target = SEATS.bystander
+  /*
+   * The control that caught a real would-have-shipped outage locally.
+   *
+   * On its OWN list, not orgList. The first run of this harness shared orgList
+   * with the bystander here, which silently invalidated N4 ("a bystander
+   * cannot read a private list") two blocks below: by the time N4 ran, the
+   * bystander was a legitimate collaborator, so N4 reported the boundary OPEN
+   * when the boundary was fine. A fixture that one assertion mutates is a
+   * fixture the next assertion cannot trust.
+   */
+  const shareList = await mkList('to share', SEATS.owner, home.id)
   const w = await tryWrite(() => clients.owner.from('asset_list_collaborations')
-    .insert({ list_id: orgList, user_id: target, permission: 'read' }).select('id'))
-  if (w.ok) made.collabs.push(null)
+    .insert({ list_id: shareList, user_id: SEATS.bystander, permission: 'read' }).select('id'))
   record('P9', 'owner can share their list with a SAME-organization colleague',
     w.ok, w.code ? `code ${w.code} — same-org sharing is BROKEN` : '')
 }
@@ -401,8 +432,14 @@ neg('N2', 'cross-organization user CANNOT read the list items',
 neg('N3', 'cross-organization user CANNOT read the saved screen definition',
   !(await canRead(clients.outsider, 'asset_lists', screenList)).visible)
 
+/*
+ * A list the bystander has NO collaboration on, created fresh so no earlier
+ * assertion can have shared it. See P9 for what happened when this reused
+ * orgList.
+ */
+const privateList = await mkList('private', SEATS.owner, home.id)
 neg('N4', 'same-organization bystander CANNOT read a private list they have no claim to',
-  !(await canRead(clients.bystander, 'asset_lists', orgList)).visible,
+  !(await canRead(clients.bystander, 'asset_lists', privateList)).visible,
   'a private list must not become visible to every member of the organization')
 
 neg('N5', 'the owner CANNOT read a foreign organization\'s list',
@@ -424,11 +461,29 @@ if (assetId) {
 }
 
 {
+  /*
+   * On its OWN list, for a reason worth stating: the first run attempted this
+   * against orgList, which the fixture had already given the outsider a
+   * planted collaboration on. The insert failed with 23505 — a UNIQUE
+   * violation on (list_id, user_id) — and the assertion read that as the
+   * policy denying the share. It PASSED, and it was measuring a unique index.
+   *
+   * A constraint error and an authorization error are both "the write
+   * failed", and only one of them is the thing under test. Hence a clean list
+   * with no existing collaboration for this user, so the only thing that can
+   * refuse the insert is the policy.
+   */
+  const shareOut = await mkList('share outside', SEATS.owner, home.id)
   const w = await tryWrite(() => clients.owner.from('asset_list_collaborations')
-    .insert({ list_id: orgList, user_id: SEATS.outsider, permission: 'write' }).select('id'))
-  if (w.ok) made.collabs.push(null)
-  neg('N9', 'an organization list CANNOT be shared OUTSIDE the organization', !w.ok,
-    w.code ? `code ${w.code}` : 'the share succeeded')
+    .insert({ list_id: shareOut, user_id: SEATS.outsider, permission: 'write' }).select('id'))
+  const uniqueViolation = w.code === '23505'
+  if (uniqueViolation) {
+    unverified('N9', 'an organization list CANNOT be shared OUTSIDE the organization',
+      'the insert hit a UNIQUE violation, not a policy denial — the fixture collided and this proves nothing')
+  } else {
+    neg('N9', 'an organization list CANNOT be shared OUTSIDE the organization', !w.ok,
+      w.code ? `code ${w.code}` : 'the share succeeded')
+  }
 }
 
 {
@@ -492,8 +547,12 @@ console.log('\nRevocation — losing membership must lose access:')
    * predicate passes), then their Brightwater membership is expired. Only the
    * organization gate can deny them after that.
    */
+  // Its own list again, for the same reason: the first run could not plant
+  // this share because P9 had already created one on orgList for this user,
+  // and the duplicate key left R1 UNVERIFIED rather than answered.
+  const revokeList = await mkList('revocation', SEATS.owner, home.id)
   const { data: c, error: cErr } = await fixtureAdmin.from('asset_list_collaborations')
-    .insert({ list_id: orgList, user_id: SEATS.bystander, permission: 'read' }).select('id')
+    .insert({ list_id: revokeList, user_id: SEATS.bystander, permission: 'read' }).select('id')
   if (cErr) {
     unverified('R1', 'revoked membership loses access despite a live share', `could not plant the share: ${cErr.message}`)
   } else {
@@ -507,7 +566,7 @@ console.log('\nRevocation — losing membership must lose access:')
     } else {
       const past = new Date(Date.now() - 86400_000).toISOString()
       await fixtureAdmin.from('organization_memberships').update({ expires_at: past }).eq('id', mid)
-      const seen = await canRead(clients.bystander, 'asset_lists', orgList)
+      const seen = await canRead(clients.bystander, 'asset_lists', revokeList)
       neg('R1', 'an EXPIRED member loses the organization list despite a live collaboration', !seen.visible)
       // Restore immediately. This is a real seat, not a fixture.
       await fixtureAdmin.from('organization_memberships').update({ expires_at: originalExpiry }).eq('id', mid)
