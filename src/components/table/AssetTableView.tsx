@@ -788,7 +788,23 @@ export function AssetTableView({
 
   // UI state
   const [viewMode, setViewMode] = useState<ViewMode>('table')
-  const [selectionMode, setSelectionMode] = useState(false)
+  /*
+   * ── Selection is always available ────────────────────────────────────
+   *
+   * The checkbox column used to be hidden behind a "Select" button: you
+   * clicked Select, the column appeared, you picked rows, and Cancel took
+   * the column away again. Two clicks and a mode change stood between an
+   * investor and the thing they were trying to do, and the mode was
+   * invisible until entered.
+   *
+   * The column is now permanent and narrow. `selectionMode` stays as a
+   * constant rather than being deleted because it threads through roughly
+   * a dozen column-layout and sticky-offset calculations further down;
+   * removing it would be a wide edit to width arithmetic for no behavioural
+   * gain. The bulk toolbar is still gated on a non-empty selection, so
+   * nothing reserves vertical space while nothing is selected.
+   */
+  const selectionMode = true
   const [selectedAssetIds, setSelectedAssetIds] = useState<Set<string>>(new Set())
   const [showLivePrices, setShowLivePrices] = useState(true)
 
@@ -1672,8 +1688,9 @@ export function AssetTableView({
   }, [filteredAssets])
 
   const clearSelection = useCallback(() => {
+    // Clears the selection only. The checkbox column stays, because there is
+    // no longer a mode to leave.
     setSelectedAssetIds(new Set())
-    setSelectionMode(false)
   }, [])
 
   const isAllSelected = useMemo(() => filteredAssets.length > 0 && filteredAssets.every(a => selectedAssetIds.has(a.id)), [filteredAssets, selectedAssetIds])
@@ -1948,7 +1965,26 @@ export function AssetTableView({
 
   const visibleColumns = useMemo(() => {
     // Pinned columns go to the left (after select), unpinned columns follow
-    const selectCol = allColumns.find(c => c.id === 'select' && c.visible)
+    /*
+     * Selection is structural, so it does not consult stored `visible`.
+     *
+     * While it was a mode, `select` was removed from the render by the
+     * selectionMode gate, not by `visible` — so its persisted value was
+     * never load-bearing. Now that the column is permanent, reading
+     * `c.visible` here would hand a stored `false` the power to delete bulk
+     * management outright: no checkbox, no header checkbox, no route to
+     * copy, move or remove, and nothing on screen to say why. A reader who
+     * had ever unchecked it in column settings would lose the feature for
+     * good, and `mergeSavedColumns` keeps a deliberate choice by design.
+     *
+     * This is the defect class recorded in columnPersistence.ts's own
+     * header, in the other direction: there, a stored `true` resurrected a
+     * column the product had removed; here, a stored `false` would bury one
+     * the product now requires. Selection belongs with row expansion and the
+     * sticky header — part of how the table works, not a field a reader
+     * chooses to display.
+     */
+    const selectCol = allColumns.find(c => c.id === 'select')
     const pinnedCols = allColumns.filter(c => c.visible && c.pinned && c.id !== 'select')
     const unpinnedCols = allColumns.filter(c => c.visible && !c.pinned && c.id !== 'select')
     const ordered = selectCol ? [selectCol, ...pinnedCols, ...unpinnedCols] : [...pinnedCols, ...unpinnedCols]
@@ -3237,32 +3273,19 @@ export function AssetTableView({
             </button>
           )}
 
-          {/* Select mode */}
-          <button
-            onClick={() => selectionMode ? clearSelection() : setSelectionMode(true)}
-            className={clsx(
-              'p-1.5 rounded-md transition-colors',
-              selectionMode ? 'text-blue-600 bg-blue-50' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:text-gray-300 dark:hover:bg-gray-700'
-            )}
-            title={selectionMode ? 'Cancel selection' : 'Select securities for bulk actions'}
-            aria-label={selectionMode ? 'Cancel selection' : 'Select securities for bulk actions'}
-            aria-pressed={selectionMode}
-          >
-            <CheckSquare className="w-4 h-4" />
-            {/*
-              * The verb, not just the glyph.
-              *
-              * This control was one unlabelled 16px checkbox icon among six
-              * unlabelled icons, and it is the only way into copy, move and
-              * remove -- the whole of bulk management sat behind a glyph with
-              * no name. Once selection is ON the label disappears again,
-              * because the checkbox column and the action bar have taken over
-              * saying what mode the table is in.
-              */}
-            {!selectionMode && (
-              <span className="ml-1 text-[11px] font-medium hidden sm:inline">Select</span>
-            )}
-          </button>
+          {/*
+            * The Select button is gone.
+            *
+            * It was a mode switch into bulk management: click Select, the
+            * checkbox column appears, pick rows, click Cancel to leave. The
+            * column is now permanent, so the button had nothing left to turn
+            * on — and an always-pressed toggle beside five other unlabelled
+            * icons is worse than no control at all.
+            *
+            * Clearing a selection moved to the bulk toolbar, which is where
+            * the selection count already is and the only place the action is
+            * meaningful.
+            */}
 
           {/* Divider */}
           <div className="h-4 w-px bg-gray-200 mx-1" />

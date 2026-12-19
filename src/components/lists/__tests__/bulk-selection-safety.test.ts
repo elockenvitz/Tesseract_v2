@@ -61,14 +61,62 @@ describe('a bulk action reaches only what the reader can see', () => {
   })
 })
 
-describe('the selection control carries its own name', () => {
-  it('names the verb and what it leads to', () => {
-    expect(TABLE).toMatch(/Select securities for bulk actions/)
-    expect(TABLE).toMatch(/aria-pressed=\{selectionMode\}/)
+describe('bulk management does not sit behind a mode', () => {
+  /*
+   * ── What this block used to assert, and why it changed ─────────────────
+   *
+   * It required the string "Select securities for bulk actions" and
+   * `aria-pressed={selectionMode}` — the label and pressed-state of the
+   * Select button. Its purpose was to stop bulk management from hiding
+   * behind one unlabelled 16px glyph among six.
+   *
+   * That purpose is now met by removing the button: the checkbox column is
+   * permanent, so there is no mode to announce and no glyph to label. The
+   * old assertions are not weakened here, they are obsolete — a button that
+   * does not exist cannot carry a name. What replaces them is the stronger
+   * invariant, that nothing gates selection at all.
+   *
+   * These stay source-text assertions, matching the rest of this file,
+   * because the alternative is rendering a 7,200-line component. The
+   * structural half of the contract — the column's id, visibility and width
+   * — is asserted against the exported DEFAULT_COLUMNS in
+   * components/table/__tests__/persistent-selection.test.ts.
+   */
+
+  it('has no toggle that turns selection on', () => {
+    // The state is a constant now. A `useState` here would mean the mode is
+    // back, and the first thing a mode does is hide the checkboxes again.
+    expect(TABLE).not.toMatch(/useState\(false\)[^\n]*\/\/\s*selectionMode/)
+    expect(TABLE).not.toMatch(/setSelectionMode/)
+    expect(TABLE).toMatch(/const selectionMode = true/)
   })
 
-  it('does not fall back to the bare glyph it used to be', () => {
-    expect(TABLE).not.toMatch(/title=\{selectionMode \? 'Cancel selection' : 'Select assets'\}/)
+  it('does not render a pressed-state control for it', () => {
+    expect(TABLE).not.toMatch(/aria-pressed=\{selectionMode\}/)
+    expect(TABLE).not.toMatch(/'Cancel selection'/)
+  })
+
+  it('leaves clearing the selection to the bulk toolbar', () => {
+    // Clearing must still exist — it is the way out of a selection — and it
+    // must not also leave a mode, which is what used to hide the column.
+    expect(TABLE).toMatch(/const clearSelection = useCallback\(\(\) => \{/)
+    const clear = TABLE.slice(TABLE.indexOf('const clearSelection = useCallback'))
+    expect(clear.slice(0, clear.indexOf('}, [')))
+      .not.toMatch(/setSelectionMode/)
+  })
+
+  it('does not let a stored column preference bury the checkbox', () => {
+    // `select` is structural. Reading `c.visible` for it would let a stored
+    // `false` delete copy, move and remove outright, with nothing on screen
+    // to say why — the mirror of the resurrected-column defect recorded in
+    // columnPersistence.ts.
+    expect(TABLE).not.toMatch(/find\(c => c\.id === 'select' && c\.visible\)/)
+    expect(TABLE).toMatch(/find\(c => c\.id === 'select'\)/)
+  })
+
+  it('still shows the bulk toolbar only when something is selected', () => {
+    // No reserved vertical space for actions nobody asked for.
+    expect(TABLE).toMatch(/selectionMode && selectedAssetIds\.size > 0/)
   })
 })
 
