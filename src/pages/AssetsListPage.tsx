@@ -159,14 +159,23 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
   const [criteria, setCriteriaState] = useState<ScreenCriteria | null>(
     () => readAllAssetsScreen(currentOrgId),
   )
+  /*
+   * The revision is what makes a late ACT AI answer detectable. It bumps
+   * on every change from any source — the builder, a proposal, an undo —
+   * so an answer prepared against an older screen is refused rather than
+   * applied over work the reader did while the model was thinking.
+   */
+  const [revision, setRevision] = useState(0)
   const setCriteria = useCallback((next: ScreenCriteria | null) => {
     setCriteriaState(next)
+    setRevision(r => r + 1)
     writeAllAssetsScreen(currentOrgId, next)
   }, [currentOrgId])
 
   /* The reader switched organisation: adopt that organisation's screen. */
   useEffect(() => {
     setCriteriaState(readAllAssetsScreen(currentOrgId))
+    setRevision(r => r + 1)
   }, [currentOrgId])
   const {
     assets: screenMatches,
@@ -307,6 +316,8 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
           criteria={criteria}
           onCriteriaChange={setCriteria}
           matchCount={screenMatchCount}
+          organizationId={currentOrgId}
+          revision={revision}
           insufficientCount={screenCounts.insufficient}
         />
       </div>

@@ -38,6 +38,7 @@ import {
 } from './ListPulseStrip'
 import { ScreenCriteriaPanel } from './ScreenCriteriaPanel'
 import { SaveAsListButton } from './SaveAsListButton'
+import { ScreenAskBar } from './ScreenAskBar'
 import {
   SYSTEM_UNIVERSE_ACCESS,
   ALL_ASSETS_SURFACE_ID,
@@ -59,6 +60,17 @@ interface AllAssetsSurfaceProps {
   insufficientCount?: number | null
   /** Matches, from the hook that filtered `assets`. Not recomputed here. */
   matchCount?: number | null
+  /** The organisation this screen belongs to, for the AI context check. */
+  organizationId: string | null
+  /**
+   * Increments on every criteria change.
+   *
+   * This is what makes a late ACT AI answer detectable: a proposal is
+   * prepared against a revision, and if the reader edits a threshold by
+   * hand while the model is thinking, the answer arrives describing an
+   * older screen and is refused rather than applied over their newer work.
+   */
+  revision: number
   /** Slot for the natural-language input, above the criteria. */
   nlSlot?: React.ReactNode
 }
@@ -72,6 +84,8 @@ export function AllAssetsSurface({
   onCriteriaChange,
   insufficientCount,
   matchCount,
+  organizationId,
+  revision,
   nlSlot,
 }: AllAssetsSurfaceProps) {
   /*
@@ -128,6 +142,13 @@ export function AllAssetsSurface({
         * from 39 (or 911) names to the handful they mean to work on.
         */}
       {nlSlot}
+      <ScreenAskBar
+        criteria={criteria}
+        onApply={onCriteriaChange}
+        organizationId={organizationId}
+        workspaceId={ALL_ASSETS_SURFACE_ID}
+        revision={revision}
+      />
       <div className="py-1.5">
         <ScreenCriteriaPanel
           criteria={criteria}
