@@ -36,6 +36,7 @@ import {
 } from '../../lib/lists/screen-evaluation'
 import type { ScreenCriteria } from '../../lib/lists/screen-types'
 import { useListPriceHistory } from './useListPriceHistory'
+import { useLatestCloses } from './useLatestCloses'
 import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 import { fetchAssetOverlays, applyAssetOverlay } from '../../lib/research/asset-overlay'
 import { selectCurrentLadders, type TargetRow } from '../../lib/signals/current-ladder'
@@ -315,6 +316,26 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
   )
   const { marketFor, isLoading: isLoadingPrices } = useListPriceHistory(symbols, { enabled })
 
+  /*
+   * ── The price basis for the WHOLE universe, not the first 48 ──────────
+   *
+   * `useListPriceHistory` fetches ~130 closes per name and stops at 48,
+   * which is right for a list and wrong for a screen: past the 48th name
+   * every price condition answered "insufficient data" because the READ
+   * had stopped, not because the security was unpriced. Those two are the
+   * exact pair this engine exists to tell apart.
+   *
+   * `useLatestCloses` reads a ten-day window across every symbol instead
+   * of a long series per symbol, and reduces to the newest close each. On
+   * production that is ~1,608 rows for all 216 priced securities — fewer
+   * than the old 48-name read, covering the entire universe.
+   *
+   * The series hook stays for `_return1M` / `_return6M`, which genuinely
+   * need more than one point. Those two remain limited to its budget and
+   * say so through `_priceCovered`.
+   */
+  const latest = useLatestCloses(symbols, { enabled })
+
   const enriched = useMemo(() => allAssets.map(globalAsset => {
     // Global reference row + this organisation's overlay, merged explicitly.
     // No overlay (no org, or nothing recorded) leaves every proprietary field
@@ -328,7 +349,20 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
     const cov = joined.coverageByAsset.get(a.id) ?? []
 
     const market = marketFor(a.symbol)
-    const price = screenPriceBasis(market)
+    /*
+     * The whole-universe read FIRST, the series read only as a fallback.
+     *
+     * Both read `price_history_cache` and both yield a daily close, so
+     * they cannot disagree about what the price is — only about whether
+     * they have one. `useLatestCloses` has one for every priced security;
+     * the series hook has one for the first 48. Preferring the former is
+     * what makes a price condition evaluable past the 48th row.
+     */
+    const latestClose = latest.closeFor(a.symbol)
+    const price = latestClose
+      ? screenPriceBasis({ lastClose: latestClose })
+      : screenPriceBasis(market)
+    const ageDays = latestClose ? latest.ageFor(a.symbol) : market.ageDays
     const upsidePct = (targetPrice: number | undefined) =>
       screenUpsidePct(targetPrice, price)
 
@@ -338,11 +372,25 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
       // `m1`/`m6` carry their own refusal reason when there is no series;
       // taking `.pct` keeps null as null rather than coercing it to 0.
       _lastClose: price,
-      _priceAgeDays: market.ageDays,
+      _priceAgeDays: ageDays,
+      /*
+       * The two SERIES fields. These still come from the capped read,
+       * because a 1M or 6M return needs a point ~30 or ~180 days back as
+       * well as today's. Past its budget they are null — insufficient
+       * data, never a zero return.
+       */
       _return1M: market.m1.pct,
       _return6M: market.m6.pct,
-      /** False means "outside this read's symbol budget", not "no history". */
-      _priceCovered: market.covered ? 'yes' : null,
+      /**
+       * Whether this security has a usable close AT ALL.
+       *
+       * Was `market.covered`, which meant "inside the first 48 symbols" —
+       * so it reported "no price" for securities that were priced and
+       * merely unread. It now reflects the whole-universe read, so false
+       * means the cache genuinely holds no recent close for this name.
+       * On production that is the ordinary case for ~696 of 912 assets.
+       */
+      _priceCovered: (latestClose || market.covered) ? 'yes' : null,
       _bullTargetPrice: bull?.price ?? null,
       _baseTargetPrice: base?.price ?? null,
       _bearTargetPrice: bear?.price ?? null,
@@ -357,7 +405,7 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
       _hasCoverage: cov.length > 0 ? 'yes' : null,
       _coverageCount: cov.length
     }
-  }), [allAssets, joined, overlays, marketFor])
+  }), [allAssets, joined, overlays, marketFor, latest])
 
   const matching = useMemo(() => {
     if (!enabled || !criteria) return []
@@ -426,7 +474,7 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
      * the empty-criteria case differs, and each surface states its own.
      */
     universe: universeRows,
-    isLoading: isLoadingAssets || isLoadingPrices,
+    isLoading: isLoadingAssets || isLoadingPrices || latest.isLoading,
     rawCount: allAssets.length,
     matchCount: matching.length,
     /** Matched / failed / insufficient, summing to the evaluated universe. */

@@ -147,16 +147,28 @@ export const SCREENABLE_FIELDS: ScreenableField[] = [
     availability: 'available', source: 'price_history_cache.close', unit: '$',
     getValue: a => parseNumeric(a?._lastClose),
   },
+  /*
+   * The two SERIES fields, and the only ones still bounded by a read
+   * budget. A 1M or 6M return needs a close from ~30 or ~180 days back as
+   * well as today's, so they come from `useListPriceHistory`, which
+   * fetches ~130 closes per name and covers 48 names. Past that they are
+   * null — insufficient data, never a zero return.
+   *
+   * Everything else priced on this surface now comes from
+   * `useLatestCloses`, which covers the whole universe.
+   */
   {
     key: 'return_1m', label: '1M return', type: 'number',
     operators: NUMBER_OPS, category: 'Market & performance',
-    availability: 'available', source: 'price_history_cache.close', unit: '%',
+    availability: 'partial', source: 'price_history_cache.close', unit: '%',
+    availabilityNote: 'Needs a price series; evaluated for the first 48 securities read.',
     getValue: a => parseNumeric(a?._return1M),
   },
   {
     key: 'return_6m', label: '6M return', type: 'number',
     operators: NUMBER_OPS, category: 'Market & performance',
-    availability: 'available', source: 'price_history_cache.close', unit: '%',
+    availability: 'partial', source: 'price_history_cache.close', unit: '%',
+    availabilityNote: 'Needs a price series; evaluated for the first 48 securities read.',
     getValue: a => parseNumeric(a?._return6M),
   },
   {
@@ -169,7 +181,16 @@ export const SCREENABLE_FIELDS: ScreenableField[] = [
     key: 'has_price_history', label: 'Price history on file', type: 'text',
     operators: ['is_empty', 'is_not_empty'], category: 'Market & performance',
     availability: 'available', source: 'price_history_cache',
-    availabilityNote: 'Empty also when the security fell outside the read budget.',
+    /*
+     * This used to read "empty also when the security fell outside the
+     * read budget" — which made the field unusable, because the reader
+     * could not tell a security the firm has never priced from one the
+     * page simply had not fetched. The whole-universe read removed the
+     * second case: empty now means the cache holds no recent close. On
+     * production that is ~696 of 912 assets, which have never been
+     * ingested.
+     */
+    availabilityNote: 'Empty when the cache holds no recent close for the security.',
     getValue: a => a?._priceCovered ?? null,
   },
 
@@ -194,9 +215,35 @@ export const SCREENABLE_FIELDS: ScreenableField[] = [
   { key: 'base_target_price', label: 'Base target ($)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._baseTargetPrice) },
   { key: 'bull_target_price', label: 'Bull target ($)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bullTargetPrice) },
   { key: 'bear_target_price', label: 'Bear target ($)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bearTargetPrice) },
-  { key: 'base_upside_pct',   label: 'Base upside (%)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._baseUpsidePct) },
-  { key: 'bull_upside_pct',   label: 'Bull upside (%)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bullUpsidePct) },
-  { key: 'bear_upside_pct',   label: 'Bear upside (%)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bearUpsidePct) },
+  /*
+   * ── These are SCENARIO implied returns, not expected return ──────────
+   *
+   * Each is one analyst price target for one scenario, over the latest
+   * daily close: (target − close) / close. That is not a
+   * probability-weighted expected value, and it is not a firm-established
+   * expected return — neither of which this surface computes, and neither
+   * of which may be implied by a label here. The labels name the scenario
+   * for exactly that reason, and the notes say what the figure is so a
+   * reader cannot mistake "Base upside" for "what we expect to make".
+   */
+  {
+    key: 'base_upside_pct', label: 'Base upside (%)', unit: '%', category: 'Research & conviction',
+    type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._baseUpsidePct),
+    source: 'analyst_price_targets (base) ÷ price_history_cache close',
+    availabilityNote: 'Base-case target over the latest close. Not a probability-weighted expected return.',
+  },
+  {
+    key: 'bull_upside_pct', label: 'Bull upside (%)', unit: '%', category: 'Research & conviction',
+    type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bullUpsidePct),
+    source: 'analyst_price_targets (bull) ÷ price_history_cache close',
+    availabilityNote: 'Bull-case target over the latest close. Not a probability-weighted expected return.',
+  },
+  {
+    key: 'bear_upside_pct', label: 'Bear upside (%)', unit: '%', category: 'Research & conviction',
+    type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bearUpsidePct),
+    source: 'analyst_price_targets (bear) ÷ price_history_cache close',
+    availabilityNote: 'Bear-case target over the latest close. Not a probability-weighted expected return.',
+  },
 
   // ── Coverage ────────────────────────────────────────────────
   { key: 'has_coverage',   label: 'Has coverage',   type: 'text',   operators: ['is_empty', 'is_not_empty'], getValue: a => a?._hasCoverage ?? null },
