@@ -288,7 +288,9 @@ export const SITES = {
   'src/components/projects/UpcomingDeadlines.tsx::projects::fk-filtered': 1,
   'src/components/tabs/ProjectDetailTab.tsx::projects::pk-filtered': 1,
   'src/engine/decisionEngine/useDecisionEngine.ts::projects::pk-filtered': 1,
-  'src/hooks/useAttention.ts::projects::embed': 7,
+  // 7 -> 4: the attention rework in this release consolidated three of these
+  // embedded `projects` reads away. Lowered so the ground gained is held.
+  'src/hooks/useAttention.ts::projects::embed': 4,
   'src/hooks/useCapture.ts::projects::pk-filtered': 1,
   'src/hooks/useCommandCenter.ts::projects::embed': 3,
   'src/hooks/useCommandCenter.ts::projects::unscoped': 1,
@@ -358,7 +360,10 @@ export const SITES = {
   'src/components/tabs/AssetTab.tsx::workflows::fk-filtered': 1,
   'src/components/tabs/AssetTab.tsx::workflows::pk-filtered': 5,
   'src/components/tabs/AssetTab.tsx::workflows::unscoped': 1,
-  'src/components/ui/InvestmentTimeline.tsx::workflows::pk-filtered': 2,
+  // 2 -> 1: one of these reads was extracted into
+  // src/lib/asset-work/workflow-stages.ts during the list/asset release. The
+  // site moved, it did not disappear -- see the entry for that file below.
+  'src/components/ui/InvestmentTimeline.tsx::workflows::pk-filtered': 1,
   'src/components/ui/SmartStageManager.tsx::workflows::pk-filtered': 1,
   'src/components/ui/SmartStageManager.tsx::workflows::unscoped': 1,
   'src/components/workflow/modals/AccessRequestModal.tsx::workflows::pk-filtered': 1,
@@ -369,6 +374,14 @@ export const SITES = {
   'src/hooks/useThemeWorkflows.ts::workflows::fk-filtered': 1,
   'src/hooks/useThemeWorkflows.ts::workflows::pk-filtered': 2,
   'src/hooks/workflow/useActiveRuns.ts::workflows::unscoped': 1,
+  // Extracted from InvestmentTimeline.tsx during the list/asset release, which
+  // is why that file's count drops 2 -> 1 above. `loadWorkflowStages` reads
+  // `workflows` by primary key only, so the boundary is the table's own SELECT
+  // policy -- quoted in TABLE_POLICY.workflows and re-read from pg_policies on
+  // production 2026-12-19: the organization term is still
+  // `organization_id = current_org_id()`, ANDed with the access predicate, so a
+  // pk-filtered read cannot cross an organization.
+  'src/lib/asset-work/workflow-stages.ts::workflows::pk-filtered': 1,
   // useWorkflowQueries.ts::workflows::fk-filtered was here, 4 sites. The file
   // is deleted -- zero importers, and it queried `investment_themes`, which
   // does not exist in production. Four reviewed sites fewer to review.
@@ -555,6 +568,14 @@ export const REVIEWED_RPCS = new Set([
   'mark_conversation_read',
   'mark_messages_read',
   'mark_notification_read',
+  // Read from pg_proc on production 2026-12-19: SECURITY DEFINER with
+  // `SET search_path TO 'public'`, and it authorizes BEFORE it reads --
+  // `IF NOT is_platform_admin() THEN RAISE EXCEPTION 'Platform admin
+  // required'`, then rejects a NULL p_org_id, and only then selects
+  // portfolios for that org. Authority comes from platform_admins via
+  // is_platform_admin(), not from the caller-supplied p_org_id, so a denied
+  // call reads nothing.
+  'ops_client_portfolios',
   'ops_quick_thought_activity',
   'outcomes_payload',
   'position_chart_payload',
