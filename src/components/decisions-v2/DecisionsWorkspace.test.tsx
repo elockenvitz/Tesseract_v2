@@ -2544,6 +2544,52 @@ describe('the tile inks what matters', () => {
     expect(branch).toContain('bg-amber-50')
   })
 
+  /*
+   * ── "Decided" on a decision nobody has made ───────────────────────────
+   *
+   * Measured on staging as the Brightwater PM: NVDA's card read
+   * "AWAITING DECISION ... ASKED FOR 8.00% ... DECIDED Dec 1, 26 · 17d ago".
+   * Dec 1 is the day David Mitchell RAISED it. `when` is
+   * `decidedAt ?? requestedAt`, and the caption was 'Decided' unless a fill
+   * existed -- so the one item sitting in the PM's own queue reported itself
+   * as settled 17 days ago.
+   */
+  describe('the date caption names the state it is in', () => {
+    const open = (over: Partial<DecisionRecord> = {}) => decision({
+      id: 'open-1', ideaId: 'tq-open', symbol: 'NVDA', status: 'pending',
+      action: 'add', decidedAt: null, decidedBy: null, decidedByName: null,
+      requestedAt: daysAgo(17), sizingWeight: 8, execution: null, batch: null,
+      ...over,
+    })
+
+    it('says Raised, not Decided, while a request is still waiting', () => {
+      decisions = [open()]
+      render(<DecisionsWorkspace />)
+      const tile = screen.getAllByTestId('decision-tile')[0]
+      expect(within(tile).getByText('Raised')).toBeInTheDocument()
+      expect(within(tile).queryByText('Decided')).not.toBeInTheDocument()
+    })
+
+    it('says Decided once somebody has answered it', () => {
+      decisions = [open({ status: 'accepted', decidedAt: daysAgo(2), decidedByName: 'Emily Thompson' })]
+      render(<DecisionsWorkspace />)
+      const tile = screen.getAllByTestId('decision-tile')[0]
+      expect(within(tile).getByText('Decided')).toBeInTheDocument()
+      expect(within(tile).queryByText('Raised')).not.toBeInTheDocument()
+    })
+
+    it('says Filled once the trade is complete', () => {
+      decisions = [open({
+        status: 'accepted', decidedAt: daysAgo(2),
+        execution: { id: 'at-9', status: 'complete', completedAt: daysAgo(1), executedByName: 'Eric Lockenvitz' },
+      })]
+      render(<DecisionsWorkspace />)
+      const tile = screen.getAllByTestId('decision-tile')[0]
+      expect(within(tile).getByText('Filled')).toBeInTheDocument()
+      expect(within(tile).queryByText('Decided')).not.toBeInTheDocument()
+    })
+  })
+
   it('inks the stance by direction, not by severity', () => {
     decisions = [committed({ action: 'buy' })]
     const { unmount } = render(<DecisionsWorkspace />)

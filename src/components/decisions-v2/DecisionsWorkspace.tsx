@@ -1148,7 +1148,15 @@ function DecisionTile({
     }
     if (when) {
       metrics.push({
-        cap: e?.completedAt ? 'Filled' : 'Decided',
+        /*
+         * `when` is `decidedAt ?? requestedAt`, so on a request nobody has
+         * answered yet it is the date the request was RAISED. Captioning
+         * that "Decided" told the reader the opposite of the card's own
+         * status: NVDA read "AWAITING DECISION ... DECIDED Dec 1, 26 · 17d
+         * ago", which is the date David Mitchell asked, on the one item
+         * sitting in the PM's own queue. Three states, three words.
+         */
+        cap: e?.completedAt ? 'Filled' : d.decidedAt ? 'Decided' : 'Raised',
         val: <>{shortDate(e?.completedAt ?? when)}{daysSince(when) != null ? ` · ${daysSince(when)}d ago` : ''}</>,
       })
     }
