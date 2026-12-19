@@ -473,6 +473,20 @@ export function InvestmentSnapshot({
   const quotePrice = currentQuote?.price != null && currentQuote.price > 0 ? currentQuote.price : null
 
   /*
+   * The ONE price this card stands on.
+   *
+   * `data.spot` is the last stored close; `quotePrice` is the intraday quote
+   * the page header is already showing. Every figure here was built from
+   * `quotePrice ?? data.spot` except the framework scale, which took the bare
+   * close -- so on NVDA the ladder read "+12.9% to a $159.50 expected value"
+   * off $141.22 while the blue marker two lines below it stood at $136.65, and
+   * "spot sits inside the framework" was a claim about a different price from
+   * the one at the top of the page. Same defect class as the Positions table
+   * showing one mark and valuing the row at another.
+   */
+  const spot = quotePrice ?? data.spot
+
+  /*
    * The ladder as a valuation: every rung, its weight, and what the weights
    * add up to when they are a distribution.
    *
@@ -490,8 +504,8 @@ export function InvestmentSnapshot({
    * query resolved. `snapshot-hook-order.test.ts` is what caught it.
    */
   const valuation = useMemo(
-    () => buildValuation(data.rungs, quotePrice ?? data.spot),
-    [data.rungs, quotePrice, data.spot],
+    () => buildValuation(data.rungs, spot),
+    [data.rungs, spot],
   )
 
   if (isLoading) return <SnapshotSkeleton />
@@ -1092,7 +1106,7 @@ export function InvestmentSnapshot({
      just a rule across an empty strip. */
   const spreadWorthShowing =
     valuation.scenarios.length > 0
-    || (data.ladder?.valid === true && data.spot != null)
+    || (data.ladder?.valid === true && spot != null)
 
   const exposureValuation = (
     <SnapBlock
@@ -1150,8 +1164,8 @@ export function InvestmentSnapshot({
               onOpenResearch={() => onOpenSubPage('research')}
             />
           )}
-          {data.ladder?.valid && data.spot != null && (
-            <div className="mt-3"><FrameworkScale ladder={data.ladder} spot={data.spot} /></div>
+          {data.ladder?.valid && spot != null && (
+            <div className="mt-3"><FrameworkScale ladder={data.ladder} spot={spot} /></div>
           )}
         </div>
       )}
@@ -1475,7 +1489,7 @@ export function InvestmentSnapshot({
        Snapshot does not draw the attention band itself any more, but it does
        resolve the state, and a lapsed valuation is part of the situation. */
     targetStanding: data.targetStanding,
-    spot: quotePrice ?? data.spot,
+    spot,
     newEvidenceCount: newEvidence.length,
     openDecisions: openDecisions.map(d => ({
       id: d.id, action: d.action ?? null,
@@ -1950,7 +1964,7 @@ export function InvestmentSnapshot({
         symbol={asset.symbol ?? null}
         companyName={asset.company_name ?? null}
         coveringUserIds={coverage.map(c => c.user_id).filter((v): v is string => Boolean(v))}
-        spot={quotePrice ?? data.spot}
+        spot={spot}
         /* So the briefing asks the question the reader's arrival implies,
            rather than the one the record alone would suggest. */
         entryMode={entryMode}
