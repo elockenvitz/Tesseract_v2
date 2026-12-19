@@ -30,8 +30,9 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { supabase } from '../../lib/supabase'
 import { assetAccess } from '../../lib/market-data/supabase-asset-source'
-import { evaluateCriteria } from '../../lib/lists/screen-evaluator'
+import { evaluateCriteriaTri, countScreenResults } from '../../lib/lists/screen-evaluation'
 import type { ScreenCriteria } from '../../lib/lists/screen-types'
+import { useListPriceHistory } from './useListPriceHistory'
 import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 import { fetchAssetOverlays, applyAssetOverlay } from '../../lib/research/asset-overlay'
 import { selectCurrentLadders, type TargetRow } from '../../lib/signals/current-ladder'
@@ -280,6 +281,37 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
   }, [priceTargets, coverage])
 
   // Enrich each asset with screening-friendly derived fields
+  /*
+   * ── The price a screen compares against ──────────────────────────────
+   *
+   * This used to read `assets.current_price`, which is a fossil: 0 of the 39
+   * registered securities on staging carry a value in that column. Every
+   * expected-return field therefore divided by null and came back null, so
+   * "internal expected return above 15%" — the differentiated field this
+   * product screens on — matched nothing, for every security, silently.
+   *
+   * `useListPriceHistory` reads `price_history_cache`, which is the same
+   * table the List rows, the Market column and the opened inspector chart
+   * read. Sourcing the price here means a screen cannot disagree with the
+   * row it renders.
+   *
+   * It is a DAILY CLOSE, not an intraday quote. Expected return computed
+   * against it is a return against the last close, which is the right basis
+   * for a screen (a screen is not a trade ticket) but must not be described
+   * as a live number anywhere it surfaces.
+   *
+   * The hook budgets at MAX_SYMBOLS=48 names. Staging's universe is 39, so
+   * every security is covered; production's is ~911, where most will come
+   * back `covered: false`. That is deliberately NOT the same as "no price":
+   * an uncovered symbol yields null below and lands in insufficient-data,
+   * never in a match and never in a definitive failure.
+   */
+  const symbols = useMemo(
+    () => allAssets.map(a => (a as { symbol?: string | null }).symbol),
+    [allAssets],
+  )
+  const { marketFor, isLoading: isLoadingPrices } = useListPriceHistory(symbols, { enabled })
+
   const enriched = useMemo(() => allAssets.map(globalAsset => {
     // Global reference row + this organisation's overlay, merged explicitly.
     // No overlay (no org, or nothing recorded) leaves every proprietary field
@@ -292,14 +324,28 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
     const bear = targets.find(t => t.type === 'bear')
     const cov = joined.coverageByAsset.get(a.id) ?? []
 
-    const price = typeof a.current_price === 'number' ? a.current_price : null
+    const market = marketFor(a.symbol)
+    // A zero or negative close is not a price. Guarding here keeps a bad
+    // cache row out of every derived percentage below rather than letting it
+    // produce an infinite or wildly wrong expected return.
+    const close = market.lastClose?.price
+    const price = typeof close === 'number' && close > 0 ? close : null
     const upsidePct = (targetPrice: number | undefined) =>
-      (targetPrice != null && price != null && price > 0)
+      (targetPrice != null && price != null)
         ? ((targetPrice - price) / price) * 100
         : null
 
     return {
       ...a,
+      // Market data, from the same cache the row's Market column draws.
+      // `m1`/`m6` carry their own refusal reason when there is no series;
+      // taking `.pct` keeps null as null rather than coercing it to 0.
+      _lastClose: price,
+      _priceAgeDays: market.ageDays,
+      _return1M: market.m1.pct,
+      _return6M: market.m6.pct,
+      /** False means "outside this read's symbol budget", not "no history". */
+      _priceCovered: market.covered ? 'yes' : null,
       _bullTargetPrice: bull?.price ?? null,
       _baseTargetPrice: base?.price ?? null,
       _bearTargetPrice: bear?.price ?? null,
@@ -314,11 +360,30 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
       _hasCoverage: cov.length > 0 ? 'yes' : null,
       _coverageCount: cov.length
     }
-  }), [allAssets, joined, overlays])
+  }), [allAssets, joined, overlays, marketFor])
 
   const matching = useMemo(() => {
     if (!enabled || !criteria) return []
-    return enriched.filter(a => evaluateCriteria(a, criteria))
+    // `=== true` and nothing else. A security whose conditions could not be
+    // evaluated is reported separately (see `counts`), never filtered in.
+    return enriched.filter(a => evaluateCriteriaTri(a, criteria) === true)
+  }, [enriched, criteria, enabled])
+
+  /*
+   * Every security in exactly one bucket, so the result bar can state what
+   * it actually evaluated: matched + failed + insufficient === total. A bar
+   * that reports only "12 matches of 39" invites the reader to assume the
+   * other 27 were tested and failed.
+   */
+  const counts = useMemo(
+    () => countScreenResults(enriched, criteria),
+    [enriched, criteria],
+  )
+
+  /** The securities a condition could not be decided for. */
+  const insufficient = useMemo(() => {
+    if (!enabled || !criteria) return []
+    return enriched.filter(a => evaluateCriteriaTri(a, criteria) === null)
   }, [enriched, criteria, enabled])
 
   // Shape to match unfilteredAssets contract in ListTab.
@@ -342,8 +407,12 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
 
   return {
     assets,
-    isLoading: isLoadingAssets,
+    isLoading: isLoadingAssets || isLoadingPrices,
     rawCount: allAssets.length,
-    matchCount: matching.length
+    matchCount: matching.length,
+    /** Matched / failed / insufficient, summing to the evaluated universe. */
+    counts,
+    /** Rows whose verdict was indeterminate, for the insufficient-data view. */
+    insufficient,
   }
 }

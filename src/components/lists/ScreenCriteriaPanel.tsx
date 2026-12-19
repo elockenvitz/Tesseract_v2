@@ -5,7 +5,8 @@ import {
 import { clsx } from 'clsx'
 import { Button } from '../ui/Button'
 import {
-  SCREENABLE_FIELDS, OPERATOR_LABELS, getField
+  SCREENABLE_FIELDS, OPERATOR_LABELS, getField,
+  selectableFields, fieldAvailability
 } from '../../lib/lists/screen-fields'
 import type { ScreenableField } from '../../lib/lists/screen-fields'
 import type {
@@ -22,6 +23,12 @@ interface ScreenCriteriaPanelProps {
   canEdit: boolean
   matchCount: number
   universeCount: number
+  /**
+   * Securities where at least one condition was indeterminate. Optional
+   * because a caller that cannot measure it must show nothing rather than
+   * show zero — a hard zero would assert that everything was evaluated.
+   */
+  insufficientCount?: number | null
   isLoading: boolean
   onSave: (next: ScreenCriteria) => void
   isSaving?: boolean
@@ -48,8 +55,8 @@ const totalRuleCount = (g: ScreenGroup): number =>
   g.rules.reduce((acc, n) => acc + (isScreenGroup(n) ? totalRuleCount(n) : 1), 0)
 
 export function ScreenCriteriaPanel({
-  criteria, canEdit, matchCount, universeCount, isLoading, onSave, isSaving,
-  onSnapshot, isSnapshotting
+  criteria, canEdit, matchCount, universeCount, insufficientCount,
+  isLoading, onSave, isSaving, onSnapshot, isSnapshotting
 }: ScreenCriteriaPanelProps) {
   const [isEditing, setIsEditing] = useState(!criteria)
   const [draft, setDraft] = useState<ScreenCriteria>(
@@ -113,6 +120,7 @@ export function ScreenCriteriaPanel({
             <MatchCountBadge
               matchCount={matchCount}
               universeCount={universeCount}
+              insufficientCount={insufficientCount}
               isLoading={isLoading}
             />
             {onSnapshot && matchCount > 0 && (
@@ -150,6 +158,7 @@ export function ScreenCriteriaPanel({
         <MatchCountBadge
           matchCount={matchCount}
           universeCount={universeCount}
+          insufficientCount={insufficientCount}
           isLoading={isLoading}
         />
       </div>
@@ -336,8 +345,27 @@ function RuleRow({
         onChange={(e) => handleFieldChange(e.target.value)}
         className="text-xs bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded px-1.5 py-1 text-gray-800 dark:text-gray-200"
       >
-        {SCREENABLE_FIELDS.map(f => (
-          <option key={f.key} value={f.key}>{f.label}</option>
+        {/*
+          Grouped, and drawn from selectableFields() rather than the whole
+          registry: `market_cap` and `current_price` are empty for every
+          security, so offering them as filters would hand the user a screen
+          that returns nothing and explains nothing.
+
+          A field the CURRENT rule already names is added back even when it
+          is not selectable, so editing a screen saved on a retired or
+          unpopulated field does not silently reassign it to another field.
+        */}
+        {fieldGroups(rule.field).map(([category, fields]) => (
+          <optgroup key={category} label={category}>
+            {fields.map(f => (
+              <option key={f.key} value={f.key}>
+                {f.label}
+                {f.unit ? ` (${f.unit})` : ''}
+                {fieldAvailability(f) === 'partial' ? ' — partial coverage' : ''}
+                {fieldAvailability(f) === 'unpopulated' ? ' — no data on file' : ''}
+              </option>
+            ))}
+          </optgroup>
         ))}
       </select>
 
@@ -549,10 +577,12 @@ function RulePill({ rule }: { rule: ScreenRule }) {
 // ══════════════════════════════════════════════════════════════════════
 
 function MatchCountBadge({
-  matchCount, universeCount, isLoading
+  matchCount, universeCount, insufficientCount, isLoading
 }: {
   matchCount: number
   universeCount: number
+  /** Omitted by callers that cannot measure it; the badge then says nothing. */
+  insufficientCount?: number | null
   isLoading: boolean
 }) {
   return (
@@ -565,6 +595,20 @@ function MatchCountBadge({
         <>
           <span className="tabular-nums font-semibold">{matchCount.toLocaleString()}</span>
           <span className="text-gray-400">/ {universeCount.toLocaleString()} match</span>
+          {/*
+            Securities whose conditions could not be decided — no price
+            target, no sector on file, no price history. They are not
+            failures, and a bar that reported only matches would invite the
+            reader to assume the remainder had been tested and rejected.
+          */}
+          {insufficientCount != null && insufficientCount > 0 && (
+            <span
+              className="text-amber-600 dark:text-amber-500 tabular-nums"
+              title="Securities where at least one condition could not be evaluated — missing data, not a failed test."
+            >
+              · {insufficientCount.toLocaleString()} insufficient data
+            </span>
+          )}
         </>
       )}
     </span>
@@ -577,6 +621,30 @@ function MatchCountBadge({
 
 function isPresenceOp(op: ScreenOperator): boolean {
   return op === 'is_empty' || op === 'is_not_empty'
+}
+
+/**
+ * Selectable fields grouped by category, with `keepKey` forced in.
+ *
+ * `keepKey` is the field the rule being edited already names. Without it, a
+ * screen saved on an unpopulated field would open with the select showing
+ * some other field — and saving would then rewrite the screen to mean
+ * something the user never asked for.
+ */
+function fieldGroups(keepKey?: string): Array<[string, ScreenableField[]]> {
+  const fields = selectableFields()
+  if (keepKey && !fields.some(f => f.key === keepKey)) {
+    const kept = getField(keepKey)
+    if (kept) fields.push(kept)
+  }
+  const groups = new Map<string, ScreenableField[]>()
+  for (const f of fields) {
+    const cat = f.category ?? 'Asset & research'
+    const bucket = groups.get(cat)
+    if (bucket) bucket.push(f)
+    else groups.set(cat, [f])
+  }
+  return [...groups.entries()]
 }
 
 function defaultValueForOp(field: ScreenableField, op: ScreenOperator): unknown {

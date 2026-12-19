@@ -210,7 +210,8 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
     assets: screenAssets,
     isLoading: isLoadingScreen,
     matchCount: screenMatchCount,
-    rawCount: screenUniverseCount
+    rawCount: screenUniverseCount,
+    counts: screenCounts
   } = useScreenResults({ enabled: isScreen, criteria: screenCriteria })
 
   const updateScreenCriteria = useUpdateScreenCriteria(list.id)
@@ -754,6 +755,7 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
             canEdit={permissions.canWrite}
             matchCount={screenMatchCount}
             universeCount={screenUniverseCount}
+            insufficientCount={screenCounts.insufficient}
             isLoading={isLoadingScreen}
             onSave={(next) => updateScreenCriteria.mutate(next)}
             isSaving={updateScreenCriteria.isPending}
