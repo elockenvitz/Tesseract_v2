@@ -41,6 +41,7 @@ import { useListSuggestions } from '../../hooks/lists/useListSuggestions'
 import { useListGroups } from '../../hooks/lists/useListGroups'
 import { useListReorder } from '../../hooks/lists/useListReorder'
 import { useListKanbanBoards, useKanbanBoard } from '../../hooks/lists/useListKanban'
+import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 import { useScreenResults } from '../../hooks/lists/useScreenResults'
 import { useUpdateScreenCriteria } from '../../hooks/lists/useUpdateScreenCriteria'
 import type { ScreenCriteria } from '../../lib/lists/screen-types'
@@ -110,6 +111,10 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
   const { user } = useAuth()
   const queryClient = useQueryClient()
   const isMobileViewport = useIsMobile()
+  /* The authorised organisation this workspace is showing. A list created
+     from a screen's matches is stamped with this rather than left to the
+     trigger's reading of mutable session state. */
+  const currentOrgId = useOrganizationOptional()?.currentOrgId ?? null
 
   // ── State ────────────────────────────────────────────────────────────
   const [showShareDialog, setShowShareDialog] = useState(false)
@@ -221,9 +226,45 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
   const snapshotScreenMutation = useMutation({
     mutationFn: async () => {
       if (!isScreen || !user?.id) throw new Error('Only screens can be snapshotted')
+      /*
+       * Fail closed on a missing organisation.
+       *
+       * Without this the insert would send `organization_id: null` and the
+       * trigger would stamp whatever `users.current_organization_id` held —
+       * creating exactly the organisation-ambiguous list record the
+       * preceding assignment ruled out. "No organisation" never means
+       * "whichever one the session last mentioned".
+       */
+      if (!currentOrgId) {
+        throw new Error('No organisation is selected, so there is nowhere to file this list.')
+      }
       const matchIds = screenAssets.map(a => a.id)
       if (matchIds.length === 0) throw new Error('No matching assets to snapshot')
+      /*
+       * A snapshot is a static membership, captured now.
+       *
+       * `screenAssets` is read once here rather than per statement below,
+       * so the list written is the set the reader was looking at when they
+       * pressed the button — not whatever the screen re-evaluated to while
+       * the two inserts were in flight.
+       */
 
+      /*
+       * ── The organisation is stamped here, not left to the trigger ──────
+       *
+       * This insert carried no `organization_id`. A BEFORE INSERT trigger
+       * (`set_asset_lists_org_id`) fills it from `users.current_organization_id`,
+       * so the row was not null — but that column is mutable session state,
+       * not the authorised organisation this workspace is showing. The two
+       * can differ, and when they do the snapshot is filed under whichever
+       * org the row happened to say last.
+       *
+       * Same defect as SaveAsListButton (36b0b7ce) and AddToListButton
+       * (288942e4), one more call site. The org-scope guard reads the call
+       * site rather than the schema, so stating it here is also what makes
+       * this query scoped as far as the lint can see — though per the
+       * standing finding, a green lint is not what establishes it.
+       */
       const { data: newList, error: createErr } = await supabase
         .from('asset_lists')
         .insert([{
@@ -232,7 +273,8 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
           color: listDetail?.color ?? null,
           list_type: listDetail?.list_type ?? 'mutual',
           content_mode: 'manual',
-          created_by: user.id
+          created_by: user.id,
+          organization_id: currentOrgId
         }])
         .select('id')
         .single()
@@ -246,9 +288,34 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
       const { error: itemsErr } = await supabase
         .from('asset_list_items')
         .insert(rows)
-      if (itemsErr) throw itemsErr
 
-      return newList.id as string
+      /*
+       * ── A half-created list is reported as a half-created list ─────────
+       *
+       * Creating the list and inserting its members are two statements with
+       * no transaction around them. When the second failed, this threw —
+       * and the caller showed an error while an EMPTY list sat in the
+       * sidebar carrying the screen's name and the word "snapshot". The
+       * reader was told the operation failed and could see something that
+       * looked like it had worked.
+       *
+       * It still throws, because the snapshot genuinely did not complete,
+       * but the error now names the list that exists and how many of the
+       * intended securities reached it. The list is deliberately NOT
+       * deleted: a cleanup delete here would be a destructive write running
+       * on an error path, against a row whose contents nobody has looked
+       * at, and the populated-list deletion trigger conflict means it could
+       * fail halfway too. The reader can see the list and decide.
+       */
+      if (itemsErr) {
+        throw new Error(
+          `The list "${listDetail?.name ?? list.name} (snapshot)" was created but none of its `
+          + `${matchIds.length} securities could be added, so it is empty. `
+          + `It has been left in place for you to review or delete. (${itemsErr.message})`,
+        )
+      }
+
+      return { id: newList.id as string, added: matchIds.length }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['asset-lists'] })

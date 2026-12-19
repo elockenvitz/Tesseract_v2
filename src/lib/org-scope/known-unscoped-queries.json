@@ -30,7 +30,6 @@
   "src/components/research/InvestmentCaseBuilder.tsx",
   "src/components/table/AssetTableView.tsx",
   "src/components/tabs/AssetTab.tsx",
-  "src/components/tabs/ListTab.tsx",
   "src/components/tabs/UserTab.tsx",
   "src/components/thoughts/ContextSelector.tsx",
   "src/components/thoughts/PromptModal.tsx",
