@@ -102,6 +102,51 @@ describe('the banner never leads with a count of zero', () => {
   })
 })
 
+/*
+ * ── The banner spoke for a count it never took ───────────────────────────
+ *
+ * Measured on staging, Brightwater: the attention banner read "3 outcomes
+ * are still open. Every decision has its context recorded." and the three
+ * rows beneath it each read "This decision has no recorded reasoning."
+ *
+ * `needsReview` was 0 because `getReviewState` returns null for anything not
+ * yet `executed` and 'reviewed' as soon as a `decision_reviews` row exists.
+ * `decision_reviews` holds 18 rows; `trade_event_rationales` -- where the
+ * reasoning at the time of the call lives -- holds zero. So the branch
+ * asserted universal context capture on a corpus where NO decision had any.
+ */
+describe('the monitoring banner claims only what it measured', () => {
+  const monitoredNoContext = (i: number) => row({
+    has_decision_review: false,
+    rationale_text: null,
+    matched_executions: [{ has_rationale: true, rationale_status: 'complete' }],
+    days_since_decision: 4,
+    move_since_decision_pct: 0.1,
+  } as unknown as Partial<AccountabilityRow>, i)
+
+  it('does not claim every decision has its context recorded', () => {
+    const rows = [monitoredNoContext(1), monitoredNoContext(2), monitoredNoContext(3)]
+    const health = buildProcessHealth(rows)
+    expect(health.primaryBreakdown).toBe('Outcome monitoring')
+    expect(health.headline).toMatch(/3 outcomes are still open/)
+    expect(`${health.headline} ${health.narrative}`).not.toMatch(/context recorded/i)
+  })
+
+  it('does not contradict the row insight sitting underneath it', () => {
+    // The same row, through the surface that writes the row-level sentence.
+    const r = monitoredNoContext(1)
+    const insight = buildSystemInsight(r)
+    const health = buildProcessHealth([r, monitoredNoContext(2), monitoredNoContext(3)])
+    expect(insight.text).toMatch(/no recorded reasoning/i)
+    expect(health.narrative).not.toMatch(/every decision/i)
+  })
+
+  it('still says the outcomes have not resolved', () => {
+    const health = buildProcessHealth([monitoredNoContext(1), monitoredNoContext(2), monitoredNoContext(3)])
+    expect(health.narrative).toMatch(/not resolved far enough to judge/)
+  })
+})
+
 describe('a review is not the reasoning', () => {
   it('does not tell a REVIEWED decision it has no recorded reasoning', () => {
     const insight = buildSystemInsight(row({ has_decision_review: true, rationale_text: null }))

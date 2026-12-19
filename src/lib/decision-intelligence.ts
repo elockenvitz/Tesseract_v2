@@ -632,7 +632,28 @@ export function buildProcessHealth(rows: AccountabilityRow[]): ProcessHealth {
      * rather than accusing the reader of failing to review anything.
      */
     headline = `${counts.needsEvaluation} outcome${counts.needsEvaluation !== 1 ? 's are' : ' is'} still open.`
-    narrative = `Every decision has its context recorded. ${counts.needsEvaluation !== 1 ? 'These' : 'This one'} ${counts.needsEvaluation !== 1 ? 'have' : 'has'} not resolved far enough to judge, so there is nothing to conclude yet.`
+    /*
+     * ── It said "Every decision has its context recorded" ────────────────
+     *
+     * Measured on staging, Brightwater, with this exact banner on screen:
+     * underneath it the LIN, HD and GOOGL rows each read "This decision has
+     * no recorded reasoning. Write down why you added to LIN before
+     * hindsight biases it." One screen, two opposite claims about the same
+     * three decisions.
+     *
+     * Both halves were right about their own question and the banner
+     * over-claimed. `needsReview` counts rows `getReviewState` grades, and
+     * that returns null for anything not yet `executed` and 'reviewed' the
+     * moment a `decision_reviews` row exists. `decision_reviews` holds 18
+     * rows; `trade_event_rationales`, which is where the reasoning at the
+     * time of the call is written, holds ZERO. So `needsReview` was 0 while
+     * not one decision in the corpus had its context recorded.
+     *
+     * The branch knows one thing -- these outcomes have not resolved -- so
+     * that is all it now says. Context capture has its own branch, its own
+     * count and its own sentence, and this one stops speaking for it.
+     */
+    narrative = `${counts.needsEvaluation !== 1 ? 'These' : 'This one'} ${counts.needsEvaluation !== 1 ? 'have' : 'has'} not resolved far enough to judge, so there is nothing to conclude yet.`
   } else if (primaryBreakdown === 'Trade matching') {
     headline = 'Trade matching problem: approved decisions have no matched trades.'
     narrative = `${counts.unmatched} decision${counts.unmatched !== 1 ? 's' : ''} unmatched after 30+ days.`
