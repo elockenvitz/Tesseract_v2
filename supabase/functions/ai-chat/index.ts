@@ -43,6 +43,7 @@ import {
   resolvePlatformAccess,
   choosePlatformModel,
   estimateRequestCost,
+  presentReservationRefusal,
 } from "../_shared/platform-ai.ts";
 import { resolveOrgForRequest } from "../_shared/attribution-org.ts";
 import {
@@ -474,18 +475,25 @@ Deno.serve(async (req) => {
         if (reserveError) {
           console.error("ai-chat: reserve_platform_ai_budget failed:", reserveError.message);
         }
-        const exhausted = verdict?.reason === 'budget_exhausted';
+        /*
+         * Every refusal reason the RPC can return, named accurately.
+         *
+         * This was a `reason === 'budget_exhausted' ? A : B` ternary, so a
+         * firm that had used all 40 of its monthly REQUESTS while only $0.79
+         * into a $2.00 budget was told "AI features are not enabled for your
+         * organization" — sending an administrator after an entitlement
+         * problem that did not exist. The database already names which
+         * ceiling was hit; the mapping is in `_shared/platform-ai.ts` with
+         * the full reasoning and its own tests.
+         */
+        const refusal = presentReservationRefusal(verdict, { resolverFailed: !!reserveError });
         return new Response(
           JSON.stringify({
-            error: exhausted
-              ? `Your organization has reached its monthly AI budget ($${Number(verdict.budget_usd).toFixed(2)}). It resets on the 1st. Your administrator can request a higher limit.`
-              : "AI features are not enabled for your organization.",
-            code: exhausted ? 'org_budget_exceeded' : 'org_not_entitled',
-            details: exhausted
-              ? { kind: 'org_monthly_budget', used: Number(verdict.reserved_usd), limit: Number(verdict.budget_usd) }
-              : { kind: 'org_entitlement' },
+            error: refusal.message,
+            code: refusal.code,
+            details: refusal.details,
           }),
-          { status: exhausted ? 429 : 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          { status: refusal.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
       budgetReservation = { orgId: attribution.organizationId, estimate };
