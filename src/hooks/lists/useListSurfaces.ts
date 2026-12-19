@@ -6,6 +6,43 @@ import { useOrganization } from '../../contexts/OrganizationContext'
 
 // ── Types ──────────────────────────────────────────────────────────────
 
+/**
+ * One `asset_lists` row, as the pane sees it.
+ *
+ * Extracted from inside the query so it can be tested on its own. It was
+ * inline, and it names every field it forwards — so a column the query
+ * selects (it selects `*`) but this mapper omits never reaches a component.
+ * `content_mode` was omitted that way, and the `as ListSurface[]` cast on
+ * the end silenced the one error that would have said so: every consumer
+ * treated a saved screen as a static list, and the pane printed `0` beside
+ * a screen matching fourteen securities.
+ *
+ * The cast is gone. If a required field is dropped here now, this stops
+ * compiling.
+ */
+export function toListSurface(list: Record<string, any>): ListSurface {
+  return {
+    id: list.id,
+    name: list.name,
+    description: list.description,
+    color: list.color,
+    is_default: list.is_default,
+    list_type: list.list_type,
+    content_mode: list.content_mode ?? null,
+    portfolio_id: list.portfolio_id,
+    created_at: list.created_at,
+    updated_at: list.updated_at,
+    created_by: list.created_by,
+    updated_by: list.updated_by,
+    updated_by_user: list.updated_by_user ?? null,
+    created_by_user: list.created_by_user ?? null,
+    item_count: list.asset_list_items?.length || 0,
+    assetIds: (list.asset_list_items || []).map((i: any) => i.asset_id),
+    collaborators: list.asset_list_collaborations || [],
+    portfolio: list.portfolio ?? null,
+  }
+}
+
 export interface ListSurfaceMetrics {
   assetCount: number
   portfolioName: string | null
@@ -172,25 +209,7 @@ export function useListSurfaces(sortBy: ListSortKey = 'recent') {
         .order('created_at', { ascending: false })
 
       if (error) throw error
-      return (data || []).map((list: any) => ({
-        id: list.id,
-        name: list.name,
-        description: list.description,
-        color: list.color,
-        is_default: list.is_default,
-        list_type: list.list_type,
-        portfolio_id: list.portfolio_id,
-        created_at: list.created_at,
-        updated_at: list.updated_at,
-        created_by: list.created_by,
-        updated_by: list.updated_by,
-        updated_by_user: list.updated_by_user ?? null,
-        created_by_user: list.created_by_user ?? null,
-        item_count: list.asset_list_items?.length || 0,
-        assetIds: (list.asset_list_items || []).map((i: any) => i.asset_id),
-        collaborators: list.asset_list_collaborations || [],
-        portfolio: list.portfolio
-      })) as ListSurface[]
+      return (data || []).map(toListSurface)
     }
   })
 

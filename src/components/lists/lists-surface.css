@@ -276,13 +276,16 @@
   background-color: rgb(23 32 48) !important;
 }
 
+/* Paints, does not take layout — see the note in table-styles.css. A
+   border here moved every cell in a selected row 2px right, so the row's
+   checkbox left the header's column the moment it was ticked. */
 .lists-surface .pro-table-row.selected {
   background: rgba(15, 23, 42, 0.045) !important;
-  border-left: 2px solid rgb(15 23 42);
+  box-shadow: inset 2px 0 0 0 rgb(15 23 42);
 }
 .dark .lists-surface .pro-table-row.selected {
   background: rgba(255, 255, 255, 0.07) !important;
-  border-left-color: rgb(241 245 249);
+  box-shadow: inset 2px 0 0 0 rgb(241 245 249);
 }
 
 /*

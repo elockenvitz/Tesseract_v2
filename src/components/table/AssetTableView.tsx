@@ -3302,29 +3302,22 @@ export function AssetTableView({
             </div>
           )}
         </div>
-      </div>
-      )}
 
-      {/* Active Filters - compact */}
-      {!hideToolbar && activeFilters.length > 0 && (
-        <div className="flex items-center gap-1.5 pb-2 flex-wrap">
-          {activeFilters.map((filter, idx) => (
-            <span key={`${filter.type}-${filter.value}-${idx}`} className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 text-xs rounded-full">
-              {filter.label}
-              <button onClick={() => removeFilter(filter.type, filter.value)} className="hover:text-blue-900"><X className="w-3 h-3" /></button>
-            </span>
-          ))}
-          <button onClick={clearAllFilters} className="text-xs text-gray-500 hover:text-gray-700 ml-1 dark:hover:text-gray-200 dark:text-gray-400">Clear</button>
-        </div>
-      )}
-
-      {/* External filter slot (list-scoped filter chips etc.) */}
-      {!hideToolbar && filterBarSlot && (
-        <div className="pb-2">
-          {filterBarSlot}
-        </div>
-      )}
-
+      {/*
+        * ── The selection bar sits IN this row, not above the table ───────
+        *
+        * It used to be a block between the filter chips and the table with
+        * `mb-2`, so making a selection inserted a band of chrome and pushed
+        * every security down — the table moved under the reader's cursor at
+        * the exact moment they were working in it, and moved back when they
+        * cleared.
+        *
+        * Now it is the last child of the control row the search lives in,
+        * pushed right with `ml-auto`. The row already exists and already has
+        * its height, so selecting changes nothing about where the table
+        * starts. The filter chips and the external filter slot moved below
+        * the row's close to make room for it; they are unchanged otherwise.
+        */}
       {/* Selection Actions - compact */}
       {!hideToolbar && selectionMode && selectedAssetIds.size > 0 && (() => {
         /*
@@ -3351,13 +3344,13 @@ export function AssetTableView({
 
         if (selectedArr.length === 0) {
           return (
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 border border-blue-100 rounded-md mb-2">
-              <span className="text-xs font-medium text-blue-700">
+            <div className="ml-auto flex flex-shrink-0 items-center gap-2 px-2.5 py-1 bg-blue-50 border border-blue-100 rounded-md">
+              <span className="whitespace-nowrap text-xs font-medium text-blue-700">
                 {hiddenCount} selected, none of them visible under this filter
               </span>
               <button
                 onClick={clearSelection}
-                className="text-xs text-blue-700 hover:text-blue-900 font-medium ml-auto"
+                className="text-xs text-blue-700 hover:text-blue-900 font-medium ml-2"
               >
                 Clear
               </button>
@@ -3366,8 +3359,8 @@ export function AssetTableView({
         }
 
         return (
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 border border-blue-100 rounded-md mb-2">
-            <span className="text-xs font-medium text-blue-700">
+          <div className="ml-auto flex flex-shrink-0 items-center gap-2 px-2.5 py-1 bg-blue-50 border border-blue-100 rounded-md">
+            <span className="whitespace-nowrap text-xs font-medium text-blue-700">
               {selectedArr.length} selected
               {hiddenCount > 0 && (
                 <span className="text-blue-500 font-normal">
@@ -3436,12 +3429,34 @@ export function AssetTableView({
                 </div>
               </div>
             )}
-            <button onClick={clearSelection} className="text-xs text-blue-600 hover:text-blue-800 ml-auto">
+            <button onClick={clearSelection} className="text-xs text-blue-600 hover:text-blue-800 ml-2">
               Clear
             </button>
           </div>
         )
       })()}
+      </div>
+      )}
+
+      {/* Active Filters - compact */}
+      {!hideToolbar && activeFilters.length > 0 && (
+        <div className="flex items-center gap-1.5 pb-2 flex-wrap">
+          {activeFilters.map((filter, idx) => (
+            <span key={`${filter.type}-${filter.value}-${idx}`} className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 text-xs rounded-full">
+              {filter.label}
+              <button onClick={() => removeFilter(filter.type, filter.value)} className="hover:text-blue-900"><X className="w-3 h-3" /></button>
+            </span>
+          ))}
+          <button onClick={clearAllFilters} className="text-xs text-gray-500 hover:text-gray-700 ml-1 dark:hover:text-gray-200 dark:text-gray-400">Clear</button>
+        </div>
+      )}
+
+      {/* External filter slot (list-scoped filter chips etc.) */}
+      {!hideToolbar && filterBarSlot && (
+        <div className="pb-2">
+          {filterBarSlot}
+        </div>
+      )}
 
       {/* Content */}
       {isLoading ? (
@@ -3532,6 +3547,22 @@ export function AssetTableView({
                           }}
                           className={clsx(
                             'pro-table-header-cell relative px-3 py-2.5 group transition-all duration-75',
+                            /*
+                             * The checkbox column centres its own glyph and
+                             * takes no horizontal padding.
+                             *
+                             * It is 32px wide holding a 16px icon. The header
+                             * was always `px-3` while the body cell takes
+                             * `densityConfig.padding`, which is `px-4` at
+                             * comfortable density — so the two checkboxes sat
+                             * 4px apart, and the body's 32px of padding inside
+                             * a 32px column pushed the glyph out of its cell
+                             * and over the row's colour pipe. Zero padding
+                             * plus centring makes the column's own width the
+                             * only thing positioning the glyph, which is the
+                             * one measurement both rows share.
+                             */
+                            col.id === 'select' && '!px-0 flex items-center justify-center',
                             // The label follows its column, or the heading sits
                             // over empty space while the figures sit right.
                             col.align === 'right' && 'text-right [&>div]:justify-end [&>button]:justify-end',
@@ -4163,6 +4194,12 @@ export function AssetTableView({
                                   'h-full',
                                   col.wrapText && !isExpanded && 'items-start',
                                   densityConfig.padding,
+                                  /* Same override as the header, AFTER
+                                     densityConfig.padding so it wins at every
+                                     density. 16px of padding each side inside a
+                                     32px column pushed the glyph out of its own
+                                     cell and over the row's colour pipe. */
+                                  col.id === 'select' && '!px-0 justify-center',
                                   densityConfig.fontSize,
                                   isLastPinned && 'border-r-2 border-slate-200',
                                   cellIsFocused && 'focused'
@@ -4873,6 +4910,22 @@ export function AssetTableView({
                           }}
                           className={clsx(
                             'pro-table-header-cell relative px-3 py-2.5 group transition-all duration-75',
+                            /*
+                             * The checkbox column centres its own glyph and
+                             * takes no horizontal padding.
+                             *
+                             * It is 32px wide holding a 16px icon. The header
+                             * was always `px-3` while the body cell takes
+                             * `densityConfig.padding`, which is `px-4` at
+                             * comfortable density — so the two checkboxes sat
+                             * 4px apart, and the body's 32px of padding inside
+                             * a 32px column pushed the glyph out of its cell
+                             * and over the row's colour pipe. Zero padding
+                             * plus centring makes the column's own width the
+                             * only thing positioning the glyph, which is the
+                             * one measurement both rows share.
+                             */
+                            col.id === 'select' && '!px-0 flex items-center justify-center',
                             // The label follows its column, or the heading sits
                             // over empty space while the figures sit right.
                             col.align === 'right' && 'text-right [&>div]:justify-end [&>button]:justify-end',
@@ -5157,6 +5210,10 @@ export function AssetTableView({
                                         'h-full',
                                         col.wrapText && !isExpanded && 'items-start',
                                         densityConfig.padding,
+                                        /* Same override as the header, and it
+                                           must come AFTER densityConfig.padding
+                                           so it wins at every density. */
+                                        col.id === 'select' && '!px-0 justify-center',
                                         densityConfig.fontSize,
                                         isLastPinned && 'border-r-2 border-slate-200'
                                       )}
