@@ -129,3 +129,7 @@ dist-desktop-harness/
 # to prevent. Publishing is `npm run legal:publish` as a release step, not a
 # commit.
 public/legal/
+
+# Netlify CLI link state. Local-only: it records the site id of whichever
+# site the last deploy targeted, which differs per worktree and per operator.
+.netlify/
