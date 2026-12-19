@@ -185,10 +185,28 @@ export interface TradeQueuePageProps {
    *  applied at different moments -- the card focus waits for the board to
    *  render the card, the drawer does not. */
   onDrawerConsumed?: () => void
+  /** Open `focusIdeaId`'s detail on arrival, not merely scroll to it.
+   *
+   *  The same race the drawer prop above was written to close, on the route
+   *  that matters most. `openIdeaDetail` fires `openTradeQueue` to open this
+   *  tab and then, one animation frame plus 50ms later, `openTradeIdeaModal`
+   *  for the listener below. On a cold mount of this board that listener is
+   *  not registered yet, so the second event lands on nothing: "Open the idea"
+   *  on a decision, and "Decide" on an asset page, left the reader on a
+   *  22-card kanban to find the right card themselves. Measured on staging
+   *  from NVDA's pending recommendation.
+   *
+   *  `MobilePipeline` already takes this as `openDetailOnFocus`; the desktop
+   *  board was the half still relying on the event. */
+  openIdeaDetail?: boolean
+  /** Called once the detail has been opened, so the flag does not re-open it
+   *  on every later visit to this tab. */
+  onIdeaDetailConsumed?: () => void
 }
 
 export function TradeQueuePage({
   focusIdeaId, onFocusConsumed, openDecisionDrawer, onDrawerConsumed,
+  openIdeaDetail, onIdeaDetailConsumed,
 }: TradeQueuePageProps = {}) {
   const { user } = useAuth()
   const queryClient = useQueryClient()
@@ -456,6 +474,31 @@ export function TradeQueuePage({
     return () => clearTimeout(timeout)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusIdeaId, tradeItems])
+
+  /*
+   * Open the arriving idea's detail, when the caller asked for the detail and
+   * not just the card.
+   *
+   * Read from the tab's payload rather than raced as `openTradeIdeaModal`,
+   * for the reason `openDecisionDrawer` already is: the dispatch happens on
+   * the click that OPENS this tab, so a listener inside it registers too
+   * late. The event listener below stays, because it is still the right
+   * mechanism for a request made while this page is already on screen.
+   *
+   * Guarded on the card existing, the same guard the focus effect uses: a
+   * detail for an id this board does not hold is a modal over nothing.
+   */
+  const detailAppliedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!openIdeaDetail || !focusIdeaId) return
+    if (detailAppliedRef.current === focusIdeaId) return
+    if (!tradeItems || !tradeItems.some(i => i.id === focusIdeaId)) return
+    detailAppliedRef.current = focusIdeaId
+    setSelectedTradeId(focusIdeaId)
+    setSelectedTradeInitialTab('details')
+    onIdeaDetailConsumed?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openIdeaDetail, focusIdeaId, tradeItems])
 
   // Fetch pair trades with their legs
   const { data: pairTrades } = useQuery({

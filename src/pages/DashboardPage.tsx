@@ -1319,6 +1319,20 @@ export function DashboardPage() {
               delete data.openDecisionDrawer
               return { ...t, data }
             }))}
+            /* The flag `openIdeaDetail` already puts on this tab, now read on
+               desktop too. `MobilePipeline` above has honoured it since it was
+               added; the desktop board was still waiting for the companion
+               `openTradeIdeaModal` event, which arrives 50ms after the tab is
+               created and therefore before its listener exists. That is why
+               "Open the idea" on a pending decision landed on the board
+               rather than on the idea. */
+            openIdeaDetail={activeTab.data?.openIdeaDetail === true}
+            onIdeaDetailConsumed={() => setTabs(prev => prev.map(t => {
+              if (t.type !== 'trade-queue' || !t.data?.openIdeaDetail) return t
+              const data = { ...t.data }
+              delete data.openIdeaDetail
+              return { ...t, data }
+            }))}
           />
         )
       case 'trade-lab':
