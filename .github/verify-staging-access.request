@@ -108,3 +108,12 @@
 # contradicts the product -- SetupWizard writes that column during onboarding
 # -- and the readiness self-test fails as a consequence of it. Both are
 # awaiting a decision, not a code change.
+#
+# 2026-12-19, fourth run. After 20261219170000 is applied:
+#   D4  the owner can delete a list that has a COLLABORATOR
+#   D5  removing ONE collaborator from a live list still records its audit row
+#   cleanup  the four remaining ZZ AUTHTEST lists, which were blocked by the
+#            very defect 20261219170000 fixes, should now delete
+# Seat access runs with the corrected user_type invariant: the seat declares
+# the role itself through the authenticated profile path, and the test asserts
+# that it buys no governance reach rather than that the write is refused.
