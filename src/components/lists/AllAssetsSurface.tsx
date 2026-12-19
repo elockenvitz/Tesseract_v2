@@ -31,7 +31,7 @@
  * independently of any list.
  */
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ListTableView, ListViewSwitch } from './ListTableView'
 import {
   ListPulseStrip, pulseFrom, matchesLens, type ListLens,
@@ -39,6 +39,8 @@ import {
 import { ScreenCriteriaPanel } from './ScreenCriteriaPanel'
 import { SaveAsListButton } from './SaveAsListButton'
 import { ScreenAskBar } from './ScreenAskBar'
+import { ListDestinationDialog } from './ListDestinationDialog'
+import { Copy } from 'lucide-react'
 import {
   SYSTEM_UNIVERSE_ACCESS,
   ALL_ASSETS_SURFACE_ID,
@@ -133,6 +135,52 @@ export function AllAssetsSurface({
   /* The universe cannot be edited, so no row is removable. */
   const canRemoveRow = useCallback(() => false, [])
 
+  /*
+   * Sending a selection to a list.
+   *
+   * All Assets grants no write verb over ITSELF — the reader cannot remove
+   * a security from the universe, so there is no Move and no Remove. But
+   * copying writes to the DESTINATION list, not to this surface, and it is
+   * the whole point of selecting rows in a screen result: §24 asks for a
+   * list built from the selected matches as well as from all of them.
+   *
+   * Without this the selection was decorative here. The reader could tick
+   * five names out of a screen and had no way to act on them: "Save as
+   * list" takes every visible row, which is a different thing and silently
+   * so.
+   *
+   * The same `ListDestinationDialog` the Lists surface uses, so membership
+   * insertion, duplicate handling and the honest "how many were added, how
+   * many were already there" summary are one implementation, not two.
+   */
+  const [destination, setDestination] = useState<
+    Array<{ rowId: string; assetId: string; symbol: string }> | null
+  >(null)
+  const [destinationResult, setDestinationResult] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!destinationResult) return
+    const t = setTimeout(() => setDestinationResult(null), 4000)
+    return () => clearTimeout(t)
+  }, [destinationResult])
+
+  const openDestination = useCallback((assetIds: string[]) => {
+    const picked = new Set(assetIds)
+    const items = assets
+      .filter(a => picked.has(a.id))
+      .map(a => ({
+        rowId: String(a._rowId ?? a.id),
+        assetId: String(a.id),
+        symbol: String(a.symbol ?? ''),
+      }))
+    if (items.length === 0) return
+    setDestination(items)
+  }, [assets])
+
+  const extraBulkActions = useMemo(() => ([
+    { key: 'copy', label: 'Copy to list…', icon: <Copy className="h-3.5 w-3.5" />, onClick: openDestination },
+  ]), [openDestination])
+
   const hasScreen = !!criteria && criteria.rules.length > 0
 
   return (
@@ -202,9 +250,45 @@ export function AllAssetsSurface({
           onViewChange={setListView}
           canRemoveRow={canRemoveRow}
           storageKey="allAssetsSurfaceColumns"
+          extraBulkActions={extraBulkActions}
           fillHeight
         />
       </div>
+
+      {destination && (
+        <ListDestinationDialog
+          isOpen
+          mode="copy"
+          /*
+           * The sentinel, NOT a real `asset_lists` id. All Assets has no
+           * row and must not acquire one — inventing an id so the dialog
+           * has something to point at is how a system surface quietly
+           * becomes an editable list (§7).
+           *
+           * It reaches `orgScopedDestinations` only as `excludeId`, where
+           * it matches nothing and excludes nothing. That is correct: All
+           * Assets is not a destination either way. Every org-scoping
+           * safeguard in that module is untouched, so personal lists with
+           * a null organization_id remain offered to nobody.
+           */
+          sourceListId={ALL_ASSETS_SURFACE_ID}
+          sourceListName="All Assets"
+          items={destination}
+          onClose={() => setDestination(null)}
+          onDone={(summary) => setDestinationResult(summary)}
+        />
+      )}
+      {destinationResult && (
+        /* What actually happened: how many were added, how many were
+           already there. A screen-to-list that silently skipped
+           duplicates would misreport the snapshot it claims to be. */
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white shadow-lg dark:bg-gray-700"
+        >
+          {destinationResult}
+        </div>
+      )}
     </div>
   )
 }

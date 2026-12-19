@@ -56,6 +56,21 @@ interface ListTableViewProps {
   onBulkAction?: (assetIds: string[]) => void
   bulkActionLabel?: string
   bulkActionIcon?: React.ReactNode
+  /*
+   * Bulk actions beyond the destructive one.
+   *
+   * A pass-through, added because All Assets needs "Copy to list…" on a
+   * selection while granting no write verb over the universe itself. The
+   * two are independent: copying writes to the DESTINATION list, so a
+   * surface the reader cannot edit can still be a surface they select
+   * from. Without this the selection was decorative there.
+   */
+  extraBulkActions?: Array<{
+    key: string
+    label: string
+    icon?: React.ReactNode
+    onClick: (assetIds: string[]) => void
+  }>
   onRemoveFromList?: (rowId: string) => void
   canRemoveRow?: (rowId: string) => boolean
   onUpdateListNote?: (rowId: string, note: string) => void
