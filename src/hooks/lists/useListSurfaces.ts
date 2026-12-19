@@ -25,6 +25,16 @@ export interface ListSurface {
   color: string | null
   is_default: boolean | null
   list_type: 'mutual' | 'collaborative'
+  /**
+   * 'screen' means the membership is EVALUATED, not stored.
+   *
+   * The column has always been in the row — this query selects `*` — and was
+   * simply absent from this type, so every consumer treated a saved screen
+   * as a static list. That is why the pane printed `0` beside a screen
+   * matching fourteen securities: `item_count` counts `asset_list_items`,
+   * and a screen has none by design.
+   */
+  content_mode: 'manual' | 'screen' | null
   portfolio_id: string | null
   created_at: string | null
   updated_at: string | null

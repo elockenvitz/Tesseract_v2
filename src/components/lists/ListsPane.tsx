@@ -31,7 +31,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Layers, Plus, Search, Star, Users, X, MoreHorizontal } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Filter, Layers, Plus, Search, Star, Users, X, MoreHorizontal } from 'lucide-react'
 import clsx from 'clsx'
 import { useAuth } from '../../hooks/useAuth'
 import { useDeleteList } from '../../hooks/lists/useDeleteList'
@@ -133,6 +133,27 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
     const favs = [...mine, ...collab, ...shared].filter(isFav)
     const favIds = new Set(favs.map(l => l.id))
 
+    /*
+     * ── A saved screen is not a static list ───────────────────────────
+     *
+     * A list stores explicit membership; a screen stores criteria and
+     * evaluates its membership on every run. Mixed into "My lists" they
+     * looked identical, and the item count made it worse: `item_count`
+     * comes from `asset_list_items`, which a screen has none of by design,
+     * so the pane printed `0` beside a screen matching fourteen
+     * securities. A zero that is really "not stored here" is the
+     * missing-data-as-a-value defect in the sidebar.
+     *
+     * Screens are therefore lifted into their own section, drawn with a
+     * filter glyph instead of a colour dot and with no count at all. A
+     * favourited screen stays in Favourites — the reader put it there —
+     * and is still drawn as a screen.
+     */
+    const isScreen = (l: ListSurface) => l.content_mode === 'screen'
+    const screens = [...mine, ...collab, ...shared].filter(l => isScreen(l) && !favIds.has(l.id))
+    const screenIds = new Set(screens.map(l => l.id))
+    const notScreen = (l: ListSurface) => !screenIds.has(l.id)
+
     const base: Array<{
       key: string
       label: string
@@ -143,9 +164,28 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
       countless?: boolean
     }> = [
       { key: 'fav', label: 'Favourites', icon: Star, lists: favs },
-      { key: 'mine', label: 'My lists', icon: null, lists: mine.filter(l => !favIds.has(l.id)) },
-      { key: 'collab', label: 'Collaborative', icon: Users, lists: collab.filter(l => !favIds.has(l.id)) },
-      { key: 'shared', label: 'Shared with me', icon: Users, lists: shared.filter(l => !favIds.has(l.id)) },
+      {
+        key: 'mine',
+        label: 'My lists',
+        icon: null,
+        lists: mine.filter(l => !favIds.has(l.id) && notScreen(l)),
+      },
+      {
+        key: 'collab',
+        label: 'Collaborative',
+        icon: Users,
+        lists: collab.filter(l => !favIds.has(l.id) && notScreen(l)),
+      },
+      {
+        key: 'shared',
+        label: 'Shared with me',
+        icon: Users,
+        lists: shared.filter(l => !favIds.has(l.id) && notScreen(l)),
+      },
+      /* Last, because criteria are a smaller part of most days' work than
+         the lists themselves, and because it keeps the ownership groups
+         adjacent to each other. */
+      { key: 'screens', label: 'Saved screens', icon: Filter, lists: screens, countless: true },
     ]
 
     /*
@@ -398,18 +438,45 @@ export function ListsPane({ activeListId, activeListName }: ListsPaneProps) {
                         : 'text-[#4c5b70] hover:bg-gray-900/[0.05] hover:text-gray-900 dark:text-gray-300 dark:hover:bg-white/[0.06]'
                     )}
                   >
-                    {/* The list's own colour, where it has one. A dot, not a
-                        badge: it identifies without competing with the name. */}
-                    <span
-                      aria-hidden
-                      className={clsx(
-                        'h-1.5 w-1.5 flex-shrink-0 rounded-full',
-                        !list.color && 'bg-gray-300 dark:bg-gray-600'
-                      )}
-                      style={list.color ? { backgroundColor: list.color } : undefined}
-                    />
+                    {/*
+                      * A screen is marked wherever it appears — including in
+                      * Favourites, where it sits beside static lists. The
+                      * glyph is the distinction §25 asks for and it travels
+                      * with the row rather than with the section, so a
+                      * favourited screen is not silently reclassified as a
+                      * list by its position.
+                      *
+                      * Otherwise the list's own colour, where it has one. A
+                      * dot, not a badge: it identifies without competing
+                      * with the name.
+                      */}
+                    {list.content_mode === 'screen' ? (
+                      <Filter
+                        aria-hidden
+                        className={clsx(
+                          'h-2.5 w-2.5 flex-shrink-0',
+                          active ? 'text-[#2449a9] dark:text-blue-200' : 'text-[#8793a3]',
+                        )}
+                      />
+                    ) : (
+                      <span
+                        aria-hidden
+                        className={clsx(
+                          'h-1.5 w-1.5 flex-shrink-0 rounded-full',
+                          !list.color && 'bg-gray-300 dark:bg-gray-600'
+                        )}
+                        style={list.color ? { backgroundColor: list.color } : undefined}
+                      />
+                    )}
                     <span className="min-w-0 flex-1 truncate">{list.name}</span>
-                    {!group.countless && (
+                    {/*
+                      * No count for a screen, in any section. `item_count`
+                      * reads `asset_list_items`, which a screen has none of,
+                      * so the number was always 0 however many securities it
+                      * matched. A blank states nothing; a 0 states something
+                      * false.
+                      */}
+                    {!group.countless && list.content_mode !== 'screen' && (
                       <span
                         className={clsx(
                           'flex-shrink-0 text-[10.5px] tabular-nums',
