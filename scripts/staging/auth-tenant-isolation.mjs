@@ -692,6 +692,66 @@ console.log('\nDeletion — a populated list must delete atomically:')
   if (stillThere) made.lists.push(delList)
 }
 
+/*
+ * D4. A SHARED list must delete too.
+ *
+ * D1 covers a list with ITEMS, which 20261219151000 fixed. It does not cover a
+ * list with a COLLABORATION, and that is a separate trigger --
+ * log_list_collaborator_activity -- which did not get the same guard. The
+ * cleanup diagnostics found it: every fixture that failed to delete had a
+ * collaboration, and every one that deleted cleanly did not.
+ *
+ * So this is its own assertion rather than a variation of D1. Sharing is the
+ * feature; a list that becomes undeletable the moment it is shared is a
+ * product defect, not a test artifact.
+ */
+{
+  const sharedList = await mkList('shared then deleted', SEATS.owner, home.id)
+  const { error: shareErr } = await fixtureAdmin.from('asset_list_collaborations')
+    .insert({ list_id: sharedList, user_id: SEATS.collabRW, permission: 'write' })
+
+  if (shareErr) {
+    unverified('D4', 'a list with a collaborator can be deleted',
+      `could not plant the collaboration: ${shareErr.code ?? ''}`)
+  } else {
+    const w = await tryWrite(() => clients.owner.from('asset_lists')
+      .delete().eq('id', sharedList).select('id'))
+    const gone = !(await canRead(clients.owner, 'asset_lists', sharedList)).visible
+    record('D4', 'the owner can delete a list that has a COLLABORATOR',
+      w.ok && gone,
+      w.code === '23503'
+        ? `code 23503 on ${String(w.message).includes('asset_list_activity') ? 'asset_list_activity' : 'a child table'}`
+          + ' — log_list_collaborator_activity is missing the cascade guard (20261219170000)'
+        : (w.message ? `code ${w.code}: ${w.message}` : 'deleted'))
+    if (!gone) made.lists.push(sharedList)
+  }
+}
+
+/*
+ * D5. Removing ONE collaborator from a LIVE list must still be audited.
+ *
+ * The counterpart to D4, and the reason the fix is a guard rather than a
+ * deleted INSERT. If D4 were satisfied by making the trigger stop recording
+ * anything, this fails.
+ */
+{
+  const auditList = await mkList('collaborator audit', SEATS.owner, home.id)
+  const { error: insErr } = await fixtureAdmin.from('asset_list_collaborations')
+    .insert({ list_id: auditList, user_id: SEATS.collabRO ?? SEATS.collabRW, permission: 'read' })
+  if (insErr) {
+    unverified('D5', 'removing one collaborator still records its audit row',
+      `could not plant the collaboration: ${insErr.code ?? ''}`)
+  } else {
+    await clients.owner.from('asset_list_collaborations')
+      .delete().eq('list_id', auditList).eq('user_id', SEATS.collabRO ?? SEATS.collabRW)
+    const { count: audited } = await fixtureAdmin.from('asset_list_activity')
+      .select('id', { count: 'exact', head: true })
+      .eq('list_id', auditList).eq('activity_type', 'collaborator_removed')
+    record('D5', 'removing ONE collaborator from a live list still records its audit row',
+      (audited ?? 0) > 0, `collaborator_removed rows: ${audited ?? 0}`)
+  }
+}
+
 {
   // Individual membership removal must still write its audit row.
   const { data: before } = await fixtureAdmin.from('asset_list_activity')
