@@ -160,7 +160,7 @@ export const SCREENABLE_FIELDS: ScreenableField[] = [
     getValue: a => parseNumeric(a?._return6M),
   },
   {
-    key: 'price_age_days', label: 'Price age (days)', type: 'number',
+    key: 'price_age_days', label: 'Price age', type: 'number',
     operators: NUMBER_OPS, category: 'Market & performance',
     availability: 'available', source: 'price_history_cache.date', unit: 'days',
     getValue: a => parseNumeric(a?._priceAgeDays),

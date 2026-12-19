@@ -17,7 +17,9 @@ import { describe, it, expect } from 'vitest'
 import {
   evaluateCriteriaTri, evaluateRuleTri, triAnd, triOr,
   explainCriteria, countScreenResults,
+  screenPriceBasis, screenUpsidePct,
 } from '../screen-evaluation'
+import { latestClose } from '../price-metrics'
 import type { ScreenCriteria, ScreenRule } from '../screen-types'
 
 const rule = (field: string, op: ScreenRule['op'], value?: unknown): ScreenRule =>
@@ -171,6 +173,44 @@ describe('an unanswerable condition is unknown, not false', () => {
   it('treats a non-finite stored number as missing, not as a value', () => {
     expect(evaluateRuleTri({ ...covered, completeness: NaN }, rule('completeness', 'gte', 50)))
       .toBe(null)
+  })
+})
+
+describe('expected return divides by the price the row actually shows', () => {
+  it('reads the close the price-history helper produces, by that name', () => {
+    // This is the regression that shipped for one commit: the hook read
+    // `lastClose.price`, and LatestClose carries `close`. Every expected
+    // return went undefined and all 39 securities reported insufficient
+    // data. Building the input through `latestClose` itself means a rename
+    // on either side breaks this test rather than going quiet in the UI.
+    const points = [
+      { date: '2026-12-16', close: 1000 },
+      { date: '2026-12-17', close: 1041.02 },
+    ]
+    const basis = screenPriceBasis({ lastClose: latestClose(points) })
+    expect(basis).toBe(1041.02)
+  })
+
+  it('matches the upside the list row renders for COST', () => {
+    // Measured on staging 2026-12-18: last close 1041.02, base target
+    // 1102.50, row shows +5.9%. The screen must not disagree with the row.
+    const pct = screenUpsidePct(1102.50, 1041.02)
+    expect(pct).toBeCloseTo(5.905, 2)
+  })
+
+  it('returns null rather than 0 when there is no target or no price', () => {
+    expect(screenUpsidePct(null, 1041.02)).toBe(null)
+    expect(screenUpsidePct(1102.5, null)).toBe(null)
+    // A security with no price target does not have a 0% expected return.
+    expect(screenUpsidePct(undefined, 1041.02)).not.toBe(0)
+  })
+
+  it('refuses a non-positive or absent close instead of dividing by it', () => {
+    expect(screenPriceBasis({ lastClose: { close: 0, date: 'd' } })).toBe(null)
+    expect(screenPriceBasis({ lastClose: { close: -4, date: 'd' } })).toBe(null)
+    expect(screenPriceBasis({ lastClose: null })).toBe(null)
+    expect(screenPriceBasis(null)).toBe(null)
+    expect(screenPriceBasis(undefined)).toBe(null)
   })
 })
 

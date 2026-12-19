@@ -60,6 +60,46 @@ import { getField } from './screen-fields'
 export type TriState = true | false | null
 
 /**
+ * The price a screen's expected-return fields divide by.
+ *
+ * Narrowly typed on purpose. This read was `market.lastClose?.price` for one
+ * commit — `LatestClose` carries `close`, not `price`, so it was `undefined`
+ * for every security and the whole research-intelligence category reported
+ * "insufficient data" for all 39. The typecheck did not stop it: the repo's
+ * error ratchet sat seven errors below its ceiling, so one more fitted
+ * underneath and the guard still said PASS.
+ *
+ * Keeping the shape explicit here means a wrong field name is a compile
+ * error in a file with no error budget to hide in, and the behaviour is
+ * covered by a test rather than by a number.
+ *
+ * Returns null for a missing, zero or negative close. A non-positive close
+ * is a bad cache row, not a price, and letting it through would produce an
+ * infinite or wildly wrong expected return rather than an honest blank.
+ */
+export function screenPriceBasis(
+  market: { lastClose?: { close: number; date: string } | null } | null | undefined,
+): number | null {
+  const close = market?.lastClose?.close
+  return typeof close === 'number' && Number.isFinite(close) && close > 0 ? close : null
+}
+
+/**
+ * Expected return against the screen's price basis.
+ *
+ * `null` when either side is missing, never 0. §20: a security without an
+ * internal price target does not have a 0% expected return.
+ */
+export function screenUpsidePct(
+  targetPrice: number | null | undefined,
+  basis: number | null,
+): number | null {
+  if (targetPrice == null || !Number.isFinite(targetPrice)) return null
+  if (basis == null) return null
+  return ((targetPrice - basis) / basis) * 100
+}
+
+/**
  * AND over three-valued inputs.
  *
  * An empty condition list is `true`: a screen with nothing in it matches

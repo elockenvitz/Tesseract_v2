@@ -30,7 +30,10 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { supabase } from '../../lib/supabase'
 import { assetAccess } from '../../lib/market-data/supabase-asset-source'
-import { evaluateCriteriaTri, countScreenResults } from '../../lib/lists/screen-evaluation'
+import {
+  evaluateCriteriaTri, countScreenResults,
+  screenPriceBasis, screenUpsidePct,
+} from '../../lib/lists/screen-evaluation'
 import type { ScreenCriteria } from '../../lib/lists/screen-types'
 import { useListPriceHistory } from './useListPriceHistory'
 import { useOrganizationOptional } from '../../contexts/OrganizationContext'
@@ -325,15 +328,9 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
     const cov = joined.coverageByAsset.get(a.id) ?? []
 
     const market = marketFor(a.symbol)
-    // A zero or negative close is not a price. Guarding here keeps a bad
-    // cache row out of every derived percentage below rather than letting it
-    // produce an infinite or wildly wrong expected return.
-    const close = market.lastClose?.price
-    const price = typeof close === 'number' && close > 0 ? close : null
+    const price = screenPriceBasis(market)
     const upsidePct = (targetPrice: number | undefined) =>
-      (targetPrice != null && price != null)
-        ? ((targetPrice - price) / price) * 100
-        : null
+      screenUpsidePct(targetPrice, price)
 
     return {
       ...a,
