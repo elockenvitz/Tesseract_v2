@@ -48,6 +48,7 @@
     "audit:conflict-targets": "node scripts/audit-conflict-targets.mjs",
     "audit:conflict-targets:selftest": "node scripts/audit-conflict-targets.mjs --self-test",
     "test:snapshot-totals": "echo \"Scratch cluster ONLY -- its first statement is 'drop schema public cascade'. Start a throwaway PostgreSQL and run: psql -h 127.0.0.1 -p 5599 -U postgres -f supabase/tests/holdings-snapshot-totals-derived.sql\"",
+    "test:sector-assertion": "echo \"Scratch cluster ONLY -- creates and drops schema sectortest. Start a throwaway PostgreSQL and run: psql -h 127.0.0.1 -U postgres -f supabase/tests/sector-correction-assertion.sql\"",
     "test:migration-gates": "node scripts/test-apply-migration-gates.mjs",
     "test:migration-price-basis": "node scripts/test-price-basis-migration.mjs",
     "test:migration-security-master": "node scripts/test-security-master-migration.mjs",
