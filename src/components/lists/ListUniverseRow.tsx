@@ -77,7 +77,11 @@ export function UniverseIndexHeader() {
   const cell = 'text-[9px] font-bold uppercase tracking-[0.14em] text-gray-400 dark:text-gray-600'
   return (
     <div className={clsx(UNIVERSE_GRID, 'px-3 pt-4 pb-2 border-b border-gray-900/[0.07] dark:border-white/[0.09]')}>
-      <span className={cell}>Universe</span>
+      {/* "List", matching the nav, the title, the New List button and the
+          empty state. The internal names here stay `Universe*` -- renaming
+          the component and its grid constant would touch every importer for
+          no reader-visible gain. */}
+      <span className={cell}>List</span>
       <span className={clsx(cell, 'text-right')}>Size</span>
       <span className={cell}>Access</span>
       <span className={clsx(cell, 'text-right')}>Activity</span>

@@ -23,6 +23,22 @@ import { inviteUrl } from '../../lib/invites'
 
 type Tab = 'members' | 'portfolios' | 'holdings' | 'engagement' | 'onboarding' | 'pilot'
 
+/**
+ * One row of `ops_client_portfolios`, matching the function's declared
+ * RETURNS TABLE exactly: `(id uuid, name text, is_active boolean, created_at
+ * timestamptz)`, read from pg_proc on 2026-12-19.
+ *
+ * Declared locally because the RPC's own declaration in types/database.ts
+ * does not reach the call site -- see the comment there. One typed boundary
+ * rather than the `any` this page already carries 23 of.
+ */
+type OpsPortfolioRow = {
+  id: string
+  name: string
+  is_active: boolean | null
+  created_at: string | null
+}
+
 export function OpsClientDetailPage() {
   const { orgId } = useParams<{ orgId: string }>()
   const navigate = useNavigate()
@@ -86,6 +102,8 @@ export function OpsClientDetailPage() {
 
   // App-native confirm modal state — replaces window.confirm.
   const [removePrompt, setRemovePrompt] = useState<{ userId: string; email: string } | null>(null)
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [inviteIsOrgAdmin, setInviteIsOrgAdmin] = useState(false)
 
   // Org details
   const { data: org } = useQuery({
@@ -167,17 +185,134 @@ export function OpsClientDetailPage() {
     onError: (err: any) => showError(err.message || 'Could not copy the invitation link'),
   })
 
+  /*
+   * Invite the FIRST member of a client organization.
+   *
+   * ── Why this control has to exist here ──────────────────────────────────
+   *
+   * `create_org_invite` already accepts any `p_organization_id` and
+   * authorizes on `can_invite_members()`, which is exactly
+   * `is_platform_admin()` -- its own comment reads "Early Access: invitation
+   * authority is platform-controlled. Org admin status is deliberately not
+   * consulted." The backend has always supported inviting into a client org.
+   *
+   * No client surface passed an arbitrary org id. The only other caller,
+   * OrgPeopleTab, passes `organization!.id` -- the operator's CURRENT org --
+   * and reaching a client org that way means `set_current_org`, which
+   * "checks that the CALLER is a member of p_org_id". A freshly provisioned
+   * org has no members, so the operator cannot join it to invite into it,
+   * and `morph_switch_org` needs an existing member to morph INTO. The
+   * result was a bootstrap deadlock: a provisioned client organization with
+   * zero members could not be given its first member through the product at
+   * all. Kestrel Asset Management sat at 0 memberships from 2026-12-12 for
+   * exactly this reason.
+   *
+   * So this passes `orgId` -- the client org being inspected -- and not the
+   * operator's current organization. That is the whole change. No new RPC, no
+   * new table, no change to invitation, email-matching or acceptance
+   * controls: `accept_org_invite` still requires the accepting user's
+   * CONFIRMED auth.users address to equal the invited address and still
+   * raises P0022 before disclosing the invitation's state.
+   *
+   * ── On the authorization gate ───────────────────────────────────────────
+   *
+   * Placing this inside /ops is NOT the control. `OpsGuard` calls
+   * `is_platform_admin()` and hides the route, which is presentation only --
+   * the same caveat `useCanInviteMembers` carries. The control is that
+   * `create_org_invite` raises P0042 for any caller who is not a platform
+   * admin, server-side, whatever the client sends. Proven by a runtime test
+   * rather than asserted: supabase/tests/ops-invite-authority.sql.
+   *
+   * Unlike OrgPeopleTab, which hardcodes `p_is_org_admin: false`, this can
+   * send the admin flag -- the first member of a client org is the person
+   * who will administer it, and there is no existing admin to promote them.
+   */
+  const createInviteM = useMutation({
+    mutationFn: async () => {
+      const email = inviteEmail.trim().toLowerCase()
+      if (!email) throw new Error('Enter an email address')
+      // `as never` for the same reason as ops_client_portfolios above, and it
+      // is the known degradation recorded as J.1 in the refinement backlog,
+      // not a shortcut taken here: the `Functions` block in types/database.ts
+      // types NO rpc call in this repository. The baseline already carries
+      // this exact TS2345 for set_message_pinned in MessagingSection and
+      // TradeIdeaDiscussion, which that block also claims to type. Declaring
+      // create_org_invite there would not fix it -- that was measured.
+      //
+      // The argument shape is pinned where it is actually executed instead:
+      // supabase/tests/ops-invite-authority.sql calls the function with these
+      // four parameters against the real signature, so a changed signature
+      // fails a test rather than passing a typecheck that was never running.
+      const { error } = await supabase.rpc('create_org_invite', {
+        p_organization_id: orgId!,
+        p_email: email,
+        p_is_org_admin: inviteIsOrgAdmin,
+        p_preassignments: null,
+      } as never)
+      if (error) throw error
+      // The RPC returns the invitation token. It is deliberately NOT returned
+      // from here or rendered: the token is the invitation secret, and the
+      // page already has one path for it -- "Copy link", which goes through
+      // get_org_invite_link() and writes straight to the clipboard.
+      return email
+    },
+    onSuccess: (email) => {
+      queryClient.invalidateQueries({ queryKey: ['ops-client-invites', orgId] })
+      queryClient.invalidateQueries({ queryKey: ['ops-client-members', orgId] })
+      setInviteEmail('')
+      setInviteIsOrgAdmin(false)
+      success('Invitation created', `Use "Copy link" to send it to ${email}.`)
+    },
+    // Typed rather than `any`, unlike the handlers above it. react-query
+    // types mutation errors as Error, so the cast those use buys nothing.
+    onError: (err: Error) => showError(err.message || 'Could not create the invitation'),
+  })
+
   // Portfolios
   const { data: portfolios = [] } = useQuery({
     queryKey: ['ops-client-portfolios', orgId],
     queryFn: async () => {
+      // Read through the platform-admin RPC, not through `portfolios` directly.
+      //
+      // A direct `.eq('organization_id', orgId)` is filtered by the caller's
+      // OWN RLS, and the SELECT policy on `portfolios` is
+      //
+      //   (organization_id = current_org_id() OR team_id IN (...current org's
+      //    teams...)) AND (status <> 'discarded' OR is_active_org_admin_...)
+      //
+      // with no `is_platform_admin()` disjunct. A platform operator's
+      // current_org_id() is their own firm, so this page rendered
+      // "Portfolios 0" for every client organization except the operator's
+      // own -- correct-looking when you inspect your own firm, blank when you
+      // inspect a client's. Measured 2026-12-16: Kestrel Asset Management
+      // holds one active portfolio and the page showed none.
+      //
+      // `portfolio_holdings_snapshots` and `portfolio_holdings_positions` do
+      // carry `OR is_platform_admin()` on their read policies, so they were
+      // never the broken half; the Holdings count read 0 because it is keyed
+      // off portfolio rows this query could not see.
+      //
+      // ops_client_portfolios is SECURITY DEFINER, raises 'Platform admin
+      // required' unless is_platform_admin(), raises on a NULL org, is
+      // EXECUTE-granted to `authenticated` and NOT to `anon`, and returns
+      // exactly these four columns. It is already deployed to staging AND
+      // production, so this needs no migration.
+      //
+      // `as never` on the args, and why it is not laziness. The RPC IS
+      // declared in src/types/database.ts, but that block does not type
+      // anything: the typecheck baseline already carries the same TS2345
+      // "not assignable to parameter of type 'undefined'" for
+      // set_message_pinned and mark_messages_read, which that block also
+      // claims to type. Every typed RPC call in this repository falls through
+      // to the untyped overload. Without the assertion this line adds two NEW
+      // ratchet diagnostics for a defect that predates it; with it, nothing
+      // is silently baselined. The argument shape is pinned by the suite
+      // instead -- supabase/tests/ops-client-read-path.sql exercises the real
+      // function, including its NULL guard.
       const { data, error } = await supabase
-        .from('portfolios')
-        .select('id, name, is_active, created_at')
-        .eq('organization_id', orgId!)
-        .order('name')
+        .rpc('ops_client_portfolios', { p_org_id: orgId! } as never)
       if (error) throw error
-      return data || []
+      return (data as unknown as OpsPortfolioRow[] | null) ?? []
     },
     enabled: !!orgId,
   })
@@ -402,9 +537,14 @@ export function OpsClientDetailPage() {
       const sizedArtifactSet = new Set<string>()      // actively edited sizing (not just the auto-seeded rec)
       const executedArtifactSet = new Set<string>()   // committed a trade → reached Trade Book
       const rationaleArtifactSet = new Set<string>()  // wrote a comment on a committed trade
+      // Same correction as the Portfolios query above: a direct read of
+      // `portfolios` is filtered by the operator's own RLS and returns nothing
+      // for a client organization, which silently emptied every artifact set
+      // below rather than erroring.
       const orgPortfolioIds = (
-        (await supabase.from('portfolios').select('id').eq('organization_id', orgId)).data ?? []
-      ).map((p: any) => p.id as string)
+        (await supabase.rpc('ops_client_portfolios', { p_org_id: orgId! } as never))
+          .data as unknown as OpsPortfolioRow[] | null ?? []
+      ).map((p) => p.id)
 
       if (orgPortfolioIds.length > 0) {
         const [variantRes, acceptedRes] = await Promise.all([
@@ -643,6 +783,64 @@ export function OpsClientDetailPage() {
       {/* Members */}
       {activeTab === 'members' && (
         <div className="space-y-4">
+          {/*
+            Deliberately OUTSIDE the `pendingInvites.length > 0` guard below.
+            The case this control exists for is an organization with no
+            members AND no invitations -- rendering it only alongside an
+            existing invite would reproduce the deadlock it is here to break.
+          */}
+          <div className="bg-white border border-gray-200 rounded-xl overflow-hidden dark:border-gray-700 dark:bg-gray-800">
+            <div className="px-4 md:px-5 py-3 border-b border-gray-200 flex flex-wrap items-center gap-x-2 gap-y-1 dark:border-gray-700">
+              <UserCheck className="w-3.5 h-3.5 text-gray-500" />
+              <span className="text-xs font-semibold text-gray-700 uppercase tracking-wide dark:text-gray-200">
+                Invite a member
+              </span>
+              <span className="text-[11px] text-gray-500 ml-1 dark:text-gray-400">
+                {members.length === 0
+                  ? '— this organization has no members yet'
+                  : `— ${org?.name ?? 'this organization'}`}
+              </span>
+            </div>
+            <form
+              className="px-4 md:px-5 py-3 flex flex-col gap-3 md:flex-row md:items-center"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!createInviteM.isPending) createInviteM.mutate()
+              }}
+            >
+              <input
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="name@firm.com"
+                aria-label="Email address to invite"
+                className="flex-1 min-w-0 px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-gray-700 dark:bg-gray-900 dark:text-white"
+              />
+              <label className="flex items-center gap-2 text-xs text-gray-600 flex-shrink-0 dark:text-gray-300">
+                <input
+                  type="checkbox"
+                  checked={inviteIsOrgAdmin}
+                  onChange={(e) => setInviteIsOrgAdmin(e.target.checked)}
+                  className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                Organization administrator
+              </label>
+              <button
+                type="submit"
+                disabled={createInviteM.isPending || !inviteEmail.trim()}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5 flex-shrink-0"
+              >
+                <Mail className="w-3 h-3" />
+                {createInviteM.isPending ? 'Creating...' : 'Create invitation'}
+              </button>
+            </form>
+            <p className="px-4 md:px-5 pb-3 text-[11px] text-gray-500 dark:text-gray-400">
+              No email is sent. The invitation appears below with a "Copy link"
+              action, and only the person signing in with this exact address can
+              accept it.
+            </p>
+          </div>
           {pendingInvites.length > 0 && (
             <div className="bg-amber-50/60 border border-amber-200 rounded-xl overflow-hidden">
               <div className="px-4 md:px-5 py-3 border-b border-amber-200 flex flex-wrap items-center gap-x-2 gap-y-1">

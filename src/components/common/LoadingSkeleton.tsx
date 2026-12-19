@@ -5,7 +5,6 @@
  * Improves perceived performance and provides visual feedback.
  */
 
-import React from 'react'
 
 interface SkeletonProps {
   className?: string

@@ -12,12 +12,40 @@
 
 import type { ScreenFieldType, ScreenOperator } from './screen-types'
 
+/**
+ * How much of the universe this field can actually answer for.
+ *
+ * This is metadata about the DATA, not about the code. A field whose column
+ * exists but is empty still screens — it just returns "insufficient data"
+ * for every security, which reads to a user as a broken screen unless the
+ * picker says so up front. §16 of the screening brief forbids exposing a
+ * field as functional when it cannot evaluate actual securities, so the
+ * picker filters and labels on this.
+ *
+ *   available    — populated for substantially the whole universe
+ *   partial      — genuinely populated, genuinely incomplete; the
+ *                  insufficient-data bucket is the point, not a fault
+ *   unpopulated  — the column exists and no security carries a value
+ *   requires-data— needs a financial-data source the app does not have
+ */
+export type FieldAvailability = 'available' | 'partial' | 'unpopulated' | 'requires-data'
+
 export interface ScreenableField {
   key: string
   label: string
   type: ScreenFieldType
   /** Operators allowed for this field, in display order. */
   operators: ScreenOperator[]
+  /** Defaults to 'available' when unstated. */
+  availability?: FieldAvailability
+  /** The authoritative table or derivation this field reads. */
+  source?: string
+  /** Shown beside the field when availability is not 'available'. */
+  availabilityNote?: string
+  /** Display unit, for the picker and the criteria chips. */
+  unit?: string
+  /** Grouping in the field selector. */
+  category?: string
   /** For enum types: the fixed option list. Omitted for free-form text. */
   options?: Array<{ value: string; label: string }>
   /**
@@ -46,7 +74,15 @@ export const SCREENABLE_FIELDS: ScreenableField[] = [
 
   // ── Classification ──────────────────────────────────────────
   { key: 'sector',        label: 'Sector',        type: 'text', operators: TEXT_OPS, getValue: a => a?.sector ?? null },
-  { key: 'industry',      label: 'Industry',      type: 'text', operators: TEXT_OPS, getValue: a => a?.industry ?? null },
+  // 2 of 39 securities carry an industry (staging, 2026-12-18). It screens,
+  // but 37 of them land in insufficient-data, so the picker warns first.
+  {
+    key: 'industry', label: 'Industry', type: 'text', operators: TEXT_OPS,
+    category: 'Security classification', availability: 'partial',
+    source: 'assets.industry',
+    availabilityNote: 'Recorded for a small minority of securities.',
+    getValue: a => a?.industry ?? null,
+  },
   { key: 'country',       label: 'Country',       type: 'text', operators: TEXT_OPS, getValue: a => a?.country ?? null },
   { key: 'exchange',      label: 'Exchange',      type: 'text', operators: TEXT_OPS, getValue: a => a?.exchange ?? null },
   {
@@ -79,8 +115,84 @@ export const SCREENABLE_FIELDS: ScreenableField[] = [
   },
 
   // ── Market data ─────────────────────────────────────────────
-  { key: 'current_price', label: 'Price',         type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?.current_price) },
-  { key: 'market_cap',    label: 'Market cap',    type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?.market_cap) },
+  //
+  // `assets.current_price` and `assets.market_cap` are both EMPTY: 0 of the
+  // 39 registered securities carry a value in either column (measured on
+  // staging, 2026-12-18). They stay in the registry so a saved screen naming
+  // them still loads and still reads as unevaluable rather than vanishing,
+  // but they are marked unpopulated so the field picker does not offer them
+  // as working filters. `last_close` below is the field that answers.
+  {
+    key: 'current_price', label: 'Price (assets.current_price)', type: 'number',
+    operators: NUMBER_OPS, category: 'Market & performance',
+    availability: 'unpopulated', source: 'assets.current_price', unit: '$',
+    availabilityNote: 'Not populated for any security. Use Last close.',
+    getValue: a => parseNumeric(a?.current_price),
+  },
+  {
+    key: 'market_cap', label: 'Market cap', type: 'number',
+    operators: NUMBER_OPS, category: 'Market & performance',
+    availability: 'unpopulated', source: 'assets.market_cap', unit: '$',
+    availabilityNote: 'Not populated for any security. Requires a fundamentals source.',
+    getValue: a => parseNumeric(a?.market_cap),
+  },
+
+  // Derived in useScreenResults from `price_history_cache` — the same table
+  // the List row's Market column and the inspector chart read, so a screen
+  // cannot disagree with the row it renders. These are DAILY CLOSES, not
+  // intraday quotes.
+  {
+    key: 'last_close', label: 'Last close', type: 'number',
+    operators: NUMBER_OPS, category: 'Market & performance',
+    availability: 'available', source: 'price_history_cache.close', unit: '$',
+    getValue: a => parseNumeric(a?._lastClose),
+  },
+  /*
+   * The two SERIES fields, and the only ones still bounded by a read
+   * budget. A 1M or 6M return needs a close from ~30 or ~180 days back as
+   * well as today's, so they come from `useListPriceHistory`, which
+   * fetches ~130 closes per name and covers 48 names. Past that they are
+   * null — insufficient data, never a zero return.
+   *
+   * Everything else priced on this surface now comes from
+   * `useLatestCloses`, which covers the whole universe.
+   */
+  {
+    key: 'return_1m', label: '1M return', type: 'number',
+    operators: NUMBER_OPS, category: 'Market & performance',
+    availability: 'partial', source: 'price_history_cache.close', unit: '%',
+    availabilityNote: 'Needs a price series; evaluated for the first 48 securities read.',
+    getValue: a => parseNumeric(a?._return1M),
+  },
+  {
+    key: 'return_6m', label: '6M return', type: 'number',
+    operators: NUMBER_OPS, category: 'Market & performance',
+    availability: 'partial', source: 'price_history_cache.close', unit: '%',
+    availabilityNote: 'Needs a price series; evaluated for the first 48 securities read.',
+    getValue: a => parseNumeric(a?._return6M),
+  },
+  {
+    key: 'price_age_days', label: 'Price age', type: 'number',
+    operators: NUMBER_OPS, category: 'Market & performance',
+    availability: 'available', source: 'price_history_cache.date', unit: 'days',
+    getValue: a => parseNumeric(a?._priceAgeDays),
+  },
+  {
+    key: 'has_price_history', label: 'Price history on file', type: 'text',
+    operators: ['is_empty', 'is_not_empty'], category: 'Market & performance',
+    availability: 'available', source: 'price_history_cache',
+    /*
+     * This used to read "empty also when the security fell outside the
+     * read budget" — which made the field unusable, because the reader
+     * could not tell a security the firm has never priced from one the
+     * page simply had not fetched. The whole-universe read removed the
+     * second case: empty now means the cache holds no recent close. On
+     * production that is ~696 of 912 assets, which have never been
+     * ingested.
+     */
+    availabilityNote: 'Empty when the cache holds no recent close for the security.',
+    getValue: a => a?._priceCovered ?? null,
+  },
 
   // ── Research content (presence is the useful dimension) ─────
   { key: 'thesis',          label: 'Thesis',           type: 'text', operators: TEXT_OPS, getValue: a => a?.thesis ?? null },
@@ -103,9 +215,35 @@ export const SCREENABLE_FIELDS: ScreenableField[] = [
   { key: 'base_target_price', label: 'Base target ($)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._baseTargetPrice) },
   { key: 'bull_target_price', label: 'Bull target ($)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bullTargetPrice) },
   { key: 'bear_target_price', label: 'Bear target ($)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bearTargetPrice) },
-  { key: 'base_upside_pct',   label: 'Base upside (%)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._baseUpsidePct) },
-  { key: 'bull_upside_pct',   label: 'Bull upside (%)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bullUpsidePct) },
-  { key: 'bear_upside_pct',   label: 'Bear upside (%)',     type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bearUpsidePct) },
+  /*
+   * ── These are SCENARIO implied returns, not expected return ──────────
+   *
+   * Each is one analyst price target for one scenario, over the latest
+   * daily close: (target − close) / close. That is not a
+   * probability-weighted expected value, and it is not a firm-established
+   * expected return — neither of which this surface computes, and neither
+   * of which may be implied by a label here. The labels name the scenario
+   * for exactly that reason, and the notes say what the figure is so a
+   * reader cannot mistake "Base upside" for "what we expect to make".
+   */
+  {
+    key: 'base_upside_pct', label: 'Base upside (%)', unit: '%', category: 'Research & conviction',
+    type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._baseUpsidePct),
+    source: 'analyst_price_targets (base) ÷ price_history_cache close',
+    availabilityNote: 'Base-case target over the latest close. Not a probability-weighted expected return.',
+  },
+  {
+    key: 'bull_upside_pct', label: 'Bull upside (%)', unit: '%', category: 'Research & conviction',
+    type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bullUpsidePct),
+    source: 'analyst_price_targets (bull) ÷ price_history_cache close',
+    availabilityNote: 'Bull-case target over the latest close. Not a probability-weighted expected return.',
+  },
+  {
+    key: 'bear_upside_pct', label: 'Bear upside (%)', unit: '%', category: 'Research & conviction',
+    type: 'number', operators: NUMBER_OPS, getValue: a => parseNumeric(a?._bearUpsidePct),
+    source: 'analyst_price_targets (bear) ÷ price_history_cache close',
+    availabilityNote: 'Bear-case target over the latest close. Not a probability-weighted expected return.',
+  },
 
   // ── Coverage ────────────────────────────────────────────────
   { key: 'has_coverage',   label: 'Has coverage',   type: 'text',   operators: ['is_empty', 'is_not_empty'], getValue: a => a?._hasCoverage ?? null },
@@ -117,6 +255,27 @@ export const FIELDS_BY_KEY = new Map(SCREENABLE_FIELDS.map(f => [f.key, f]))
 
 export function getField(key: string): ScreenableField | undefined {
   return FIELDS_BY_KEY.get(key)
+}
+
+/** Unstated availability means the field is populated. */
+export function fieldAvailability(f: ScreenableField): FieldAvailability {
+  return f.availability ?? 'available'
+}
+
+/**
+ * The fields the picker offers as working filters.
+ *
+ * `unpopulated` and `requires-data` fields are excluded: offering a filter
+ * that cannot answer for a single security is the misleading-registry case
+ * §16 rules out. They remain in SCREENABLE_FIELDS so a screen saved before
+ * this build still loads and reads as unevaluable rather than silently
+ * dropping its condition.
+ */
+export function selectableFields(): ScreenableField[] {
+  return SCREENABLE_FIELDS.filter(f => {
+    const a = fieldAvailability(f)
+    return a === 'available' || a === 'partial'
+  })
 }
 
 // ── Human labels for operators ────────────────────────────────

@@ -24,15 +24,17 @@ import {
 import {
   LIST_EXPANSION_ENTRY_COLUMNS, expandedRowHeightFor, modeForEntryColumn,
 } from './listRowModes'
+import { readWorkingContext, writeWorkingContext } from '../../lib/lists/working-context'
 import { useListRowSignals } from '../../hooks/lists/useListRowSignals'
 import { useListPriceHistory } from '../../hooks/lists/useListPriceHistory'
 import {
-  LIST_VIEWS, DEFAULT_LIST_VIEW, presetFor, storageKeyFor,
+  LIST_VIEWS, DEFAULT_LIST_VIEW, presetFor, forcedHiddenFor, storageKeyFor,
   LIST_COLUMN_PRESET_VERSION, type ListView,
 } from './listViewPresets'
 import type { ListPermissions } from '../../hooks/lists/useListPermissions'
 // Scoped under `.lists-surface` below — see the file header for why the table's
 // visual language is overridden here rather than globally or by forking it.
+import { openAsset, type AssetFocus } from '../../lib/desktop-asset'
 import './lists-surface.css'
 
 interface ListTableViewProps {
@@ -54,6 +56,21 @@ interface ListTableViewProps {
   onBulkAction?: (assetIds: string[]) => void
   bulkActionLabel?: string
   bulkActionIcon?: React.ReactNode
+  /*
+   * Bulk actions beyond the destructive one.
+   *
+   * A pass-through, added because All Assets needs "Copy to list…" on a
+   * selection while granting no write verb over the universe itself. The
+   * two are independent: copying writes to the DESTINATION list, so a
+   * surface the reader cannot edit can still be a surface they select
+   * from. Without this the selection was decorative there.
+   */
+  extraBulkActions?: Array<{
+    key: string
+    label: string
+    icon?: React.ReactNode
+    onClick: (assetIds: string[]) => void
+  }>
   onRemoveFromList?: (rowId: string) => void
   canRemoveRow?: (rowId: string) => boolean
   onUpdateListNote?: (rowId: string, note: string) => void
@@ -136,7 +153,19 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
       <div
         role="tablist"
         aria-label="List view"
-        className="inline-flex gap-[2px] rounded-lg bg-gray-900/[0.055] p-[2.5px] dark:bg-black/30"
+        /*
+         * Three working modes, not three display settings.
+         *
+         * The feedback was that these read as a small toggle. They were:
+         * 12px/9.5px type in a 3px-tall pill, the same chrome a density
+         * picker gets. But the mode decides what every column in the table
+         * MEANS -- Monitor shows what moved, Research what we think, Decide
+         * what is owed -- so it is the most consequential control on the
+         * surface and should look like it. Larger target, larger type, a
+         * real card for the active one. Still a segmented control, so the
+         * three stay visibly alternatives rather than becoming a nav.
+         */
+        className="inline-flex gap-[3px] rounded-[9px] bg-gray-900/[0.055] p-[3px] dark:bg-black/30"
         onKeyDown={e => {
           if (e.key === 'ArrowRight') { e.preventDefault(); move(1) }
           if (e.key === 'ArrowLeft') { e.preventDefault(); move(-1) }
@@ -149,22 +178,34 @@ export function ListViewSwitch({ view, onChange }: { view: ListView; onChange: (
               key={v.id}
               role="tab"
               aria-selected={on}
+              /* Named explicitly. The two spans concatenate to "Monitorwhat
+                 moved" with no separator, which is what a screen reader
+                 announces for the surface's primary control. */
+              aria-label={`${v.label} — ${v.hint}`}
               // Only the active tab is in the tab order; the arrows move
               // between them. That is the tablist contract, and it stops a
               // three-stop detour on the way to the table.
               tabIndex={on ? 0 : -1}
               onClick={() => onChange(v.id)}
               className={clsx(
-                'rounded-md px-3.5 py-[5px] text-left leading-tight transition-colors duration-100',
+                'rounded-[7px] px-3.5 py-[6px] text-left leading-[1.2] transition-colors duration-100',
+                /*
+                 * The selected mode carries COLOUR, not just a lighter
+                 * background. A white pill on a grey track is a weak signal
+                 * for the control that decides what every column means, and
+                 * at a glance across the room it reads as "nothing is
+                 * selected". The ring holds the pill's edge against the
+                 * track so the shape stays legible in dark mode too.
+                 */
                 on
-                  ? 'bg-white text-gray-900 shadow-[0_1px_2px_rgba(15,23,42,0.12)] dark:bg-gray-700 dark:text-white'
+                  ? 'bg-white text-blue-700 ring-1 ring-blue-600/20 shadow-[0_1px_3px_rgba(15,23,42,0.14)] dark:bg-gray-700 dark:text-blue-300 dark:ring-blue-400/25'
                   : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100',
               )}
             >
-              <span className="block text-[12px] font-semibold tracking-[-0.005em]">{v.label}</span>
+              <span className="block text-[13px] font-semibold tracking-[-0.01em]">{v.label}</span>
               <span className={clsx(
-                'block text-[9.5px]',
-                on ? 'text-gray-500 dark:text-gray-400' : 'text-gray-400 dark:text-gray-500',
+                'block text-[10px] leading-[1.3]',
+                on ? 'text-blue-600/80 dark:text-blue-300/70' : 'text-gray-400 dark:text-gray-500',
               )}>{v.hint}</span>
             </button>
           )
@@ -215,6 +256,8 @@ export function ListTableView({
   const view = controlledView ?? ownView
   const setView = onViewChange ?? setOwnView
   const viewPreset = useMemo(() => presetFor(view), [view])
+  /* What this view refuses to show, so a stored layout cannot bring it back. */
+  const viewForcedHidden = useMemo(() => forcedHiddenFor(view), [view])
 
   // Per-row edit gate — mirrors canEditItemNotes for list-scoped fields.
   // In collaborative lists, only the contributor can edit their row; in
@@ -271,6 +314,64 @@ export function ListTableView({
    */
   const [modeOverride, setModeOverride] =
     React.useState<{ rowId: string; value: ModeOverride | null } | null>(null)
+
+  /*
+   * ── Where the reader was, kept for the walk to the Asset Page and back ──
+   *
+   * Opening a security's Asset Page unmounts the list tab, and `expandedRowId`
+   * is local state inside `AssetTableView`, so coming back put the reader on a
+   * closed table with no memory of what they had been reading. They then had
+   * to find the row again and reopen the same lens -- every time, for what is
+   * the most ordinary round trip on the surface.
+   *
+   * Stored in `sessionStorage`, not `localStorage` and not a store:
+   *
+   *  - sessionStorage, because this is where you were a moment ago, not a
+   *    preference. Coming back to Lists next week on a closed table is
+   *    correct; coming back thirty seconds later is not.
+   *  - keyed by list, because the row only means anything inside the list it
+   *    belongs to.
+   *  - not a global store, and nothing written into tab data: tab identity,
+   *    grouping and routing stay exactly as they are. This is one key the
+   *    workspace writes and reads itself, the same shape the column layout
+   *    already uses one level down.
+   *
+   * The mode rides along because a lens without its security is useless, and
+   * because the override is already stamped with the entry it was chosen
+   * against -- so a restore that disagrees with the entry is ignored by the
+   * existing rule rather than by a new one.
+   */
+  const restored = React.useMemo(() => readWorkingContext(listId), [listId])
+
+  /* Applied once. A later read must not reopen a row the reader just shut. */
+  const restoreApplied = React.useRef(false)
+  React.useEffect(() => {
+    if (restoreApplied.current || !restored?.assetId || !restored.mode) return
+    restoreApplied.current = true
+    setModeOverride({
+      rowId: restored.assetId,
+      value: { entry: restored.columnId ?? 'list_view', mode: restored.mode },
+    })
+  }, [restored])
+
+  /* So `rememberExpansion` can read the live mode without being rebuilt on
+     every override change, which would re-fire the table's report effect. */
+  const modeOverrideRef = React.useRef(modeOverride)
+  React.useEffect(() => { modeOverrideRef.current = modeOverride }, [modeOverride])
+
+  const rememberExpansion = React.useCallback(
+    (next: { assetId: string; columnId?: string } | null) => {
+      writeWorkingContext(listId, next && {
+        assetId: next.assetId,
+        columnId: next.columnId,
+        /* Read at write time rather than captured: the mode the reader is
+           looking at NOW, not the one in scope when the row opened. */
+        mode: modeOverrideRef.current?.value?.mode,
+      })
+    },
+    [listId],
+  )
+
 
   // Stable per `signalFor`, which is itself memoised on the batch — so the
   // table's filtered-list memo is not invalidated on every render.
@@ -379,7 +480,41 @@ export function ListTableView({
         // Already batched for the whole list — the expansion reuses the same
         // sparkline and weight rather than issuing its own.
         signal={signalFor(asset.id)}
-        onOpenAsset={onAssetSelect ? () => onAssetSelect(asset) : undefined}
+        /*
+         * ── The dead tab ────────────────────────────────────────────────
+         *
+         * This called `onAssetSelect(asset)` with the raw list row. On the
+         * desktop shell that lands in `handleSearchResult`, which expects a
+         * SEARCH RESULT -- `{ type: 'asset', data, id, title }` -- so
+         * `result.type` and `result.title` were both undefined, and the
+         * shell opened a tab with no type to render and no title to show.
+         * That is the blank tab "Open full case" produced: not a routing
+         * failure, a shape mismatch, which is why it failed silently and
+         * why a typecheck could not see it (`onAssetSelect` is `(asset:
+         * any) => void`).
+         *
+         * `openAsset` is the typed contract for exactly this and already
+         * dispatches what the shell listens for. It also carries the things
+         * a bare row could not:
+         *   · `focus`      -- which part of the page the button promised
+         *   · `portfolio*` -- the book this row is being read from
+         *   · `returnTo`   -- so the reader can come back to this list
+         *   · `origin`     -- provenance for the workspace and the AI
+         */
+        onOpenAsset={(focus?: AssetFocus) => {
+          const sig = signalFor(asset.id)
+          openAsset({
+            assetId: asset.id,
+            symbol: asset.symbol ?? null,
+            companyName: asset.company_name ?? null,
+            focus: focus ?? 'overview',
+            portfolioId: sig?.bookId ?? null,
+            portfolioName: sig?.bookName ?? null,
+            // The reader came from a list and should be able to get back.
+            returnTo: true,
+            origin: 'lists',
+          })
+        }}
         onCreateTradeIdea={onCreateTradeIdea}
         maximized={isMax}
         onToggleMaximize={() => setMaximizedRowId(cur => (cur === rowId ? null : rowId))}
@@ -489,6 +624,7 @@ export function ListTableView({
       extraColumns={extraColumns}
       columnPreset={viewPreset}
       columnPresetVersion={LIST_COLUMN_PRESET_VERSION}
+      columnForcedHidden={viewForcedHidden}
       /*
        * One saved layout per view, keyed through `storageKeyFor`.
        *
@@ -500,9 +636,17 @@ export function ListTableView({
       storageKey={storageKeyFor(storageKey, view)}
       expansionEntryColumns={LIST_EXPANSION_ENTRY_COLUMNS}
       // Arrived from an attention row on Lists home; see `focus` above.
+      /*
+       * An arriving intent wins; otherwise resume where the reader was.
+       * A click on Lists home is a fresh instruction and must not be
+       * overridden by a row they happened to be reading earlier.
+       */
       initialExpanded={focus?.assetId
         ? { assetId: focus.assetId, columnId: focus.columnId ?? undefined }
-        : undefined}
+        : restored?.assetId
+          ? { assetId: restored.assetId, columnId: restored.columnId }
+          : undefined}
+      onExpansionChange={rememberExpansion}
       /*
        * Sized so the table survives the inspector.
        *
@@ -530,6 +674,17 @@ export function ListTableView({
        * lead with one figure and a paragraph and need the least.
        */
       expandedRowHeightFor={expandedHeightFor}
+      /*
+       * The per-mode heights above are now a FLOOR, not a frame.
+       *
+       * They were both, and content that disagreed with them had nowhere to
+       * go: Research ran past its budget and was cut mid-paragraph with a
+       * blank gap after it, Position came in under and left the remainder as
+       * dead space before the next security. The row measures what it renders
+       * now, so a lens is as tall as it needs to be and `expandedHeightFor`
+       * only stops a thin one collapsing to a strip.
+       */
+      measureExpandedRows
       // The identity cell carries the company under the ticker, which the
       // shared heights were not sized for — at 44px the second line clipped.
       // `micro` keeps the default: it hides the company anyway.

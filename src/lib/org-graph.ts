@@ -126,7 +126,12 @@ export interface OrgGraph {
   /** Root-level node ids (parentId = null) */
   rootIds: string[]
   /** Overall health score (average of all non-leaf nodes, or 100 if empty) */
-  overallHealth: number
+  /**
+   * 0–100, higher = healthier. `null` when there is no structure to score,
+   * which is NOT the same as healthy — see the computation for why this is
+   * not 100 and not 0.
+   */
+  overallHealth: number | null
   /** Summary counts */
   totalNodes: number
   totalMembers: number       // unique users across all nodes
@@ -499,9 +504,27 @@ export function buildOrgGraph(input: BuildOrgGraphInput): OrgGraph {
     }
   }
 
+  /*
+   * ── An unscored structure is not a healthy one ─────────────────────────
+   *
+   * This used to fall back to 100 when there was nothing to score, so an
+   * organization with no nodes at all reported perfect governance health.
+   * That is how Brightwater staging showed 100% above a summary reading
+   * zero nodes, zero teams, zero members and zero portfolios, and it is
+   * actively misleading at exactly the moment it matters most: a brand-new
+   * organization during pilot onboarding sees a green 100% telling it there
+   * is nothing to set up.
+   *
+   * `null` means "no governance structure to score" and is deliberately not
+   * 0: zero reads as "measured, and broken", which is a different and
+   * equally wrong claim. Callers render the absence.
+   *
+   * The previous unit test asserted the 100, which is why this survived --
+   * the defect was indistinguishable from the contract.
+   */
   const overallHealth = healthScores.length > 0
     ? Math.round(healthScores.reduce((sum, s) => sum + s, 0) / healthScores.length)
-    : 100
+    : null
 
   return {
     nodes: graphNodes,

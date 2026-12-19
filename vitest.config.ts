@@ -35,7 +35,10 @@ const dirname = typeof __dirname !== 'undefined' ? __dirname : path.dirname(file
  * (`document is not defined`) rather than silently passing; a node test left
  * in jsdom is merely slow. There is no quiet-wrong outcome.
  */
-const DOM_HINT = /@testing-library|\brender\(|document\.|window\.|screen\.|HTMLElement|localStorage/;
+/* `sessionStorage` belongs here for the same reason `localStorage` does: a
+   test touching either needs jsdom, and routing it to the node project gives
+   it a ReferenceError rather than a store. */
+const DOM_HINT = /@testing-library|\brender\(|document\.|window\.|screen\.|HTMLElement|localStorage|sessionStorage/;
 
 /*
  * Files that need a DOM without ever saying so.
@@ -98,7 +101,28 @@ const NODE_TESTS = collectTests(SRC)
  * never collected -- a test the runner ignores is decoration, which is the
  * exact defect class this repo's standing rules name.
  */
-const TOOLING_TESTS = ['scripts/__tests__/**/*.test.mjs'];
+const TOOLING_TESTS = [
+  'scripts/__tests__/**/*.test.mjs',
+  /* Staging tooling keeps its tests beside the scripts they cover, so this
+     needs its own entry: the pattern above is anchored at `scripts/__tests__`
+     and does not reach `scripts/staging/__tests__`. Added when
+     org-allowlist.test.mjs reported "No test files found" -- the guard it
+     covers bypasses RLS, so a suite the runner ignores would have been the
+     worst possible place for this defect class to recur. */
+  'scripts/staging/__tests__/**/*.test.mjs',
+  /* Logo acquisition. Same anchoring problem a third time: the pattern above
+     reaches `scripts/staging`, not `scripts/logos`. The parser these tests
+     cover failed silently on all 25 securities because it knew one response
+     shape, so an unrun suite is exactly the wrong outcome here. */
+  'scripts/logos/__tests__/**/*.test.mjs',
+  /* Edge Function shared modules. Same reasoning again: `supabase/functions`
+     is outside `src`, so the `unit` project's `src/**` glob cannot see it,
+     and without this entry the suite would report "No test files found" and
+     exit 1 -- which reads like a tooling fault rather than an ungated
+     directory. The research-vocabulary drift gate lives here, and a gate the
+     runner never loads is the worst kind: it looks like coverage. */
+  'supabase/functions/**/__tests__/**/*.test.ts',
+];
 
 // More info at: https://storybook.js.org/docs/next/writing-tests/integrations/vitest-addon
 export default defineConfig({

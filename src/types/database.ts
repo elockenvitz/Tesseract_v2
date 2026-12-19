@@ -1111,6 +1111,45 @@ export interface Database {
         Returns: string
       }
       /**
+       * The Ops console's client portfolio read.
+       *
+       * ── READ THIS BEFORE TRUSTING ANY DECLARATION IN THIS BLOCK ─────────
+       *
+       * The comment above says these are "declared here so the calls are
+       * checked". That is not true today, and was measured on 2026-12-16:
+       * the typecheck baseline already contains TS2345 "not assignable to
+       * parameter of type 'undefined'" for `set_message_pinned` in
+       * MessagingSection (2) and TradeIdeaDiscussion (1), and three more in
+       * OpsClientDetailPage. Those are precisely the calls this block claims
+       * to type. Every one of them falls through to the untyped overload
+       * anyway, so the declarations are documentation, not enforcement.
+       *
+       * The likely cause is a `Database` shape that no longer satisfies what
+       * the installed supabase-js requires of a typed client, so the generic
+       * silently degrades. Diagnosing that is a separate piece of work and is
+       * NOT done here.
+       *
+       * So: this entry records the RPC's real contract, which is worth having
+       * written down. It does not make the call site safe, and the call site
+       * says so rather than implying a check that is not running.
+       *
+       * SECURITY DEFINER, raises 'Platform admin required' unless
+       * is_platform_admin(), and EXECUTE-granted to `authenticated` only.
+       * Already deployed to staging and production. This is the authorized
+       * substitute for a direct read of `portfolios`, whose SELECT policy has
+       * no is_platform_admin() disjunct and therefore returns nothing for any
+       * organization but the operator's own.
+       */
+      ops_client_portfolios: {
+        Args: { p_org_id: string }
+        Returns: {
+          id: string
+          name: string
+          is_active: boolean | null
+          created_at: string | null
+        }[]
+      }
+      /**
        * Organization provider API key custody. Declared here for the same
        * reason as the three above: an undeclared RPC falls through to an
        * overload whose Args is `undefined`, so a call that passes arguments

@@ -1,0 +1,586 @@
+# Request for apply-migration-staging.yml. One JSON object; comments ignored.
+#
+# A push to `staging` that CHANGES this file runs the workflow. An ordinary
+# push to staging does nothing, and every run is a reviewable diff of this
+# file.
+#
+# Fields:
+#   version              14-digit migration timestamp prefix. Exactly one
+#                        migration per run; there is no "apply everything"
+#                        mode, because the failure being prevented is a batch
+#                        nobody inspected.
+#   confirm_staging_ref  must equal the staging project ref. The workflow
+#                        refuses the production ref explicitly, and refuses it
+#                        again if it appears in the resolved connection URL.
+#   dry_run              true prints the pending inventory and the plan and
+#                        changes nothing. ALWAYS run true first and read that
+#                        output before flipping it.
+#   pooler_host          optional; defaults to the one approved host.
+#   pooler_port          optional; defaults to 5432. 6543 is transaction mode
+#                        and breaks DDL advisory locks, and is refused.
+#
+# ── Run log ─────────────────────────────────────────────────────────────────
+#
+# Keep one line per run, newest last, so this file is the history of what was
+# applied to staging and in what order.
+#
+# 2026-12-14  20261214000000  dry_run=true   first run of this workflow.
+#             Two purposes: prove the trigger fires at all (the previous
+#             workflow_dispatch version could not be invoked -- GitHub
+#             registers a dispatchable workflow only from the DEFAULT branch,
+#             and this file lives on staging), and read the pending inventory
+#             before anything is applied. The migration itself is the
+#             coverage_admin organization scope, already merged to staging and
+#             green on a disposable PostgreSQL 17 cluster, but never yet run
+#             against a real Postgres.
+#
+#             OUTCOME: the trigger fired, and the run died in 0s with "a
+#             workflow file issue" -- no job created, no logs. A shell comment
+#             inside a `run:` block contained an empty GitHub expression, which
+#             GitHub substitutes even in a comment and cannot parse. Fixed in
+#             the commit "Fix the staging migration workflow's startup failure,
+#             caused by its own comment", with two guard checks that catch it.
+#
+# 2026-12-14  20261214000000  dry_run=true   re-run after that fix. Same
+#             request, unchanged: read the pending inventory and the plan, and
+#             change nothing. Only this log differs, which is what makes the
+#             push fire the workflow again.
+#
+#             OUTCOME: the job ran. Nine steps passed, including the DB
+#             password check, every input guard, and the connection-target
+#             build. It failed at the first step that TALKS to the database:
+#               FATAL: (ENOTFOUND) tenant/user postgres.pdajkwtrrjcqnjsyvyqt
+#               not found
+#             The password was fine. The HOST was wrong: the approved host had
+#             been copied from production (aws-0) and staging is on aws-1. The
+#             pooler is region-sharded and refuses a project that is not on its
+#             shard with a message that reads like bad credentials.
+#
+# 2026-12-14  20261214000000  dry_run=true   third attempt, with staging's real
+#             pooler host, confirmed from the Supabase dashboard. Named
+#             explicitly in the request below rather than left to the default,
+#             so the value a run used is visible in the diff that fired it.
+#
+#             OUTCOME: the host was RIGHT -- the pooler found the tenant. It
+#             then failed at authentication:
+#               SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a
+#               string
+#             "must be a string" means ABSENT, not wrong, so host, port, user
+#             and route were all correct. The CLI does not apply
+#             SUPABASE_DB_PASSWORD to a --db-url connection. apply-migration.yml
+#             hit the identical wall against production on run 47873300019;
+#             its answer -- PGPASSWORD per step plus a 0600 .pgpass, neither in
+#             argv -- is now used here too.
+#
+# 2026-12-14  20261214000000  dry_run=true   fourth attempt, with the password
+#             actually reaching the client. Still changes nothing.
+#
+#             OUTCOME: SUCCEEDED. Connected to staging, printed the history,
+#             stopped without applying. Two things it taught us:
+#
+#             1. Staging's migration history is IN SYNC with this repository
+#                up to 20261212001000. Production's diverged by ~296, which is
+#                why `migration up` is forbidden there. On staging it is safe.
+#             2. THREE migrations are pending, not one: 20261214000000,
+#                20261214010000 and 20261214020000.
+#
+#             (2) exposed a false promise in the workflow itself. `migration
+#             up` has no "apply only this one" mode -- it applies the whole
+#             pending set. A request naming ONE version would have applied all
+#             three, and the verify step, which checked only the named
+#             version, would have reported success. Right about what it
+#             checked, wrong about what it did.
+#
+#             Hence expect_versions below: the request now declares the entire
+#             set, and a pending set differing in EITHER direction is refused.
+#
+# 2026-12-14  20261214000000 + the full set  dry_run=true   fifth attempt,
+#             proving the pending set matches what the request declares before
+#             anything is applied for real.
+#
+#             OUTCOME: REFUSED, and refusing was right -- but the reason
+#             corrected the design. It reported ~300 pending versions against
+#             the three declared.
+#
+#             Those ~300 are NOT unapplied DDL. Measured: 836 ledger rows
+#             against 379 migration files, with 306 tables already present.
+#             The ledger and the files disagree in BOTH directions. On
+#             staging, exactly as on production, A MISSING LEDGER ROW PROVES
+#             NOTHING -- the project's schema-drift note already said so.
+#
+#             My earlier claim that staging was "in sync up to 20261212001000"
+#             was WRONG: I read the last 22 lines of a 379-row table and
+#             generalised from the tail.
+#
+#             So `supabase migration up` was removed -- it would have re-run
+#             ~300 migrations against a schema that already has them, the
+#             exact incident this workflow exists to prevent. The named files
+#             are now applied directly with psql, single-transaction, and the
+#             ledger row written only after the DDL commits. The pending-set
+#             equality check became a one-directional check that every
+#             declared version is ABSENT from the ledger.
+#
+# 2026-12-14  the three security migrations  dry_run=true   sixth attempt,
+#             against the corrected design. Expected to PASS: the three
+#             declared versions are absent from the ledger, the ~300 other
+#             unrecorded versions are reported and ignored, and nothing is
+#             applied.
+#
+#             OUTCOME: PASSED. Run 49338207958.
+#               Pending per the CLI: 307 version(s)
+#               Declared by request: 20261214000000 20261214010000 20261214020000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-14  the three security migrations  dry_run=FALSE   THE REAL APPLY.
+#             Staging only. Each file runs in its own transaction with
+#             ON_ERROR_STOP, and its ledger row is written only after the DDL
+#             commits. The verify step then reads the history back and refuses
+#             to report success if any declared version is missing or if any
+#             version OUTSIDE the declared set became newly recorded.
+#
+#             Authorised for staging. Production is explicitly NOT authorised
+#             and is a different workflow (release-manifest.yml) with its own
+#             frozen manifest and required reviewers.
+#
+#             OUTCOME: SUCCEEDED. Run 49339721932, all 13 steps green. Verified
+#             independently afterwards: the three ledger rows exist, both new
+#             functions exist, zero unscoped coverage_admin policies survive,
+#             accepted_trades carries 4 policies and its trigger, and anon
+#             cannot SELECT team_access_requests.
+#
+# 2026-12-14  20261214030000  dry_run=true   the org-scoped coverage-admin
+#             authority migration, which corrects 20261214000000. That one
+#             scoped three policies to the caller and the SUBJECT sharing an
+#             organization; authority now resolves against the organization
+#             that OWNS the requested target.
+#
+#             Merged to staging in #584 and green on a disposable PostgreSQL 17
+#             cluster: 35 assertions, twelve weakenings each required to turn
+#             the suite red, and the rollback tested as a true inverse. Never
+#             yet run against a real Postgres, hence a dry run first.
+#
+#             ONE version this time, not three, and the set declares only it.
+#
+#             OUTCOME: PASSED. Run 49344940292.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261214030000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#             305 rather than the previous 307: three were applied on run
+#             49339721932, and this migration's own file is new.
+#
+# 2026-12-14  20261214030000  dry_run=FALSE   apply the org-scoped
+#             coverage-admin authority migration to staging.
+#
+#             EXPECT A VISIBLE BEHAVIOUR CHANGE. Coverage administration on
+#             staging goes to zero until authority is granted per organization
+#             through org_chart_node_members.is_coverage_admin. That is the
+#             intended posture: no grant is inferred from the global flag,
+#             because the audit log cannot establish attribution for the
+#             existing ones. The recovery is a grant, not a rollback.
+#
+#             Staging only. Production is NOT authorised.
+#
+# 2026-12-15  20261215000000  dry_run=true   the sector classification
+#             correction (#593, merged at cce2001c). Thirteen assets carried a
+#             wrong GICS sector -- Visa, Mastercard and Berkshire Hathaway as
+#             Consumer Staples; Procter & Gamble, Coca-Cola, Walmart and Costco
+#             as Consumer Discretionary -- so every portfolio sector breakdown
+#             was wrong by those weights. ACT AI found it unprompted.
+#
+#             It corrects BOTH stored copies. portfolio_holdings_positions is a
+#             base table with its own sector column and
+#             pro-forma-baseline-service.ts:160 reads it directly, so Trade
+#             Lab's sector exposure chart reads that copy rather than
+#             assets.sector. Correcting assets alone would have left Trade Lab
+#             showing Visa as a consumer staple while the Portfolio view showed
+#             it as a financial.
+#
+#             Proven on a disposable PostgreSQL 17.11 cluster, 22 checks, all
+#             green, including the abort-and-rollback paths. The snapshot
+#             verification was shown non-vacuous: with the snapshot UPDATE
+#             removed the migration refuses to commit with "ABORT: 7 snapshot
+#             position row(s) still hold a wrong sector".
+#
+#             Every update is guarded on the BEFORE value, so a row somebody
+#             else corrected is skipped and reported rather than overwritten,
+#             and the end state is verified in both tables rather than trusted
+#             from a row count. A second run is a no-op.
+#
+#             EXPECT A VISIBLE CHANGE. Communication Services appears as a
+#             sector for the first time in books holding GOOGL, META or NFLX,
+#             and Brightwater's Technology concentration drops from 45.72%. The
+#             concentration cards and ACT AI will say something different about
+#             the book; the new answer is the correct one. The one way a user
+#             could see this as a break -- a saved sector filter that stops
+#             matching -- was checked and retired: portfolio_universe_filters,
+#             asset_lists.screen_criteria and project_collections.filter_criteria
+#             all return 0 rows on staging AND production.
+#
+#             RLS: public.assets carries no organization_id (global reference
+#             data, the documented exception). portfolio_holdings_positions is
+#             tenant-scoped but only its sector column changes and no row is
+#             added, so no policy or grant moves.
+#
+#             Staging only. PRODUCTION IS NOT AUTHORISED -- the exact unapplied
+#             proposal is docs/production-sector-remediation.md, where the
+#             remediation is WIDER than this one (912 assets, a 335-row
+#             disagreement between the two copies, and a FICO trap).
+#
+#             OUTCOME: PASSED. Run 49456724981.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215000000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215000000  dry_run=FALSE   apply the sector correction to
+#             staging for real. Same request, same single version; only this
+#             log and the flag differ.
+#
+#             Authorised for staging. Production is NOT authorised and is a
+#             different workflow with its own frozen manifest.
+#
+# 2026-12-15  20261215120000  dry_run=true   the Brightwater decision link and
+#             approval price snapshots (#596, merged at 35ced7a5). This is DML
+#             on one organization's demo corpus, not DDL: no table, column,
+#             policy, grant or function changes.
+#
+#             WHAT IT FIXES. Outcomes shows a red CRITICAL banner reading
+#             "Trade matching problem: approved decisions have no matched
+#             trades" and "9 decisions unmatched after 30+ days", with twelve
+#             rows marked STALLED or UNMATCHED saying "Not executed, capital
+#             not deployed" and "No matching trade found". ALL TWELVE ARE
+#             FALSE. Measured on staging: all 16 of Brightwater's
+#             accepted_trades carry execution_status='complete',
+#             reconciliation_status='matched', a dated execution_completed_at
+#             and an executed_by. Those trades executed on exactly the dates
+#             the surface calls unexecuted.
+#
+#             TWO CAUSES, and the data side is this one. The seeder wrote only
+#             decision_request_id and left trade_queue_item_id NULL on all 16,
+#             while production's real approval path sets BOTH -- 56 of 56
+#             carry the direct link there. The hook keys committed trades on
+#             trade_queue_item_id, so every link missed. Part 1 fills the NULL
+#             link from the trade's own decision_request, and WARNS without
+#             overwriting where an existing link disagrees with its request.
+#
+#             Part 2 is a different gap: Brightwater has ZERO
+#             decision_price_snapshots of type 'approval', so
+#             move_since_decision_pct is null on all 16 and the Outcomes P&L
+#             column cannot be computed at all. It backfills one snapshot per
+#             approved decision, taking the newest price_history_cache close in
+#             the five days up to the approval date, stamped
+#             snapshot_at = approved_at and price_source = 'backfill'.
+#
+#             WHAT IT WILL NOT DO. It invents no price. A decision whose asset
+#             has no cached close in that window gets NO snapshot and is
+#             reported, not filled. Nor does it create execution evidence: the
+#             frontend half (#594) is what reads these trades as executed, and
+#             it still requires execution_status='complete' AND a dated
+#             execution_completed_at before it will call anything executed.
+#             Decided, committed and executed stay three different states.
+#
+#             SCOPE. Every statement is filtered to organization
+#             456942a9-d8d9-4ac7-abd2-6fc72a6c5a75. Proven on a disposable
+#             PostgreSQL 17.11 cluster: 7 cases, 20 checks, all green,
+#             including that a second organization's rows are untouched, that
+#             the approval-day close is taken rather than the trade-day close
+#             (AMZN 250.00 not 262.37; JPM 330.11 not 343.39), that a symbol
+#             with no closes is reported rather than invented, that a second
+#             run is a no-op, and that both abort paths fire BY NAME -- an
+#             undated snapshot and a price matching no cached close each abort
+#             and roll the link updates back.
+#
+#             RLS: no policy or grant moves. decision_price_snapshots keeps
+#             its SELECT and INSERT policies, both of which require
+#             user_is_portfolio_member on the parent decision's portfolio.
+#
+#             Staging only. Production is NOT authorised and does not need
+#             this: its 56 trades already carry the direct link.
+#
+#             OUTCOME: PASSED. Run 49547619244.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215120000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215120000  dry_run=FALSE   apply the Brightwater decision
+#             link and approval snapshots to staging for real. Same request,
+#             same single version; only this log and the flag differ.
+#
+#             EXPECT A VISIBLE CHANGE, but only once #594 is also deployed.
+#             This migration alone fills the link and the approval prices; the
+#             frontend half is what stops calling an executed trade unmatched.
+#             Applying this first is deliberate: the hook reads the link, so
+#             the data must be there before the code that looks for it.
+#
+#             Authorised for staging. Production is NOT authorised.
+#
+# 2026-12-15  20261215190000  dry_run=true   register_research_subject (#601,
+#             merged at afcfa4eb). DDL: one new SECURITY DEFINER function. No
+#             table, column, policy or grant on an existing object changes.
+#
+#             WHY. A real user could not raise a Trade Idea on ANT -- Anthropic,
+#             PBC Class A, listed on Nasdaq on 2026-11-19. Reproduced from the
+#             Brightwater PM seat: typing NVDA renders a row, typing ANT
+#             renders NOTHING, because the dropdown is `{results.length > 0 &&
+#             ...}`. That field is the only way to set asset_id and submit
+#             needs one.
+#
+#             The cause is not permissions and not provider coverage.
+#             REGISTRATION DOES NOT EXIST. Every asset search reads
+#             public.assets and stops; no path in src/ or in any Edge Function
+#             inserts into it. holdings-api and holdings-sftp-sync resolve
+#             symbols and warn on the unresolved; seed-pilot-data is the only
+#             writer. A security nobody seeded cannot be researched.
+#
+#             WHAT THE FUNCTION DOES. Derives the caller from auth.uid() and
+#             their org from current_org_id() and takes NEITHER from the
+#             client -- no organization_id, user_id or asset_id parameter
+#             exists. Validates ticker, name, currency, MIC and ISIN with named
+#             exceptions. Rate limits to ten new securities per user per 24
+#             hours, counted off the assets rows themselves. `on conflict
+#             (symbol) do nothing` then reads the row back, so two users
+#             registering ANT in the same second get one asset id and neither
+#             sees an error. REVOKEd from PUBLIC and anon, GRANTed to
+#             authenticated -- a new function in this project is born
+#             anon-executable.
+#
+#             WHAT IT WILL NOT DO. It writes NO price, sector, industry,
+#             country, market cap or classification a provider did not state.
+#             A row nothing verified is identity_source='user_provisional',
+#             lifecycle_status='unresolved', and the server OVERWRITES any
+#             provider name the caller claims, so a direct RPC call cannot
+#             label its own row verified.
+#
+#             EXPECT NO VISIBLE CHANGE FROM THIS MIGRATION ALONE, and no
+#             change at all to any existing row or surface: it adds a function
+#             nothing calls until the frontend is deployed. The frontend half
+#             is in the same #601 squash and reaches staging on the next
+#             Netlify build. Ordering does not matter here -- the UI without
+#             the function reports a failure to the user instead of
+#             registering, and the function without the UI has no caller --
+#             but the function first means the UI is never the broken half.
+#
+#             RLS: UNCHANGED. public.assets is global reference data, the
+#             documented CLAUDE.md section 5 exception -- RLS on, SELECT
+#             USING(true) to authenticated, writes gated on auth.uid() =
+#             created_by. The function inserts with created_by = auth.uid(),
+#             so a row it creates is governed by the policies that already
+#             govern every other row. Residual exposure is stated in the
+#             migration header: a provisional row is GLOBAL like every row in
+#             this table, so a ticker one firm registers is visible to the
+#             others. Two follow-ups are named there and neither is closed by
+#             this: the pre-existing client INSERT policy on assets, and
+#             assets_symbol_key being unique on bare symbol rather than
+#             (symbol, exchange).
+#
+#             ROLLBACK: DROP FUNCTION IF EXISTS
+#             public.register_research_subject(text, text, text, text, text,
+#             text, text, text); -- nothing depends on it.
+#
+#             Staging only. PRODUCTION IS NOT AUTHORISED. The affected user is
+#             on production and a narrowly scoped production release is
+#             prepared for approval separately.
+#
+#             OUTCOME: PASSED. Run 49680431680.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215190000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215190000  dry_run=FALSE   apply register_research_subject
+#             to staging for real. Same request, same single version; only
+#             this log and the flag differ.
+#
+#             Authorised for staging. Production is NOT authorised and is a
+#             different workflow with its own frozen manifest and required
+#             reviewers.
+#
+#             OUTCOME: SUCCEEDED, run 49680561704. Verified independently
+#             afterwards with one read: the function exists, prosecdef = true,
+#             search_path pinned to 'public, pg_temp', EXECUTE held by
+#             authenticated and service_role only -- anon CANNOT execute it --
+#             and one ledger row.
+#
+#             AND IT DID NOT WORK. Driving the real form from the PM seat
+#             returned "The security could not be added. Try again." and wrote
+#             nothing. `ON CONFLICT (symbol)` raises 42702 on every call:
+#             `RETURNS TABLE (... symbol text ...)` declares a PL/pgSQL
+#             variable of that name, so the conflict target is ambiguous. The
+#             function compiled cleanly and failed on every execution, and a
+#             successful apply proved only that it parsed. Fixed in #605.
+#
+# 2026-12-15  20261215200000  dry_run=true   the ambiguity fix (#605, merged at
+#             5c056b67). Replaces register_research_subject with the same
+#             signature, changing exactly two things: the conflict target names
+#             `assets_symbol_key` rather than the bare column, and
+#             `#variable_conflict use_column` removes the CLASS of the error --
+#             `created` and `conflict` are declared the same way and a future
+#             bare reference to either would fail identically.
+#
+#             PROVEN THIS TIME, which the original was not. The original was
+#             applied here without ever being run against a real Postgres,
+#             unlike every other migration in this log.
+#             scripts/test-register-research-subject.mjs now builds a
+#             disposable PostgreSQL 17 cluster, applies the ORIGINAL, and
+#             REPRODUCES the 42702 before applying the fix -- a run where the
+#             original does not fail is reported as a failure, because a
+#             fixture in which that query resolves is a fixture whose assets
+#             table has no `symbol` column. 13/13 with --inject, four
+#             weakenings each failing by name.
+#
+#             EXPECT A VISIBLE CHANGE: adding a missing security starts
+#             working. Nothing else moves.
+#
+#             RLS: UNCHANGED. CREATE OR REPLACE over the same signature, so the
+#             REVOKE/GRANT already applied still stand and none is re-issued.
+#             public.assets is global reference data, the documented CLAUDE.md
+#             section 5 exception, and no policy is touched.
+#
+#             Staging only. PRODUCTION IS NOT AUTHORISED.
+#
+#             OUTCOME: PASSED. Run 49688831070.
+#               Pending per the CLI: 305 version(s)
+#               Declared by request: 20261215200000
+#               Declared versions confirmed absent from the staging ledger.
+#               DRY RUN. Nothing was changed.
+#
+# 2026-12-15  20261215200000  dry_run=FALSE   apply the ambiguity fix to
+#             staging for real. Same request, same single version; only this
+#             log and the flag differ.
+#
+#             VERIFICATION IS NOT THE APPLY. The previous entry in this log
+#             applied cleanly, self-verified, and shipped a function that
+#             failed on every call. After this run the check is to drive the
+#             REAL form from the PM seat and then read the row back:
+#               select symbol, identity_source, lifecycle_status, current_price
+#                 from assets where symbol = 'ANT';
+#             Expect one row, user_provisional, unresolved, and a NULL price.
+#
+#             Authorised for staging. Production is NOT authorised.
+#
+# -- 2026-12-15: 20261215210000_close_assets_client_write_surface -------------
+#
+# DRY RUN FIRST, deliberately.
+#
+# This migration REVOKEs client INSERT/UPDATE/DELETE on `assets` and drops its
+# write policies. Staging currently has the write surface OPEN -- verified by
+# read: has_any_column_privilege('authenticated','public.assets','INSERT') is
+# true, three write policies exist, and assets_sector_not_blank is absent. The
+# ledger is at 20261215200000, so 210000 is the only pending version and
+# expect_versions names exactly it.
+#
+# Two defects in this migration were already caught by RUNNING its suite
+# against a disposable cluster rather than by reading it: a policy drop that
+# was a silent no-op against differently-named policies, and a blank-DEFAULT
+# fix applied to `sector` but not `industry`, which made the new CHECK reject
+# register_research_subject's OWN insert. A dry run here is the next
+# independent check, against a real Supabase instance carrying staging's
+# actual policy names.
+#
+# Staging only. Production is NOT authorised and is covered by
+# docs/security/ant-production-remediation-plan.md.
+#
+# DRY RUN RESULT (run 49713462783, success): the declared version was confirmed
+# ABSENT from the staging ledger and PENDING_SET resolved to exactly
+# 20261215210000, so only that one applies. "DRY RUN. Nothing was changed."
+#
+# BEFORE-STATE on staging, read immediately before this apply:
+#   has_any_column_privilege(authenticated, assets, INSERT/UPDATE) = true, true
+#   has_table_privilege(authenticated, assets, DELETE)             = true
+#   policies: "Users can create assets" (a), "Users can delete their own
+#             assets" (d), "Users can update their own assets" (w),
+#             "Users can read all assets" (r)
+#   assets_sector_not_blank: absent
+#   sector DEFAULT ''::text, industry DEFAULT NULL
+#   1 row with sector = '', 0 with industry = '', 39 rows total
+#
+# NOTE THE POLICY NAMES. They are NOT production's names. That is the whole
+# point of applying here first: the first draft of this migration dropped
+# policies BY NAME using production's spellings, and IF EXISTS turned the
+# mismatch into a silent success -- it applied green having dropped nothing.
+# The rewritten version discovers them by pol.polcmd, and staging is the only
+# real instance where that discovery can be tested against different names.
+#
+# EXPECTED AFTER: all three write policies gone, "Users can read all assets"
+# ALIVE (every org must still read the universe), the three privileges false,
+# assets_sector_not_blank present, 0 blank rows, and sector's DEFAULT dropped.
+
+# 2026-12-19  20261219150000 + 20261219151000  dry_run=true   investment-list
+#             tenant isolation and populated-list deletion integrity.
+#
+#             TWO versions in one run, deliberately. The apply step loops over
+#             expect_versions, and 20261219151000's cascade guard is only
+#             meaningful once 20261219150000 has decided who may delete a list
+#             at all. Lexicographic order on a 14-digit prefix is chronological
+#             order, so the loop applies them the right way round. Precedent:
+#             the three security migrations on 2026-12-14.
+#
+#             Also: every push to `staging` is a production-context build of
+#             the staging Netlify site (~15 credits) and the build-ignore
+#             script cannot skip it. This run and the dry_run=false run that
+#             follows are therefore ~30 credits between them. That is the
+#             reason this file declares both migrations rather than four runs.
+#
+#             EXPECTED AFTER (dry_run=false): is_active_member_of_org,
+#             users_share_active_org, user_is_active_member_of_org and
+#             list_org_gate present; asset_lists carrying four per-verb
+#             policies each ANDed with the gate; asset_list_collaborations'
+#             single ALL policy replaced by four; the
+#             asset_lists_block_org_reassignment trigger present;
+#             log_list_item_activity carrying both SET search_path and the
+#             cascade guard. List counts UNCHANGED -- neither migration
+#             inserts, updates or deletes a row.
+#
+# 2026-12-19  20261219150000 + 20261219151000  dry_run=FALSE  THE REAL APPLY.
+#             The dry run (run 50509797361) reported:
+#               Target: postgresql://postgres.pdajkwtrrjcqnjsyvyqt@
+#                       aws-1-us-east-1.pooler.supabase.com:5432/postgres
+#               Declared by request: 20261219150000 20261219151000
+#               Declared versions confirmed absent from the staging ledger.
+#               306 versions are 'pending' per the CLI -- only the declared
+#               set is applied, which is exactly why expect_versions exists.
+#               DRY RUN. Nothing was changed.
+#             Confirmed by read afterwards: 0 declared versions in the ledger,
+#             list_org_gate absent, asset_lists still 4 policies,
+#             asset_list_collaborations still 2.
+#
+#             Compatibility with the frontend ACTUALLY SERVING staging (the
+#             2026-12-16 build, index-G3WZJ5xf.js -- this push does not
+#             deploy a new one) was checked before flipping this:
+#               * every asset_list_items insert site sets added_by: user?.id,
+#                 so the new WITH CHECK pinning added_by = auth.uid() passes
+#               * neither the deployed build nor the candidate ever updates
+#                 asset_lists.organization_id, so the new org-reassignment
+#                 trigger cannot break either
+#               * the new policies only REMOVE cross-organization access,
+#                 which neither build legitimately uses
+#
+#             Staging policy NAMES were confirmed to match the spellings this
+#             migration drops, so no DROP POLICY silently no-ops the way the
+#             assets write-surface migration once did.
+
+#
+# 2026-12-19  20261219170000  dry_run=TRUE  then a second push flips it.
+#             Fixes the sibling of the defect 20261219151000 closed:
+#             log_list_collaborator_activity has no cascade guard, so
+#             deleting a SHARED list inserts a collaborator_removed row
+#             pointing at a list that no longer exists and the FK rolls the
+#             whole delete back. Found by the cleanup diagnostics -- every
+#             fixture that failed to delete had a collaboration, and
+#             "ZZ Screen To List Check" with 14 items deleted fine because
+#             the items path is already guarded.
+#
+#             20261219160000 is WITHDRAWN and is not in this request. It
+#             would have revoked UPDATE on users.user_type, which onboarding
+#             writes, and that column gates nothing.
+{
+  "version": "20261219170000",
+  "expect_versions": ["20261219170000"],
+  "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
+  "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
+  "pooler_port": "5432",
+  "dry_run": false
+}

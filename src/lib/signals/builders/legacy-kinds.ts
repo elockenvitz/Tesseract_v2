@@ -964,7 +964,34 @@ export function buildTargetHitCard(b: TargetBreach): CardResult {
     // The tape against the target it crossed. This is the one lens claim that
     // is entirely about a price path, and it had no picture of one.
     evidence: { kind: 'sparkline', data: { target: b.target } },
-    headline: `${b.symbol} has reached the target you set for it`,
+    /*
+     * The case is NAMED, and the view is not claimed as the reader's.
+     *
+     * This said "has reached the target you set for it". Three things were
+     * wrong with that on a real book, and the GOOGL card showed all three at
+     * once -- it rendered at $190 against a market of $269.72 while the
+     * author's own base case was $285 and unreached:
+     *
+     *   - "the target" implies there is one. There is a LADDER, and which
+     *     rung the price passed is the whole content of the signal. A reader
+     *     who holds Bear 190 / Base 285 / Bull 340 cannot act on "the
+     *     target".
+     *   - "you set" asserts the reader wrote it. `analyst_price_targets` is
+     *     keyed per analyst, and on this name two people hold official cases.
+     *     Telling a PM they set a number their colleague set is a provenance
+     *     claim the card cannot support.
+     *   - "has reached" is a congratulation. It must never attach to a
+     *     downside case -- see `isDownsideCase`, which now prevents that at
+     *     the source rather than in the wording.
+     *
+     * `ladderAuthors > 1` is said out loud rather than smoothed over: a card
+     * reporting one of several views must not read as the firm's position.
+     * It is a count, not a name, because resolving names costs a query on the
+     * dashboard's critical path.
+     */
+    headline: b.caseName
+      ? `${b.symbol} has passed its ${b.caseName} case${b.ladderAuthors > 1 ? ` — one of ${b.ladderAuthors} analysts' views` : ''}`
+      : `${b.symbol} has passed the case set for it`,
     /**
      * "Trades at", because `b.price` now IS a market observation.
      *
@@ -993,10 +1020,13 @@ export function buildTargetHitCard(b: TargetBreach): CardResult {
      * 2% or more — the carrying price's legitimate use is to say what the book
      * holds, which is a different statement from where the name trades.
      */
-    body: `${b.symbol} trades at $${b.price.toFixed(2)}${b.markAsOf ? ` as of ${b.markAsOf}` : ''} against a target of $${b.target.toFixed(2)}${b.heldIn.length ? `, held in ${b.heldIn.join(', ')}` : ''}.${b.bookMark != null && b.price > 0 && Math.abs(b.bookMark - b.price) / b.price >= 0.02 ? ` The book still carries it at $${b.bookMark.toFixed(2)}.` : ''} The thesis played out and nothing in the product says so. Either the target rises or the position is a hold with no stated upside, and both are decisions somebody has to make.`,
+    body: `${b.symbol} trades at $${b.price.toFixed(2)}${b.markAsOf ? ` as of ${b.markAsOf}` : ''} against ${b.caseName ? `a ${b.caseName} case of` : 'a target of'} $${b.target.toFixed(2)}${b.heldIn.length ? `, held in ${b.heldIn.join(', ')}` : ''}.${b.bookMark != null && b.price > 0 && Math.abs(b.bookMark - b.price) / b.price >= 0.02 ? ` The book still carries it at $${b.bookMark.toFixed(2)}.` : ''}${b.ladderAuthors > 1 ? ` ${b.ladderAuthors} analysts hold cases on this name and this is one of them, not the firm's position.` : ''} The thesis played out and nothing in the product says so. Either the case rises or the position is a hold with no stated upside, and both are decisions somebody has to make.`,
     metric: {
       value: `+${(b.overshootPct * 100).toFixed(0)}%`,
-      label: `Past a $${b.target.toFixed(0)} target`,
+      /* Which case, not "a target" -- the number is meaningless without it. */
+      label: b.caseName
+        ? `Past the $${b.target.toFixed(0)} ${b.caseName} case`
+        : `Past a $${b.target.toFixed(0)} case`,
       direction: 'good',
       source: 'holdings',
       asOf: b.asOf,

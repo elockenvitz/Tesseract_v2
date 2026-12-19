@@ -50,7 +50,24 @@ interface Props {
   className?: string
 }
 
-const money = (n: number) => '$' + Math.round(n).toLocaleString('en-US')
+/*
+ * Two decimals, matching the valuation ladder.
+ *
+ * This rounded to whole dollars, so the SAME expected value printed as "$160"
+ * in the strip and "$159.50" in the ladder below it, with an identical
+ * "+29.4%" beside each. Two different numbers for one figure invites the
+ * reader to work out which is real, and the answer -- that neither is wrong
+ * -- costs more attention than the rounding ever saved.
+ *
+ * Trailing zeros are dropped, so a clean $240 target does not become
+ * "$240.00" and the common case stays as short as it was.
+ */
+const money = (n: number) => {
+  const fixed = n.toLocaleString('en-US', {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  })
+  return '$' + fixed.replace(/\.00$/, '')
+}
 const signedPct = (n: number) => (n >= 0 ? '+' : '') + (n * 100).toFixed(1) + '%'
 
 function monthsSince(iso: string | null): number | null {
@@ -163,9 +180,84 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
   const myDiffers =
     !!myRating && !!topRating && myRating.rating_value !== topRating.value
 
-  // ── Target + implied upside (firm official target) ────────────────────────
+  /*
+   * ── Target + implied upside ───────────────────────────────────────────
+   *
+   * The sub-label used to read "firm target" whatever the number was. It is
+   * not always the firm's number: every asset in this book with an official
+   * target has several, because Bull, Base and Bear are each `is_official`.
+   * "firm target" under $NVDA's 240 told the reader the firm's view was the
+   * bull case at +94.1%, when the weighted view is 159.50.
+   *
+   * So the label now says what the number IS. The hook decides; this only
+   * renders the decision, because the two surfaces that publish this number
+   * must not each have their own opinion about what it means.
+   */
   const target = ws?.target ?? null
+  const basis = ws?.targetBasis ?? null
   const upside = target != null && price != null && price > 0 ? (target - price) / price : null
+  /*
+   * No branch says "firm target".
+   *
+   * Only a complete, weighted set of cases is the firm's established view, and
+   * that branch says so by naming the blend. A lone case is one analyst's
+   * target for one scenario; calling it the firm's is the original defect with
+   * a smaller denominator.
+   */
+  /*
+   * WHOSE cases, and whether anyone else is on the record.
+   *
+   * A number resolved from the current coverer's complete set is the current
+   * coverage case. It is NOT the firm's target -- `analyst_price_targets` has
+   * no column that expresses firm-level authority, so no honest surface can
+   * claim one. Saying "coverage" rather than "firm" is the whole distinction.
+   *
+   * `otherAuthors` exists because the contract preserves a previous or
+   * conflicting analyst's cases rather than deleting them, and preserving a
+   * row the reader never sees is the same as hiding it. On $AMZN and $GOOGL
+   * this is the line that says a second person published.
+   */
+  const authority = ws?.targetAuthority ?? null
+  const otherAuthors = Math.max(0, (ws?.targetAuthorCount ?? 0) - 1)
+  /*
+   * NAME them where the hook could read the names.
+   *
+   * "1 other analyst on record" tells a reader a disagreement exists and
+   * withholds who holds it, which is the least useful half of the fact: on
+   * $AMZN the other analyst is the PM, and whether the dissenting view is the
+   * PM's or a junior's changes what the reader does next.
+   *
+   * Falls back to the count when no name is readable -- a departed member's
+   * row is not visible under the current-org policy, and a count is still
+   * true. Two names are listed; beyond that the count reads better than a
+   * queue, and the full list is on the targets section the cell links to.
+   */
+  const otherAuthorNames = ws?.targetOtherAuthors ?? []
+  const otherAuthorLabel =
+    otherAuthorNames.length === 0
+      ? otherAuthors === 1
+        ? '1 other analyst on record'
+        : `${otherAuthors} other analysts on record`
+      : otherAuthorNames.length <= 2
+        ? `Also on record: ${otherAuthorNames.join(' and ')}`
+        : `Also on record: ${otherAuthorNames[0]} and ${otherAuthorNames.length - 1} others`
+  const whose = authority === 'current_coverage' ? 'coverage' : 'analyst'
+  /* How many cases two analysts are both official on. Reported, never
+     resolved here -- see useAssetWorkspace.targetOfficialConflicts. */
+  const officialConflictCount = (ws?.targetOfficialConflicts ?? []).length
+
+  const targetSub =
+    basis?.kind === 'probability_weighted'
+      ? `${whose} view, weighted across ${basis.caseCount} cases`
+      : basis?.kind === 'one_of_many'
+        ? `${basis.caseName ?? 'one case'} of ${basis.caseCount}, unweighted`
+        : basis?.kind === 'single'
+          ? `${basis.caseName ?? 'one case'} only, not weighted`
+          /* No basis means the hook could not say what the number is. The old
+             code fell through to "firm target" here, attributing an
+             unattributable figure to the whole firm. Nothing is the honest
+             sub-label, and the cell renders without one. */
+          : null
 
   // ── Exposure, attributed to a specific book ───────────────────────────────
   const positions = ws?.positions ?? []
@@ -236,8 +328,22 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
           </>
         ) : (
           <>
+            {/*
+             * "Not assigned", not "No rating yet".
+             *
+             * A rating is an EXPLICIT act. The absence of one says nothing
+             * about whether the desk has a view -- NVDA carries a written
+             * thesis, a three-case ladder and a synthesized firm verdict
+             * while this cell is empty. "No rating yet" invited the reading
+             * that nobody had looked at the name, which contradicted the
+             * research sitting inches below it.
+             *
+             * The cell is NOT filled in from research sentiment or from
+             * valuation upside. Those are different concepts and deriving one
+             * from another would manufacture a rating nobody assigned.
+             */}
             <div className={DASH_C}>—</div>
-            <div className={SUB_C}>No rating yet</div>
+            <div className={SUB_C}>Not assigned</div>
           </>
         )}
       </Cell>
@@ -254,7 +360,43 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
                 </span>
               )}
             </div>
-            <div className={SUB_C}>firm target</div>
+            {targetSub ? <div className={SUB_C}>{targetSub}</div> : null}
+            {/* Somebody else published against this name. Shown, not hidden:
+                the contract keeps a superseded or conflicting analyst's cases
+                precisely so a reader is told they exist. */}
+            {otherAuthors > 0 ? (
+              <div className={SUB_C} title={otherAuthorNames.join(', ') || undefined}>
+                {otherAuthorLabel}
+              </div>
+            ) : null}
+            {/*
+              The data contradicting ITSELF, which is not the same fact as the
+              line above and is why it gets its own line and an amber tone.
+
+              "Also on record" is ordinary: a colleague published a view.
+              This says two analysts are both flagged OFFICIAL on the same
+              case, so the number above was chosen by precedence from
+              contradictory inputs. The reader cannot infer that from an
+              author count, and until now nothing told them.
+
+              Amber, not red: the figure is not wrong, its provenance is
+              contested. Red would say the number is broken, which would be
+              its own false claim.
+            */}
+            {officialConflictCount > 0 ? (
+              <div
+                className="text-[11px] leading-tight text-amber-700 dark:text-amber-500"
+                title={
+                  'Two or more analysts are each marked official on the same case. '
+                  + 'The figure above follows coverage precedence; the competing '
+                  + 'case is listed in Price targets.'
+                }
+              >
+                {officialConflictCount === 1
+                  ? 'Contested: 2 analysts marked official on one case'
+                  : `Contested: 2+ analysts marked official on ${officialConflictCount} cases`}
+              </div>
+            ) : null}
           </>
         ) : (
           <>
@@ -324,8 +466,15 @@ export function AssetContextStrip({ assetId, symbol, spot, onJump, variant = 'de
             </div>
             {/* Evidence freshness is a SEPARATE fact from the case's age: an old
                 case with no newer research is still old, never "up to date". */}
+            {/* Both forms name what the count is measured SINCE. They ended
+                on a dangling "since", which left the reader to guess the
+                reference point of the only number in the cell -- and the
+                answer is not obvious, because the case's own age sits
+                directly above it and is measured from the same instant. */}
             <div className={SUB_C}>
-              {newSince > 0 ? `${newSince} new item${newSince > 1 ? 's' : ''} since` : 'no new research since'}
+              {newSince > 0
+                ? `${newSince} new item${newSince > 1 ? 's' : ''} since the case was written`
+                : 'nothing new since the case was written'}
             </div>
           </>
         ) : (

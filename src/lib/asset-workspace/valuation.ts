@@ -106,8 +106,32 @@ export interface ValuationInput {
   timeframe: string | null
 }
 
-/** Weights may miss 100 by this much and still count as a distribution. */
-export const PROBABILITY_SUM_TOLERANCE = 0.5
+/**
+ * Weights may miss 100 by this much and still count as a distribution.
+ *
+ * ── Standardised to 1 on 2026-12-16 (was 0.5) ────────────────────────────
+ *
+ * This module refused at 0.5 while every other valuation surface refused at
+ * 1: `lib/valuation/weighted-scenarios.ts` (Lists, the asset header),
+ * `supabase/functions/_shared/valuation-scenarios.ts` (ACT AI) and
+ * `lib/signals/scenario-state.ts` (the feed) all test
+ * `Math.abs(weightTotal - 100) > 1`. So a weight set summing to 100.7 earned
+ * an expected value from the assistant and a refusal from the Asset Page
+ * Overview, for the same asset, on the same rows.
+ *
+ * Measured before changing it, across 21 production author-ladders: 9 agreed
+ * distributions, 7 agreed refusals, 5 carrying a null weight, and ZERO in the
+ * 0.5-to-1.0 band. The divergence was latent, not live -- no asset was being
+ * reported inconsistently today. It is aligned anyway because the next weight
+ * set somebody types is not constrained by that measurement, and a tolerance
+ * that differs per surface is a defect waiting for its data.
+ *
+ * 1 is the predominant existing value, so this is a convergence on what three
+ * surfaces already do rather than a fourth opinion. It does NOT renormalise:
+ * a set that misses 100 by more than a point is still refused outright, with
+ * the reason named, and nothing is scaled to fit.
+ */
+export const PROBABILITY_SUM_TOLERANCE = 1
 
 /**
  * Horizons compare on normalised text.
@@ -159,12 +183,27 @@ export function buildValuation(
       impliedPct: impliedPctOf(r.price as number, spot),
     }))
     /* Price order, not scenario name. The ladder reads as a distribution, and
-       a name like "Uber Bull" has no place in a hand-written rank. */
-    .sort((a, b) => a.price - b.price)
+       a name like "Uber Bull" has no place in a hand-written rank.
 
+       DESCENDING: highest price first, so an ordinary ladder reads Bull,
+       Base, Bear. It was ascending, which put Bear first here while the
+       Research tab's price-target cards ran Bull first -- the same three
+       cases reading upward on one tab and downward on the next. Sorting by
+       price rather than by name keeps a custom scenario in its right place
+       on the rung regardless of what the analyst called it. */
+    .sort((a, b) => b.price - a.price)
+
+  /* Min/max rather than first/last. The previous form took `scenarios[0]` as
+     the low, which was true only while the sort ran ascending -- a silent
+     coupling between the display order and the range arithmetic, where
+     flipping one would have inverted the other with no test touching it.
+     This form cannot care which direction the sort runs. */
   const range =
     scenarios.length >= 2
-      ? { low: scenarios[0].price, high: scenarios[scenarios.length - 1].price }
+      ? {
+          low: Math.min(...scenarios.map(s => s.price)),
+          high: Math.max(...scenarios.map(s => s.price)),
+        }
       : null
 
   const weighted = scenarios.filter(s => s.probability != null)
@@ -183,8 +222,18 @@ export function buildValuation(
     0,
   )
   /* The shared horizon, in the analyst's own words rather than normalised --
-     the normalised form exists only to decide equality. */
-  const horizon = scenarios.find(s => normalizeHorizon(s.timeframe) != null)?.timeframe ?? null
+     the normalised form exists only to decide equality.
+
+     Read from the ANALYST'S input order, not the display order. Every rung
+     here shares one horizon (mixed ones are refused above as
+     `mixed_horizons`), so the only thing this choice decides is which raw
+     SPELLING is shown -- "12 Months" or " 12  months ". Taking it from the
+     sorted array made that spelling depend on the sort direction, which
+     flipping the ladder to descending duly changed. Input order has no such
+     coupling. */
+  const horizon = (input ?? [])
+    .find(r => r.price != null && Number.isFinite(r.price) && normalizeHorizon(r.timeframe) != null)
+    ?.timeframe ?? null
 
   return {
     scenarios,

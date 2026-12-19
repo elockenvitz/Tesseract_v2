@@ -18,6 +18,7 @@ import { RequirementWorkspace } from '../asset/work/RequirementWorkspace'
 import { StageOverview } from '../asset/work/StageOverview'
 import { PriorWorkPanel } from '../asset/work/PriorWorkPanel'
 import { supabase } from '../../lib/supabase'
+import { loadWorkflowStages } from '../../lib/asset-work/workflow-stages'
 import { useAuth } from '../../hooks/useAuth'
 import { useToastOptional } from '../common/toast-context'
 import { useOrganization } from '../../contexts/OrganizationContext'
@@ -375,60 +376,19 @@ export function InvestmentTimeline({
     return defaultStage?.checklist || []
   }
 
-  // Query to load workflow stages
+  /*
+   * Query to load workflow stages.
+   *
+   * The resolution order -- pinned template version, own rows, then the
+   * parent's rows for a run that has neither -- lives in
+   * `loadWorkflowStages` so it can be asserted against a fake client. It was
+   * inline here, which is why nothing caught that a run with a null
+   * `template_version_id` and no rows of its own resolved to no stages at
+   * all rather than to the parent that defines them.
+   */
   const { data: workflowStages } = useQuery({
     queryKey: ['workflow-stages', workflowId],
-    queryFn: async () => {
-      if (!workflowId) return []
-
-      // Check if this is a workflow branch (has parent_workflow_id) and verify it's active
-      const { data: workflow, error: workflowError } = await supabase
-        .from('workflows')
-        .select('template_version_id, parent_workflow_id, status, archived, deleted')
-        .eq('id', workflowId)
-        .single()
-
-      // Don't load stages for archived/ended/deleted workflows
-      if (workflowError || !workflow || workflow.archived || workflow.status === 'ended' || workflow.deleted) {
-        return []
-      }
-
-      // If it's a branch (has parent_workflow_id), get stages from template version
-      if (workflow?.parent_workflow_id && workflow?.template_version_id) {
-        const { data: templateVersion, error } = await supabase
-          .from('workflow_template_versions')
-          .select('stages')
-          .eq('id', workflow.template_version_id)
-          .single()
-
-        if (error) {
-          console.error('Error fetching template version stages:', error)
-          throw error
-        }
-
-        // Normalize template version stage format to match workflow_stages table format
-        const normalizedStages = (templateVersion.stages || []).map((stage: any) => ({
-          stage_key: stage.key || stage.stage_key,
-          stage_label: stage.name || stage.stage_label,
-          stage_description: stage.description || stage.stage_description,
-          stage_color: stage.color || stage.stage_color,
-          stage_icon: stage.icon || stage.stage_icon,
-          sort_order: stage.order_index || stage.sort_order,
-          checklist: stage.checklist || []
-        }))
-        return normalizedStages
-      }
-
-      // Otherwise, it's a template - get stages from workflow_stages table
-      const { data, error } = await supabase
-        .from('workflow_stages')
-        .select('*')
-        .eq('workflow_id', workflowId)
-        .order('sort_order')
-
-      if (error) throw error
-      return data || []
-    },
+    queryFn: () => loadWorkflowStages(supabase, workflowId),
     enabled: !!workflowId,
     ...WORK_QUERY_FRESHNESS,
   })
@@ -665,7 +625,9 @@ export function InvestmentTimeline({
 
     const stages = workflowStages.map(stage => ({
       id: stage.stage_key,
-      label: stage.stage_label,
+      // A stage with no label still has to be identifiable: fall back to the
+      // key rather than rendering an empty node.
+      label: stage.stage_label || stage.stage_key,
       description: stage.stage_description || '',
       checklist: getDefaultChecklistForStage(stage.stage_key)
     }))
@@ -1549,6 +1511,34 @@ export function InvestmentTimeline({
   if (hasNoProcess || (workflowStages && timelineStages.length === 0)) {
     return (
       <div className={`space-y-6 ${className}`}>
+        {/*
+          ── The way out, on the one screen that has no other ────────────
+
+          This branch used to return the card alone, and the card's own
+          words are "Pick another process above, or add stages to this
+          one." There was nothing above it. `headerSlot` is what holds the
+          return to the work overview AND the process switcher the sentence
+          names, and this early return was dropping both -- withholding the
+          exit precisely on the screen that is otherwise a dead end.
+
+          Found by clicking Resume on NVDA's Work tab as Emily Thompson.
+          The entire rendered surface was this card: no switcher, no back,
+          no menu, nothing to do but leave the asset. The instruction was
+          not merely unhelpful, it described a control that the same branch
+          had declined to draw.
+
+          Reached whenever a process has no `workflow_stages` rows, which
+          on staging is 7 of 12 workflows -- so this is the common path,
+          not a corner. Why those rows are missing is a data question and
+          is not answered here; a reader who lands on this screen should be
+          able to leave it either way.
+        */}
+        {(headerSlot || headerActions) && (
+          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="process-rail-row">
+            {headerSlot}
+            {headerActions && <div className="ml-auto flex-none">{headerActions}</div>}
+          </div>
+        )}
         <div className="bg-white border border-gray-200 rounded-lg p-12 dark:border-gray-700 dark:bg-gray-800">
           <div className="flex flex-col items-center justify-center text-center">
             <div className="w-16 h-16 rounded-full bg-gray-100 flex items-center justify-center mb-4 dark:bg-gray-800">

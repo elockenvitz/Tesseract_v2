@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { X, Target, MousePointer2 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useCaptureMode } from '../../contexts/CaptureContext'

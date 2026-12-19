@@ -43,6 +43,7 @@ import {
   resolvePlatformAccess,
   choosePlatformModel,
   estimateRequestCost,
+  presentReservationRefusal,
 } from "../_shared/platform-ai.ts";
 import { resolveOrgForRequest } from "../_shared/attribution-org.ts";
 import {
@@ -54,9 +55,18 @@ import {
 import { gradeTradesFromEvidence, PROOF_PHRASE } from "../_shared/execution-proof.ts";
 import { describeEmptyResponse } from "../_shared/empty-response.ts";
 import {
+  CASE_SECTIONS,
+  CASE_SECTION_KEYS,
+  resolveContributions,
+  sectionReadKeys,
+} from "../_shared/research-sections.ts";
+import {
   describeAssetPrice,
   hasPrice,
+  impliedUpside,
   loadAssetPrice,
+  loadAssetPricesBySymbol,
+  MAX_SYMBOLS_PRICED,
 } from "../_shared/asset-price-context.ts";
 import {
   type ToolStatus,
@@ -103,6 +113,8 @@ import {
   isRetrievableType,
   manifestLogLine,
 } from "../_shared/context-manifest.ts";
+import { weightedScenarioValue } from "../_shared/valuation-scenarios.ts";
+import { resolveValuationCases, authorNameOf } from "../_shared/valuation-cases.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -463,18 +475,25 @@ Deno.serve(async (req) => {
         if (reserveError) {
           console.error("ai-chat: reserve_platform_ai_budget failed:", reserveError.message);
         }
-        const exhausted = verdict?.reason === 'budget_exhausted';
+        /*
+         * Every refusal reason the RPC can return, named accurately.
+         *
+         * This was a `reason === 'budget_exhausted' ? A : B` ternary, so a
+         * firm that had used all 40 of its monthly REQUESTS while only $0.79
+         * into a $2.00 budget was told "AI features are not enabled for your
+         * organization" — sending an administrator after an entitlement
+         * problem that did not exist. The database already names which
+         * ceiling was hit; the mapping is in `_shared/platform-ai.ts` with
+         * the full reasoning and its own tests.
+         */
+        const refusal = presentReservationRefusal(verdict, { resolverFailed: !!reserveError });
         return new Response(
           JSON.stringify({
-            error: exhausted
-              ? `Your organization has reached its monthly AI budget ($${Number(verdict.budget_usd).toFixed(2)}). It resets on the 1st. Your administrator can request a higher limit.`
-              : "AI features are not enabled for your organization.",
-            code: exhausted ? 'org_budget_exceeded' : 'org_not_entitled',
-            details: exhausted
-              ? { kind: 'org_monthly_budget', used: Number(verdict.reserved_usd), limit: Number(verdict.budget_usd) }
-              : { kind: 'org_entitlement' },
+            error: refusal.message,
+            code: refusal.code,
+            details: refusal.details,
           }),
-          { status: exhausted ? 429 : 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          { status: refusal.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
       budgetReservation = { orgId: attribution.organizationId, estimate };
@@ -1264,10 +1283,82 @@ function normalizeVerbosity(value: unknown): Verbosity {
  * Clamped against the platform's max_tokens_per_request, never above it. The
  * old behaviour — 4096 for every request regardless of what was asked — is
  * why a "is this still a buy" question could come back as eight paragraphs.
+ *
+ * ── A ceiling is not a length, and that distinction is load-bearing ───────
+ *
+ * Measured on deployed staging, 2026-12-14, Brightwater, signed in. The
+ * pane's own first suggested prompt — "Summarize the recommendations waiting
+ * for a decision" — returned:
+ *
+ *     "I found 3 relevant records but ran out of room before writing the
+ *      answer. The sources below are what I retrieved."
+ *
+ * Retrieval was perfect: three PM rulings, right tickers, right dates, right
+ * waiting-days, rendered as citation objects under the sentence. Only the
+ * prose was missing. `stop_reason` was `max_tokens`, which is the one case
+ * `_shared/empty-response.ts` exists to report honestly.
+ *
+ * The question resolves to `brief`, so the ceiling was SEVEN HUNDRED tokens
+ * — and this function has never sent a `thinking` parameter, which on
+ * `claude-sonnet-5-5` does not mean thinking is off. It means ADAPTIVE. The
+ * API documentation is explicit about what follows: "Because thinking counts
+ * toward max_tokens, set it high enough to leave room for both the reasoning
+ * and the answer." Seven hundred tokens, shared between silent reasoning and
+ * an answer, on a turn that also carries tool results, is not enough room for
+ * both. It was never a length problem. It was a floor-versus-ceiling
+ * confusion: the number that was supposed to stop a rambling answer was
+ * stopping every answer.
+ *
+ * Proven by experiment rather than inference. The SAME question, reworded as
+ * "Walk me through the recommendations waiting for a decision" — which trips
+ * a DEEP_PATTERNS regex on the client and nothing else — came back complete,
+ * led with its judgment, named analysts and portfolios, marked its own
+ * inference as inference, and caught a real data defect unprompted. The model
+ * and the retrieval were never the problem.
+ *
+ * ── What this costs, measured rather than argued ─────────────────────────
+ *
+ * An earlier version of this comment claimed the change costs nothing, on
+ * the grounds that providers bill what is generated, that the directive
+ * rather than the ceiling decides length, and that the budget reservation
+ * estimates on `limits.maxTokensPerRequest` (4096) and never on this table.
+ * The last two are still true and the reservation really is unchanged. The
+ * conclusion was still wrong, and `ai_usage_log` on staging says so.
+ *
+ * Same question, same evening, differing only in the ceiling its phrasing
+ * routed it to:
+ *
+ *            ceiling   output tokens   cost      latency   result
+ *   brief      700         731        $0.0307     6.2s     NO ANSWER
+ *   deep      4096       2,299        $0.0467    19.7s     complete
+ *
+ * Two things follow, and both matter more than the original claim.
+ *
+ * The broken call was not cheap, it was WASTED. It generated 731 output
+ * tokens — straight through a 700 ceiling — and emitted no prose. All of it
+ * was adaptive thinking, billed and discarded. So the real comparison is not
+ * cheap versus expensive; it is $0.031 for nothing against $0.047 for an
+ * answer.
+ *
+ * And spend does rise. Not by the 3x those rows imply, because `brief` goes
+ * to 2,200 rather than 4,096 and should land near thinking plus ~150 tokens
+ * of prose. But it rises, and a comment that said otherwise would be the
+ * same mistake as the ratchet in `token-budget.test.ts` — reasoning about a
+ * permit while something else does the spending.
+ *
+ * Latency is the number to watch for a recorded demo: 19.7s is too slow, and
+ * nothing here addresses it. Both problems point at the same lever. 100% of
+ * the failed call's output was thinking, so an explicit `thinking` parameter
+ * is not an optimisation, it is the cost control — see the note below.
+ *
+ * If a future change sends an explicit `thinking` parameter, these numbers
+ * are the first thing to revisit — `between_tools` would make most of the
+ * reserve unnecessary on Sonnet 5.5, and nothing else on this model accepts
+ * being turned off.
  */
 const VERBOSITY_MAX_TOKENS: Record<Verbosity, number> = {
-  brief:    700,
-  standard: 1200,
+  brief:    2200,
+  standard: 3000,
   deep:     4096,
 };
 
@@ -1323,6 +1414,11 @@ Figures:
 - Write a change with its sign: +4.2%, -180bps. Write a level without one: 4.2%, 18.5x.
 - Keep the unit you were given. Do not convert, round further or rescale a figure from a record.
 - Never write a number that is not in a record or derivable from one in a stated step.
+- A probability-weighted value comes from the valuation_weighted field. Never compute one yourself: where that field carries a reason instead of a value, say which input is missing. Do not weight a subset of the cases, and do not present the bull case as the view.
+- WHOSE cases a valuation is, and what you may call it, come from case_resolution. Say "the current coverage case" when authority is current_coverage, and "<analyst>'s cases" when it is individual_analyst. NEVER call any valuation the firm's target, the firm's view, or an official firm number, whatever is_official says: is_official records who wrote a row, not who approved it, and this product holds no firm-level approval. Do not say a number is "the firm's" even to contrast it with an analyst's.
+- Where case_resolution.superseded_cases is not empty, another analyst is on the record, or the same analyst held an earlier version. Say so, with what they held, and attribute it. Do not fold their probabilities into the weighted value and do not present two people's cases as one framework. Equally, do not treat a superseded case as deleted or wrong -- it is a previous valuation, and the reader may want it.
+- Name the analyst. case_resolution.author_name is whose the cases are, and every entry in superseded_cases carries its own author_name. Use them: "David Mitchell's cases", "an earlier Bear from Emily Thompson". Where an author_name says the name is not readable, say that the author is no longer an active member of this organization rather than omitting the attribution or printing an id. Never show a user id to the reader.
+- Before saying a weight, target or input is not recorded, check the record you were given. A case carries its weight in probability_pct; telling the reader to go and ask a colleague for a figure the firm already holds is worse than saying nothing.
 - Write a company as its ticker in the form $AAPL so the reader can open it.
 
 Tables:
@@ -1496,6 +1592,8 @@ Never describe this as a permissions error or suggest the reader lacks access to
 
 get_idea_pipeline reports MATURITY. Its four stages (exploring, researching, developing, ready_to_recommend) say how well understood an idea is and nothing else. They do NOT say whether a recommendation was submitted, whether a PM ruled, or whether anything traded — that is get_pending_decisions and get_decisions. Never report a pipeline stage as a decision or as an outcome. "stored_stage" is the raw column and may hold an older vocabulary; quote "stage_label", not "stored_stage". Honour "finished_ideas_excluded" if the reader asks about completed work: those ideas exist, they are just not live.
 
+get_pending_decisions now carries a price for each recommendation. "current_price" is a SENTENCE, not a number: it states the figure, where it came from and how old it is, and you must carry that label when you quote it — "against the last close we have, five weeks old" rather than a bare figure. "implied_upside_pct" is already computed; quote it and do not recompute it from the two fields, because it is deliberately null where the comparison would be a guess (no price, no target, or a price from the undated legacy column). A null there means the gap cannot be stated, NOT that there is no gap — say which. If "prices_omitted_for" is present those symbols were not priced at all; say so rather than implying they have no price.
+
 get_pending_decisions is the narrowest-reaching tool you have: it sees only requests the reader raised or that sit on portfolios they are on the team of. An empty result there must be reported as "nothing awaiting a ruling that is visible to you". When "idea_visible" is false the recommendation is readable but the idea behind it is not, so describe the request and say its underlying idea is not visible rather than inventing its contents.
 
 get_decisions returns FOUR separate kinds of record and they must never be merged:
@@ -1539,6 +1637,7 @@ function truncate(s: string | null | undefined, n: number): string {
   if (s.length <= n) return s;
   return s.slice(0, n) + "…[truncated]";
 }
+
 
 /**
  * The total ceiling the document path never had.
@@ -1597,10 +1696,13 @@ async function buildContextDocuments(
     aiConfig.includeThesis
       ? supabase
           .from("asset_contributions")
-          .select("id, section, content, supporting_detail, updated_at, created_at")
+          .select("id, section, content, supporting_detail, updated_at, created_at, created_by")
           .eq("asset_id", context.id)
           .eq("is_archived", false)
-          .in("section", ["thesis", "business_model", "where_different", "risks_to_thesis", "key_catalysts"])
+          /* Older section names included. `created_by` is selected because
+             resolution is per author: two analysts under different names
+             both keep their paragraph. */
+          .in("section", CASE_SECTION_KEYS)
       : Promise.resolve({ data: null }),
     aiConfig.includeOutcomes
       ? supabase
@@ -1638,8 +1740,13 @@ async function buildContextDocuments(
 
   if (aiConfig.includeThesis) {
     const bySection = new Map<string, any>();
-    for (const c of (contributions || [])) {
-      if (!bySection.has(c.section)) bySection.set(c.section, c);
+    /* Fold older names onto their section: the lookup below asks for
+       canonical keys only, so a raw key would be held and never read. */
+    for (const c of resolveContributions(contributions || [])) {
+      const canonical = Object.keys(SECTION_LABELS).find((s) =>
+        sectionReadKeys(s).includes(String(c.section ?? ""))
+      ) ?? String(c.section ?? "");
+      if (!bySection.has(canonical)) bySection.set(canonical, c);
     }
     for (const [sec, label] of Object.entries(SECTION_LABELS)) {
       const c = bySection.get(sec);
@@ -1733,10 +1840,10 @@ async function buildContextPrompt(
     if (aiConfig.includeThesis) {
       const { data: contributions } = await supabase
         .from("asset_contributions")
-        .select("section, content, supporting_detail, created_at")
+        .select("section, content, supporting_detail, created_at, created_by")
         .eq("asset_id", context.id)
         .eq("is_archived", false)
-        .in("section", ["thesis", "business_model", "where_different", "risks_to_thesis", "key_catalysts"])
+        .in("section", CASE_SECTION_KEYS)
         .order("section", { ascending: true });
 
       if (contributions?.length) {
@@ -1744,8 +1851,24 @@ async function buildContextPrompt(
         // in a deliberate order (thesis first, then supporting frames).
         const bySection = new Map<string, any>();
         const sectionOrder = ["thesis", "business_model", "where_different", "key_catalysts", "risks_to_thesis"];
-        for (const c of contributions) {
-          if (!bySection.has(c.section)) bySection.set(c.section, c);
+        /*
+         * Fold the older section names onto the section they belong to.
+         *
+         * Widening the query alone would have fixed nothing here: this map
+         * was keyed by the RAW section name while the render loop below asks
+         * only for canonical ones, so a row stored as `differentiated_view`
+         * would have been fetched, held, and then never looked up. The bug
+         * had two halves and only one of them was in the filter.
+         *
+         * `resolveContributions` runs first so an analyst who wrote under
+         * both names contributes their canonical paragraph rather than
+         * whichever row sorted first.
+         */
+        for (const c of resolveContributions(contributions)) {
+          const canonical = sectionOrder.find((s) =>
+            sectionReadKeys(s).includes(String(c.section ?? ""))
+          ) ?? String(c.section ?? "");
+          if (!bySection.has(canonical)) bySection.set(canonical, c);
         }
         const labelMap: Record<string, string> = {
           thesis: "THESIS",
@@ -2303,14 +2426,78 @@ async function executeResearchTool(
       const asset = found.data;
       if (!asset) return toolEmpty("get_asset", { symbol: sym, looked_in: "assets" });
 
-      const [contribs, targets, notes] = await Promise.all([
+      // Destructure order follows the array order below: contributions,
+      // price_targets, valuation_scenarios, notes.
+      const [contribs, targets, scenarios, notes, covering] = await Promise.all([
         runQuery<any[]>("get_asset", "contributions",
-          supabase.from("asset_contributions").select("id, section, content, updated_at, created_at")
+          supabase.from("asset_contributions")
+            .select("id, section, content, updated_at, created_at, created_by")
             .eq("asset_id", asset.id).eq("is_archived", false)
-            .in("section", ["thesis", "business_model", "where_different", "risks_to_thesis", "key_catalysts"])),
+            .in("section", CASE_SECTION_KEYS)),
         runQuery<any[]>("get_asset", "price_targets",
           supabase.from("price_targets").select("id, type, price, timeframe, reasoning, created_at")
             .eq("asset_id", asset.id).limit(5)),
+        /*
+         * THE CANONICAL VALUATION STORE, AND THE PROBABILITIES ON IT.
+         *
+         * `price_targets` above is the legacy table. It holds ZERO rows on
+         * staging and 27 in production against 48 on this one, and the asset
+         * workspace, the conviction cards and the case-vs-price signal all
+         * read `analyst_price_targets`. Asked what the analysts' scenarios
+         * said about $NVDA, the assistant answered Bull 240 / Base 150 /
+         * Bear 85 correctly -- reaching them SIDEWAYS, through
+         * `price_target_outcomes`, which a trigger derives from this table --
+         * and then said "No probability weights are recorded on the
+         * scenarios, so I can't say whether the skew favours an add. The
+         * first step is to ask Mitchell for weights."
+         *
+         * The weights were recorded. All 68 rows carry one. 25 / 55 / 20 on
+         * those three, which puts the probability-weighted value at 159.50
+         * against a 125.18 close: +27.4%, not the +91.7% of the bull case the
+         * recommendation was sized off. Telling a PM to go and ask for a
+         * number the database already holds is worse than saying nothing,
+         * because it is confidently wrong about the firm's own research.
+         *
+         * Read with the caller's own rights: the SELECT policy is
+         * `is_active_member_of_current_org() AND organization_id =
+         * current_org_id()`, and the scenario name comes through the embed,
+         * whose own policy permits the global defaults and the caller's org.
+         * Nothing is widened.
+         */
+        runQuery<any[]>("get_asset", "valuation_scenarios",
+          supabase.from("analyst_price_targets")
+            /* `user_id` and `scenario_id` were NOT selected here, and their
+               absence is the whole reason this tool and the asset header
+               published different numbers for $AMZN. Without `user_id` the
+               function cannot tell two analysts apart, so a previous coverer's
+               official row counted as a case; without `scenario_id` it cannot
+               tell a newer version of the Bear case from a second Bear case.
+               The result was four official rows carrying 125% of weight, and a
+               correct refusal to blend them -- correct about rows that were
+               never one framework. See `_shared/valuation-cases.ts`. */
+            /* `users:user_id(...)` names the author.
+               Without it this tool held `author_user_id` and nothing else, so
+               asked about $AMZN it answered "Another Bear mark is on record
+               and superseded ... I can't name either author from what I have."
+               A UUID is a reference, not an attribution, and preserving a
+               previous valuation WITHOUT saying whose it is satisfies the
+               letter of "preserve attribution" and none of its purpose.
+
+               The embed resolves through `analyst_price_targets_user_id_fkey`
+               to `public.users`, so it costs no extra round trip. It can come
+               back NULL and does so SILENTLY: the readable policy is "Users
+               can read users in current org", which requires an ACTIVE
+               membership -- and a superseded case belongs, by definition, to
+               a PREVIOUS coverer, who may well have left. Both of staging's
+               AMZN authors are still active members, so this resolves there;
+               the null case is handled explicitly below rather than rendered
+               as an absent author. */
+            .select("id, price, probability, timeframe, timeframe_type, target_date, " +
+              "reasoning, is_official, updated_at, created_at, user_id, scenario_id, " +
+              "scenarios(name), users:user_id(first_name, last_name, email)")
+            .eq("asset_id", asset.id)
+            .order("price", { ascending: false })
+            .limit(12)),
         // `content_excerpt` is a COMPUTED COLUMN (migration 20261111090000):
         // Postgres truncates, we receive the excerpt. PostgREST does not allow
         // an expression in `select`, and selecting `content` pulled a
@@ -2323,12 +2510,33 @@ async function executeResearchTool(
             .eq("asset_id", asset.id).eq("is_deleted", false)
             .or(`created_by.eq.${userId},is_shared.eq.true`)
             .order("created_at", { ascending: false }).limit(5)),
+        /*
+         * WHO currently covers this name.
+         *
+         * Needed to tell the current coverage analyst's cases from a previous
+         * coverer's, which is the distinction the valuation contract turns on.
+         * `coverage` SELECT is `organization_id = current_org_id()`, so this
+         * is read with the caller's own rights and widens nothing.
+         *
+         * Deliberately NOT in `badStage` below. A coverage outage must not
+         * make the whole asset answer refuse: without it the resolver still
+         * picks the right rows by precedence and reports the lower
+         * `individual_analyst` authority, which is a weaker claim, not a
+         * wrong one.
+         */
+        runQuery<any[]>("get_asset", "coverage",
+          supabase.from("coverage")
+            .select("user_id")
+            .eq("asset_id", asset.id)
+            .eq("is_active", true)
+            .limit(1)),
       ]);
 
       // Any failed stage makes the whole answer untrustworthy. Naming the
       // stage beats returning three quarters of an answer as if it were whole.
       const badStage = contribs.failed ? "contributions"
         : targets.failed ? "price_targets"
+        : scenarios.failed ? "valuation_scenarios"
         : notes.failed ? "notes"
         : null;
       if (badStage) return toolError("get_asset", badStage);
@@ -2340,9 +2548,18 @@ async function executeResearchTool(
       const resolvedPrice = await loadAssetPrice(supabase, asset);
 
       const sections: Record<string, { id: string; text: string; updated_at: string | null }> = {};
-      for (const c of (contribs.data || [])) {
-        if (!sections[c.section]) {
-          sections[c.section] = {
+      /*
+       * Keyed by the CANONICAL section, so the tool hands the model one
+       * vocabulary. Without the fold a legacy row would arrive under
+       * `differentiated_view`, and the model would be left to guess whether
+       * that is the same thing as the `where_different` it was told about.
+       */
+      for (const c of resolveContributions(contribs.data || [])) {
+        const canonical = CASE_SECTIONS.find((s) =>
+          sectionReadKeys(s).includes(String(c.section ?? ""))
+        ) ?? String(c.section ?? "");
+        if (!sections[canonical]) {
+          sections[canonical] = {
             id: c.id,
             text: truncate(c.content, 1500),
             updated_at: c.updated_at ?? c.created_at ?? null,
@@ -2382,6 +2599,113 @@ async function executeResearchTool(
           id: t.id, type: t.type, price: t.price, timeframe: t.timeframe,
           reasoning: truncate(t.reasoning, 200), created_at: t.created_at ?? null,
         })),
+        /*
+         * WHOSE cases these are, resolved before anything is weighted.
+         *
+         * Shared with the asset header through `_shared/valuation-cases.ts`
+         * and its `src` twin, pinned by
+         * `src/lib/valuation/__tests__/valuation-mirror.test.ts`. The two
+         * surfaces disagreed about $AMZN while BOTH did the arithmetic
+         * correctly, because they disagreed about which rows were the cases.
+         * Sharing only the arithmetic could never have fixed that.
+         */
+        case_resolution: ((): Record<string, unknown> => {
+          const coveringUserId = covering.failed
+            ? null
+            : ((covering.data || [])[0]?.user_id ?? null);
+          const r = resolveValuationCases(scenarios.data || [], { coveringUserId });
+          return {
+            /*
+             * NEVER "firm_established". `analyst_price_targets` has no column
+             * that expresses firm-level authority -- `is_official` is set by a
+             * trigger from `is_covering_analyst` and records who WROTE the
+             * row, not who endorsed it. An answer calling any of this the
+             * firm's target is claiming an authority the data cannot support.
+             */
+            authority: r.authority,
+            coverage_known: coveringUserId != null,
+            case_count: r.cases.length,
+            author_count: r.authorCount,
+            /*
+             * Preserved, with attribution, rather than dropped. A previous
+             * coverer's valuation is part of the record: the answer may say a
+             * second analyst is on the record and what they held, and must
+             * not fold their weights into the number above.
+             */
+            author_name: authorNameOf(
+              (scenarios.data || []).find((x: any) => x?.user_id === r.authorId),
+            ),
+            superseded_cases: r.superseded.map((x: any) => ({
+              id: x.id,
+              scenario: x.scenarios?.name ?? null,
+              price: x.price,
+              probability_pct: x.probability ?? null,
+              author_user_id: x.user_id ?? null,
+              /*
+               * The name, or an explicit statement that it could not be read.
+               *
+               * Never silently absent: a missing name here means the author is
+               * no longer an active member of this organisation, which is
+               * itself worth saying, and is a different fact from "there is no
+               * author".
+               */
+              author_name: authorNameOf(x),
+              same_author_newer_version: x.user_id === r.authorId,
+              updated_at: x.updated_at ?? x.created_at ?? null,
+            })),
+          };
+        })(),
+        valuation_scenarios: (scenarios.data || []).map((s: any) => ({
+          id: s.id,
+          scenario: s.scenarios?.name ?? null,
+          price: s.price,
+          probability_pct: s.probability ?? null,
+          timeframe: s.timeframe ?? null,
+          target_date: s.target_date ?? null,
+          is_official: !!s.is_official,
+          reasoning: truncate(s.reasoning, 200),
+          updated_at: s.updated_at ?? s.created_at ?? null,
+        })),
+        /*
+         * The weighted value is computed HERE, not left to the model.
+         *
+         * It is a sum of products over numbers the database holds, and a
+         * language model doing that arithmetic in prose is the "let the model
+         * invent values" failure this product has already had. Computed once,
+         * against the resolved price, so the tool result and anything said
+         * about it cannot disagree.
+         *
+         * It is returned ONLY when every scenario carries a probability and
+         * they sum to 100 (+/- 1 for rounding). A partial set would produce a
+         * number that looks like an expected value and is not one -- weighting
+         * two of three cases silently drops the third, and the gap is exactly
+         * where the risk lives. Where it cannot be computed, the reason is
+         * named so the answer can say which input is missing rather than
+         * quietly reporting the bull case as the view.
+         */
+        valuation_weighted: weightedScenarioValue(
+          /*
+           * The RESOLVED cases, not the raw rows.
+           *
+           * Passing the raw rows is what produced "the official cases carry
+           * 125% of weight in total" on $AMZN -- a refusal that was right
+           * about the arithmetic and wrong about the firm, because the fourth row belonged to
+           * an analyst who stopped covering the name in 2025. One author's
+           * complete set sums to 100 and yields 278.25.
+           *
+           * Resolution runs twice in this payload (here and in
+           * `case_resolution` above) rather than being hoisted into a shared
+           * local. It is a pure function over rows already in memory, and the
+           * alternative -- a variable declared far from both uses -- is how
+           * one of them ends up reading the raw rows again after an edit.
+           */
+          resolveValuationCases(scenarios.data || [], {
+            coveringUserId: covering.failed
+              ? null
+              : ((covering.data || [])[0]?.user_id ?? null),
+          }).cases,
+          hasPrice(resolvedPrice) ? Number(resolvedPrice.price) : null,
+        ),
         recent_notes: (notes.data || []).map((n: any) => ({
           id: n.id, asset_id: asset.id, symbol: asset.symbol,
           date: n.created_at?.slice(0, 10), title: n.title,
@@ -3676,7 +4000,13 @@ async function executeResearchTool(
                 "portfolios:portfolio_id(id, name), " +
                 "trade_queue_items:trade_queue_item_id(id, asset_id, action, proposed_shares, " +
                 "proposed_weight, target_price, conviction, rationale, " +
-                "assets:asset_id(id, symbol, company_name))")
+                /* `current_price` is the LEGACY fossil column and is fetched
+                   only so `resolveAssetPrice` has a lowest-ranked candidate
+                   to label when no dated close exists. A dated close always
+                   outranks it, and `impliedUpside` refuses it outright,
+                   because a figure with no timestamp cannot carry an epoch.
+                   See docs: price authority F-013. */
+                "assets:asset_id(id, symbol, company_name, current_price))")
         .not("status", "in", `(${ANSWERED.join(",")})`)
         .order("created_at", { ascending: true })
         .limit(100);
@@ -3712,8 +4042,46 @@ async function executeResearchTool(
         return Number.isFinite(t) ? Math.floor((now - t) / 86_400_000) : null;
       };
 
+      /*
+       * ── The price the PM is actually being asked about ─────────────────
+       *
+       * This tool returned `target_price` and nothing to compare it with, so
+       * asked to summarise the decision inbox on deployed staging ACT AI
+       * answered: "I don't have a current price here, so I can't tell you
+       * what upside it implies."
+       *
+       * That was the correct behaviour on the input it had -- it declined to
+       * invent a figure -- and the input was what was wrong. A recommendation
+       * awaiting a ruling IS a decision about a price, and the number the PM
+       * needs is the gap between the target and the tape.
+       *
+       * `current_price` carries its own provenance sentence rather than a
+       * bare float, because `price_history_cache` holds closes of every age
+       * and the legacy `assets.current_price` column has no timestamp at all.
+       * `implied_upside_pct` is null wherever that comparison would be a
+       * guess -- see `impliedUpside`, which refuses the undated column
+       * outright. Staleness does not suppress it; the label carries that.
+       */
+      const priced = await loadAssetPricesBySymbol(
+        supabase,
+        rows.map((r: any) => ({
+          symbol: r.trade_queue_items?.assets?.symbol ?? null,
+          current_price: r.trade_queue_items?.assets?.current_price ?? null,
+        })),
+      );
+
       return toolOk("get_pending_decisions", {
         ...searched,
+        ...(priced.skipped.length
+          ? {
+              /* Said out loud: a reader told "3 of 40 have prices" can ask
+                 about the rest, where a reader told nothing assumes the
+                 silent ones have no price at all. */
+              prices_omitted_for: priced.skipped,
+              prices_omitted_reason:
+                `only the first ${MAX_SYMBOLS_PRICED} symbols are priced per call`,
+            }
+          : {}),
         records_returned: rows.length,
         requests_returned: rows.length,
         yours_to_answer: rows.filter((r: any) => r.reviewed_by === userId).length,
@@ -3739,6 +4107,27 @@ async function executeResearchTool(
             proposed_shares: r.sizing_shares ?? idea?.proposed_shares ?? null,
             proposed_weight: r.sizing_weight ?? idea?.proposed_weight ?? null,
             target_price: idea?.target_price ?? null,
+            /* A sentence, not a float: it states the figure, where it came
+               from and how old it is. `describeAssetPrice` is the same
+               renderer the asset-scoped prompt uses, so the two surfaces
+               cannot drift into describing one price two ways. */
+            current_price: idea?.assets?.symbol
+              ? describeAssetPrice(
+                  priced.prices.get(String(idea.assets.symbol).trim().toUpperCase())
+                    ?? { price: null, reason: "no_candidate" },
+                )
+              : null,
+            /* Null wherever the comparison would be a guess. Do not compute
+               this in prose from the two fields above: the undated legacy
+               column is deliberately excluded here and reads as a plain
+               number there. */
+            implied_upside_pct: (() => {
+              const p = idea?.assets?.symbol
+                ? priced.prices.get(String(idea.assets.symbol).trim().toUpperCase())
+                : null;
+              const u = p ? impliedUpside(p, idea?.target_price) : null;
+              return u === null ? null : Math.round(u * 1000) / 10;
+            })(),
             conviction: idea?.conviction ?? null,
             deferred_until: r.deferred_until ?? null,
             /* The idea row may be unreadable even when the request is: the

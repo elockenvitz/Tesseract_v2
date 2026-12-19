@@ -34,6 +34,7 @@ import { useMarketData, useMarketStatus } from '../../hooks/useMarketData'
 import { sortCoverageDeterministically, resolveCoverageDefault, type CoverageRow } from '../../lib/coverage/resolveCoverage'
 import { formatDistanceToNow, format } from 'date-fns'
 import { clsx } from 'clsx'
+import { CompanyMark } from '../common/CompanyMark'
 // Aliased: this file has its own narrower local `DensityMode` that omits
 // `micro`, while the context's (and `DENSITY_CONFIG`) include it. The override
 // map below is keyed by the full set so a caller can size every density.
@@ -240,6 +241,41 @@ function summarizeText(text: string | null | undefined, maxLength: number = 60):
 interface AssetTableViewProps {
   assets: any[]
   isLoading?: boolean
+  /**
+   * How many rows survive the search and filters, for a caller that prints a
+   * count above the table.
+   *
+   * The filtering lives in here, so a page header counting its own `assets`
+   * prop reports the unfiltered universe and goes quietly wrong the moment
+   * anyone types: "39 assets" over five rows. Reported rather than
+   * recomputed outside, because a second implementation of the predicate is
+   * a second thing to keep in step.
+   */
+  onVisibleCountChange?: (visible: number) => void
+  /**
+   * The ids currently surviving search, filters and the active tab.
+   *
+   * The count alone could say "5 of 39" but not WHICH five, so a caller could
+   * report a screen and not act on it. This is what lets All Assets turn a
+   * filtered view into a list without re-implementing the filter logic that
+   * already lives in `filteredAssets`.
+   */
+  onVisibleAssetsChange?: (assetIds: string[]) => void
+  /**
+   * Columns the caller's preset refuses to show, so a stored layout cannot
+   * resurrect one the product has removed. See `columnPersistence`.
+   */
+  columnForcedHidden?: ReadonlySet<string>
+  /**
+   * Show the toolbar's priority / sector / coverage filter.
+   *
+   * Off by default, and off on Lists deliberately: that surface has its own
+   * Filter control for list attention state, and the two sat 200px apart in
+   * the same toolbar both labelled "Filter", which is worse than the problem
+   * this button was added to solve. All Assets has no other filter, which is
+   * where it belongs.
+   */
+  showFilterControl?: boolean
   onAssetSelect?: (asset: any) => void
   hideViewModes?: boolean
   extraColumns?: ColumnConfig[]
@@ -250,6 +286,26 @@ interface AssetTableViewProps {
   onBulkAction?: (assetIds: string[]) => void
   /** Label for bulk action button */
   bulkActionLabel?: string
+  /**
+   * Non-destructive bulk actions, beside the destructive one.
+   *
+   * The selection bar offered exactly one action -- "Remove from List" --
+   * so the only thing a reader could do to five selected names was delete
+   * them from the list. Copy and move had no control at all, on any surface,
+   * though both are a plain insert on `asset_list_items`.
+   *
+   * A list rather than more one-off props, because the next surface wanting
+   * a bulk verb should not need a fourth `bulkAction*` triple. Rendered
+   * BEFORE the destructive action and in a neutral tone, so the dangerous
+   * one is not the first or the most prominent thing in the bar.
+   */
+  extraBulkActions?: Array<{
+    key: string
+    label: string
+    icon?: React.ReactNode
+    /** Selected ASSET ids, matching `onBulkAction`. */
+    onClick: (assetIds: string[]) => void
+  }>
   /** Icon for bulk action button */
   bulkActionIcon?: React.ReactNode
   /** Hide the entire toolbar (search, filters, view toggles) - useful for embedded tables */
@@ -359,6 +415,26 @@ interface AssetTableViewProps {
    * afterwards sticks.
    */
   columnPresetVersion?: string
+  /**
+   * The sort a surface opens on.
+   *
+   * Defaults to `updated_at` descending, which was the only option and is a
+   * poor one for a reference list: every row in All Assets read "19h ago",
+   * because the universe was bulk-loaded, so the most prominent ordering on
+   * the surface conveyed nothing and the first screen was arbitrary.
+   *
+   * Accepts an id from `extraSortComparators` as well as a built-in field, so
+   * a surface can open on a column the table knows nothing about -- which is
+   * the point: "the positions first, largest first" is the useful default for
+   * All Assets and the table cannot compute it.
+   *
+   * Initial state only. The reader's first click on a header takes over, and
+   * this is deliberately NOT persisted: a sort is a question being asked right
+   * now, not a layout preference, and a remembered sort is the thing that
+   * makes a reader wonder why the list looks wrong on Monday.
+   */
+  initialSortBy?: string | null
+  initialSortOrder?: 'asc' | 'desc'
   /** Replace the default expanded-row detail panel with custom content.
    *  When provided, takes over rendering inside the expanded row (the close
    *  button + outer container remain AssetTableView's). Gets the asset and
@@ -436,6 +512,18 @@ interface AssetTableViewProps {
    */
   initialExpanded?: { assetId: string; columnId?: string }
   /**
+   * Reports which row is open, and which field it was opened from.
+   *
+   * The counterpart to `initialExpanded`: that prop tells the table where to
+   * open, this one tells the caller where the reader went afterwards. A
+   * surface that wants to restore the row later needs both, and the table is
+   * the only thing that knows -- `expandedRowId` is local state here and dies
+   * with the component when a tab unmounts.
+   *
+   * Reporting, not control. The table still owns the state.
+   */
+  onExpansionChange?: (next: { assetId: string; columnId?: string } | null) => void
+  /**
    * Per-density height for an expanded row, overriding the default.
    *
    * The virtualiser must know row sizes up front, so this cannot be measured
@@ -456,6 +544,22 @@ interface AssetTableViewProps {
    * to it, so a mode with no opinion keeps the density default.
    */
   expandedRowHeightFor?: (entry: string | undefined, density: FullDensityMode) => number | undefined
+  /**
+   * Let an expanded row be as tall as what it actually renders.
+   *
+   * Without this the expansion is a fixed budget: the row, the panel and the
+   * virtualizer all use `expandedRowHeightFor`, and the panel clips at it.
+   * Content that needs more is cut mid-element with no scrollbar and nothing
+   * to say more exists; content that needs less leaves the difference as a
+   * blank gap before the next security. Both were visible on screen -- the
+   * research lens clipped, the position lens padded.
+   *
+   * With it, the fixed height becomes the ESTIMATE the virtualizer starts
+   * from and a minimum for short panels, and the real measured height
+   * replaces it once the panel has laid out. Opt-in, because every surface
+   * sharing this table would otherwise change how its rows size at once.
+   */
+  measureExpandedRows?: boolean
   /**
    * Per-density COLLAPSED row height, overriding the density default.
    *
@@ -489,6 +593,10 @@ interface AssetTableViewProps {
 export function AssetTableView({
   assets,
   isLoading = false,
+  onVisibleCountChange,
+  onVisibleAssetsChange,
+  columnForcedHidden,
+  showFilterControl = false,
   onAssetSelect,
   hideViewModes = false,
   extraColumns = [],
@@ -497,6 +605,7 @@ export function AssetTableView({
   storageKey = 'assetsTableColumns',
   onBulkAction,
   bulkActionLabel = 'Bulk Action',
+  extraBulkActions,
   bulkActionIcon = <Trash2 className="h-4 w-4 mr-1" />,
   hideToolbar = false,
   fillHeight = false,
@@ -530,10 +639,14 @@ export function AssetTableView({
   renderExtraCell,
   columnPreset,
   columnPresetVersion,
+  initialSortBy,
+  initialSortOrder,
   expansionEntryColumns,
   initialExpanded,
+  onExpansionChange,
   expandedRowHeights,
   expandedRowHeightFor,
+  measureExpandedRows = false,
   rowHeights,
   extraSortComparators,
   expandedRowSlot,
@@ -664,13 +777,34 @@ export function AssetTableView({
   const [selectedSectors, setSelectedSectors] = useState<string[]>([])
   const [selectedStages, setSelectedStages] = useState<string[]>([])
 
-  // Sort state
-  const [sortBy, setSortBy] = useState<string | null>('updated_at')
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
+  /* Sort state.
+     `initialSortBy === undefined` keeps the historical default; an explicit
+     `null` means "no sort", which is not the same thing and a surface may want
+     it. So the check is for undefined, not for falsiness. */
+  const [sortBy, setSortBy] = useState<string | null>(
+    initialSortBy === undefined ? 'updated_at' : initialSortBy,
+  )
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(initialSortOrder ?? 'desc')
 
   // UI state
   const [viewMode, setViewMode] = useState<ViewMode>('table')
-  const [selectionMode, setSelectionMode] = useState(false)
+  /*
+   * ── Selection is always available ────────────────────────────────────
+   *
+   * The checkbox column used to be hidden behind a "Select" button: you
+   * clicked Select, the column appeared, you picked rows, and Cancel took
+   * the column away again. Two clicks and a mode change stood between an
+   * investor and the thing they were trying to do, and the mode was
+   * invisible until entered.
+   *
+   * The column is now permanent and narrow. `selectionMode` stays as a
+   * constant rather than being deleted because it threads through roughly
+   * a dozen column-layout and sticky-offset calculations further down;
+   * removing it would be a wide edit to width arithmetic for no behavioural
+   * gain. The bulk toolbar is still gated on a non-empty selection, so
+   * nothing reserves vertical space while nothing is selected.
+   */
+  const selectionMode = true
   const [selectedAssetIds, setSelectedAssetIds] = useState<Set<string>>(new Set())
   const [showLivePrices, setShowLivePrices] = useState(true)
 
@@ -690,7 +824,7 @@ export function AssetTableView({
       const saved = localStorage.getItem(storageKey)
       // `mergeSavedColumns` owns the rules — including when a new preset is
       // allowed to override a stored layout. See `columnPersistence`.
-      if (saved) return mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion)
+      if (saved) return mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion, columnForcedHidden)
     } catch (e) { console.warn('Failed to load columns:', e) }
     return baseColumns
   })
@@ -717,12 +851,12 @@ export function AssetTableView({
     try {
       const saved = localStorage.getItem(storageKey)
       setColumns(saved
-        ? mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion)
+        ? mergeSavedColumns(baseColumns, JSON.parse(saved), columnPresetVersion, columnForcedHidden)
         : baseColumns)
     } catch {
       setColumns(baseColumns)
     }
-  }, [storageKey, baseColumns, columnPresetVersion])
+  }, [storageKey, baseColumns, columnPresetVersion, columnForcedHidden])
 
   const [showColumnSettings, setShowColumnSettings] = useState(false)
   const [draftColumns, setDraftColumns] = useState<ColumnConfig[]>([])
@@ -751,6 +885,19 @@ export function AssetTableView({
   // Grouping state
   const [groupBy, setGroupBy] = useState<GroupByOption>(initialGroupBy || 'none')
   const [showGroupByMenu, setShowGroupByMenu] = useState(false)
+  /*
+   * The toolbar's own way into filtering.
+   *
+   * Priority, sector and coverage filters have existed here all along, but
+   * the ONLY way to reach them was to open a column header's context menu on
+   * one of those three columns. Nothing on the toolbar said filtering was
+   * possible, so on All Assets the screening simply read as missing. This is
+   * a second door onto the same state -- `selectedPriorities`,
+   * `selectedSectors`, `selectedStages` and `clearAllFilters` are untouched,
+   * so the column menu, the active-filter chips and Clear all keep working
+   * exactly as before.
+   */
+  const [showFilterMenu, setShowFilterMenu] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
 
   // Group editing state (for listGroup inline rename and kebab menu)
@@ -805,6 +952,7 @@ export function AssetTableView({
   const tableContainerRef = useRef<HTMLDivElement | null>(null)
   const columnSettingsRef = useRef<HTMLDivElement>(null)
   const groupByMenuRef = useRef<HTMLDivElement>(null)
+  const filterMenuRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   // Visible width of the horizontally-scrollable table container — used to
@@ -1202,12 +1350,22 @@ export function AssetTableView({
         return []
       }
 
-      // Also fetch parent workflows to check if they're archived
+      // Also fetch parent workflows to check if they're archived.
+      //
+      // Skipped entirely when there is no parent to look up. The previous
+      // `.in('id', ['none'])` sent the literal string "none" where the column
+      // expects a uuid, so PostgREST answered 400 and `parentWorkflows` came
+      // back undefined. The outcome happened to be the same -- an empty
+      // archived set -- which is exactly why it went unnoticed: a failed
+      // request on every render of this view, feeding a filter that silently
+      // did nothing.
       const parentIds = [...new Set(allBranches?.map(b => b.parent_workflow_id).filter(Boolean) || [])]
-      const { data: parentWorkflows } = await supabase
-        .from('org_workflows_v')
-        .select('id, archived')
-        .in('id', parentIds.length > 0 ? parentIds : ['none'])
+      const { data: parentWorkflows } = parentIds.length > 0
+        ? await supabase
+            .from('org_workflows_v')
+            .select('id, archived')
+            .in('id', parentIds)
+        : { data: [] }
 
       const archivedParentIds = new Set(
         parentWorkflows?.filter(p => p.archived).map(p => p.id) || []
@@ -1234,6 +1392,11 @@ export function AssetTableView({
 
   // Get unique sectors
   const sectors = useMemo(() => [...new Set(assets.map(a => a.sector).filter(Boolean))].sort(), [assets])
+  /* How many filters are on, for the toolbar badge. Search is deliberately
+     excluded: it has its own visible chip above the table, and counting it
+     here would say "1 filter" over a control whose menu shows none set. */
+  const activeFilterCount =
+    selectedPriorities.length + selectedSectors.length + selectedStages.length
 
   // Filter and sort
   const filteredAssets = useMemo(() => {
@@ -1305,6 +1468,24 @@ export function AssetTableView({
 
     return filtered
   }, [assets, searchQuery, selectedPriorities, selectedSectors, selectedStages, sortBy, sortOrder, extraSortComparators])
+
+  /* Tell a caller that prints a count how many rows actually survived, so its
+     header cannot say "39 assets" over five. */
+  useEffect(() => {
+    onVisibleCountChange?.(filteredAssets.length)
+  }, [filteredAssets.length, onVisibleCountChange])
+
+  /*
+   * Keyed on the ids themselves, not the array identity.
+   *
+   * `filteredAssets` is a new array on every render that touches its inputs,
+   * so depending on it directly would fire this on renders where the SET had
+   * not changed -- and the caller stores it in state, which would then loop.
+   */
+  const visibleIdsKey = filteredAssets.map(a => a.id).join(',')
+  useEffect(() => {
+    onVisibleAssetsChange?.(visibleIdsKey ? visibleIdsKey.split(',') : [])
+  }, [visibleIdsKey, onVisibleAssetsChange])
 
   // Grouped assets for table view
   const groupedAssets = useMemo(() => {
@@ -1507,8 +1688,9 @@ export function AssetTableView({
   }, [filteredAssets])
 
   const clearSelection = useCallback(() => {
+    // Clears the selection only. The checkbox column stays, because there is
+    // no longer a mode to leave.
     setSelectedAssetIds(new Set())
-    setSelectionMode(false)
   }, [])
 
   const isAllSelected = useMemo(() => filteredAssets.length > 0 && filteredAssets.every(a => selectedAssetIds.has(a.id)), [filteredAssets, selectedAssetIds])
@@ -1698,6 +1880,26 @@ export function AssetTableView({
     )
   }, [initialExpanded?.assetId, initialExpanded?.columnId])
 
+  /*
+   * Publish where the reader is, every time it changes.
+   *
+   * Includes the collapse (`null`), so a caller restoring the row does not
+   * spring it back open after the reader deliberately shut it.
+   */
+  useEffect(() => {
+    if (!onExpansionChange) return
+    onExpansionChange(
+      expandedRowId
+        ? {
+            assetId: expandedRowId,
+            columnId: expandedMetricColumn?.assetId === expandedRowId
+              ? expandedMetricColumn.columnId
+              : undefined,
+          }
+        : null,
+    )
+  }, [expandedRowId, expandedMetricColumn, onExpansionChange])
+
   /**
    * The entry column for one asset, or undefined.
    *
@@ -1748,9 +1950,41 @@ export function AssetTableView({
   const canDragRows = !!onReorderItem && sortBy === null && groupBy === 'none'
   const dragHandleWidth = 24
 
+  /*
+   * Declared BEFORE `visibleColumns`, which reads it.
+   *
+   * `hiddenColumns` below is derived from `visibleColumns`, so reading that
+   * here would be a temporal dead zone -- a documented recurring defect in
+   * this codebase. This counts from `allColumns` directly, which has no such
+   * dependency.
+   */
+  const hiddenColumnCount = useMemo(
+    () => allColumns.filter(c => !c.visible && c.id !== 'select').length,
+    [allColumns],
+  )
+
   const visibleColumns = useMemo(() => {
     // Pinned columns go to the left (after select), unpinned columns follow
-    const selectCol = allColumns.find(c => c.id === 'select' && c.visible)
+    /*
+     * Selection is structural, so it does not consult stored `visible`.
+     *
+     * While it was a mode, `select` was removed from the render by the
+     * selectionMode gate, not by `visible` — so its persisted value was
+     * never load-bearing. Now that the column is permanent, reading
+     * `c.visible` here would hand a stored `false` the power to delete bulk
+     * management outright: no checkbox, no header checkbox, no route to
+     * copy, move or remove, and nothing on screen to say why. A reader who
+     * had ever unchecked it in column settings would lose the feature for
+     * good, and `mergeSavedColumns` keeps a deliberate choice by design.
+     *
+     * This is the defect class recorded in columnPersistence.ts's own
+     * header, in the other direction: there, a stored `true` resurrected a
+     * column the product had removed; here, a stored `false` would bury one
+     * the product now requires. Selection belongs with row expansion and the
+     * sticky header — part of how the table works, not a field a reader
+     * chooses to display.
+     */
+    const selectCol = allColumns.find(c => c.id === 'select')
     const pinnedCols = allColumns.filter(c => c.visible && c.pinned && c.id !== 'select')
     const unpinnedCols = allColumns.filter(c => c.visible && !c.pinned && c.id !== 'select')
     const ordered = selectCol ? [selectCol, ...pinnedCols, ...unpinnedCols] : [...pinnedCols, ...unpinnedCols]
@@ -1780,15 +2014,25 @@ export function AssetTableView({
     if (totalGrow <= 0 || tableVisibleWidth <= 0) return scaled
 
     const fixed = scaled.reduce((s, c) => s + c.width, 0)
-    // The drag handle shares the row, so it is not available to the columns.
-    const available = tableVisibleWidth - (canDragRows ? dragHandleWidth : 0)
+    /*
+     * The drag handle shares the row, so it is not available to the columns.
+     *
+     * Neither is the hidden-columns affordance. The header adds 40px for it
+     * (see `pro-table-header`'s minWidth) but the slack calculation did not
+     * subtract it, so growing columns spent the full width and the header
+     * then asked for 40 more than existed -- a horizontal scrollbar on a
+     * default layout at 1920, scrolling 34px of nothing. Subtracting it here
+     * is what makes "fills the pane" and "does not scroll" the same state.
+     */
+    const reserved = (canDragRows ? dragHandleWidth : 0) + (hiddenColumnCount > 0 ? 40 : 0)
+    const available = tableVisibleWidth - reserved
     const slack = available - fixed
     if (slack <= 0) return scaled
 
     return scaled.map(col => col.grow
       ? { ...col, width: col.width + Math.floor((slack * col.grow) / totalGrow) }
       : col)
-  }, [allColumns, densityConfig.widthScale, tableVisibleWidth, canDragRows, dragHandleWidth])
+  }, [allColumns, densityConfig.widthScale, tableVisibleWidth, canDragRows, dragHandleWidth, hiddenColumnCount])
 
   // Hidden columns for the add column menu
   const hiddenColumns = useMemo(() => allColumns.filter(c => !c.visible && c.id !== 'select'), [allColumns])
@@ -1849,17 +2093,26 @@ export function AssetTableView({
       // Wrap text rows get estimated larger height
       if (hasWrapTextColumn) return densityRowHeight * 2
       return densityRowHeight
-    }, [filteredAssets, expandedRows, densityRowHeight, expandedRowHeight, hasWrapTextColumn]),
+    }, [filteredAssets, expandedRows, densityRowHeight, expandedRowHeight, hasWrapTextColumn, activeExpandedHeight]),
     overscan: 20,
-    // Dynamic measurement only for wrap text AND non-expanded rows
-    measureElement: hasWrapTextColumn ? (element) => {
+    /*
+     * Measure when either the wrap-text columns or the expansion asks for it.
+     *
+     * The expanded branch used to return `activeExpandedHeight` unconditionally
+     * -- it was handed the real element and threw the measurement away, which
+     * is why a clipped panel and a padded one both reported the same height.
+     * Now an opted-in expanded row reports what it rendered, floored at the
+     * estimate so a panel that has not laid out yet cannot collapse the row.
+     */
+    measureElement: (hasWrapTextColumn || measureExpandedRows) ? (element) => {
       const index = element.getAttribute('data-index')
       const asset = index !== null ? filteredAssets[parseInt(index)] : null
-      // Don't dynamically measure expanded rows - they use fixed expandedRowHeight
+      const measured = element.getBoundingClientRect().height
       if (asset && expandedRows.has(asset.id)) {
-        return activeExpandedHeight
+        if (!measureExpandedRows) return activeExpandedHeight
+        return measured > 0 ? Math.max(measured, densityRowHeight) : activeExpandedHeight
       }
-      return element.getBoundingClientRect().height
+      return measured
     } : undefined,
   })
 
@@ -2537,6 +2790,7 @@ export function AssetTableView({
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (groupByMenuRef.current && !groupByMenuRef.current.contains(e.target as Node)) setShowGroupByMenu(false)
+      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) setShowFilterMenu(false)
       // Close column context menu if clicking outside
       if (columnContextMenu) {
         const target = e.target as HTMLElement
@@ -2597,9 +2851,9 @@ export function AssetTableView({
         }
       }
     }
-    if (showGroupByMenu || columnContextMenu || activeTableFilter || workflowPopover || rowContextMenu || addColumnDropdown || priorityColumnPicker || prioritySourceSelector || groupKebabMenu) document.addEventListener('mousedown', handleClick)
+    if (showFilterMenu || showGroupByMenu || columnContextMenu || activeTableFilter || workflowPopover || rowContextMenu || addColumnDropdown || priorityColumnPicker || prioritySourceSelector || groupKebabMenu) document.addEventListener('mousedown', handleClick)
     return () => document.removeEventListener('mousedown', handleClick)
-  }, [showGroupByMenu, columnContextMenu, activeTableFilter, workflowPopover, rowContextMenu, addColumnDropdown, priorityColumnPicker, prioritySourceSelector, groupKebabMenu])
+  }, [showFilterMenu, showGroupByMenu, columnContextMenu, activeTableFilter, workflowPopover, rowContextMenu, addColumnDropdown, priorityColumnPicker, prioritySourceSelector, groupKebabMenu])
 
   // Render metric detail expansion panel
   // Render metric detail expansion panel — delegates to AssetDetailCarousel,
@@ -2612,10 +2866,18 @@ export function AssetTableView({
         quote={quote}
         coverage={coverage}
         workflows={workflows}
-        onOpenAsset={onAssetSelect ? () => onAssetSelect(asset) : undefined}
+        /*
+         * The same blank tab "Open full case" produced on Lists.
+         *
+         * `onAssetSelect(asset)` hands the shell a raw row, which has no
+         * `type` and no `title`, so it opens a tab it cannot render.
+         * `handleAssetClick` already builds the descriptor the shell expects
+         * and sits twenty lines up -- this path simply never used it.
+         */
+        onOpenAsset={onAssetSelect ? () => handleAssetClick(asset) : undefined}
       />
     )
-  }, [onAssetSelect])
+  }, [onAssetSelect, handleAssetClick])
 
   // Quick action buttons rendered at the bottom of expanded rows
   const renderExpandedActions = useCallback((asset: any) => (
@@ -2737,7 +2999,16 @@ export function AssetTableView({
     )}>
       {/* Toolbar */}
       {!hideToolbar && (
-      <div className={clsx('flex items-center gap-3 pb-3', fillHeight && 'flex-shrink-0')}>
+      /*
+       * `pb-1.5`, not `pb-3`.
+       *
+       * This row sits under another band of controls and above the column
+       * headers, so the reader crossed roughly 130px of chrome before seeing
+       * a single security. Halving the gap here, with the density segmented
+       * control collapsed into one menu button, gives the data back the space
+       * without moving any control out of reach.
+       */
+      <div className={clsx('flex items-center gap-2.5 pb-1.5', fillHeight && 'flex-shrink-0')}>
         {/* Left: Search */}
         <div className="relative w-56">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
@@ -2854,6 +3125,71 @@ export function AssetTableView({
           {/* Divider */}
           {viewMode === 'table' && <div className="h-4 w-px bg-gray-200 mx-1" />}
 
+          {/* Filter — the toolbar's door onto the filters that already existed */}
+          {showFilterControl && viewMode === 'table' && (
+            <div className="relative" ref={filterMenuRef}>
+              <button
+                onClick={() => setShowFilterMenu(!showFilterMenu)}
+                className={clsx(
+                  'flex items-center gap-1.5 px-2 py-1.5 rounded-md transition-colors text-xs font-medium',
+                  activeFilterCount > 0
+                    ? 'text-blue-600 bg-blue-50 dark:bg-blue-500/10'
+                    : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:text-gray-300 dark:hover:bg-gray-800',
+                )}
+                title="Filter"
+              >
+                <Filter className="w-4 h-4" />
+                {activeFilterCount > 0 && <span>{activeFilterCount}</span>}
+              </button>
+              {showFilterMenu && (
+                <div className="absolute right-0 top-full mt-1 w-56 max-h-80 overflow-y-auto bg-white rounded-lg shadow-lg border border-gray-200 z-50 py-1 dark:border-gray-700 dark:bg-gray-900">
+                  {[
+                    { key: 'Priority', options: PRIORITY_OPTIONS as readonly string[], selected: selectedPriorities, toggle: togglePriority, label: (v: string) => (PRIORITY_CONFIG as Record<string, { label?: string }>)[v]?.label ?? v },
+                    { key: 'Sector', options: sectors as readonly string[], selected: selectedSectors, toggle: toggleSector, label: (v: string) => v },
+                    { key: 'Coverage', options: Object.keys(PROCESS_STAGES), selected: selectedStages, toggle: toggleStage, label: (v: string) => (PROCESS_STAGES as Record<string, { label?: string }>)[v]?.label ?? v },
+                  /* A section with nothing in it is a heading over a void. On an
+                     organisation whose assets carry no sector, "Sector" with no
+                     options reads like a broken control rather than an empty one. */
+                  ].filter(g => g.options.length > 0).map(group => (
+                    <div key={group.key}>
+                      <div className="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-[0.12em] text-gray-400 dark:text-gray-600">
+                        {group.key}
+                      </div>
+                      {group.options.map(value => (
+                        <button
+                          key={value}
+                          onClick={() => group.toggle(value)}
+                          className="w-full px-3 py-1.5 text-left text-sm hover:bg-gray-100 flex items-center gap-2 dark:hover:bg-gray-800"
+                        >
+                          <span className={clsx(
+                            'w-3.5 h-3.5 rounded border-2 flex items-center justify-center flex-none',
+                            group.selected.includes(value)
+                              ? 'bg-blue-600 border-blue-600'
+                              : 'border-gray-300 dark:border-gray-600',
+                          )}>
+                            {group.selected.includes(value) && <Check className="w-2.5 h-2.5 text-white" />}
+                          </span>
+                          <span className="truncate">{group.label(value)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                  {activeFilterCount > 0 && (
+                    <>
+                      <div className="h-px bg-gray-100 my-1 dark:bg-gray-800" />
+                      <button
+                        onClick={() => { clearAllFilters(); setShowFilterMenu(false) }}
+                        className="w-full px-3 py-1.5 text-left text-sm text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                      >
+                        Clear all filters
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Group by */}
           {viewMode === 'table' && (
             <div className="relative" ref={groupByMenuRef}>
@@ -2937,17 +3273,19 @@ export function AssetTableView({
             </button>
           )}
 
-          {/* Select mode */}
-          <button
-            onClick={() => selectionMode ? clearSelection() : setSelectionMode(true)}
-            className={clsx(
-              'p-1.5 rounded-md transition-colors',
-              selectionMode ? 'text-blue-600 bg-blue-50' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:text-gray-300 dark:hover:bg-gray-700'
-            )}
-            title={selectionMode ? 'Cancel selection' : 'Select assets'}
-          >
-            <CheckSquare className="w-4 h-4" />
-          </button>
+          {/*
+            * The Select button is gone.
+            *
+            * It was a mode switch into bulk management: click Select, the
+            * checkbox column appears, pick rows, click Cancel to leave. The
+            * column is now permanent, so the button had nothing left to turn
+            * on — and an always-pressed toggle beside five other unlabelled
+            * icons is worse than no control at all.
+            *
+            * Clearing a selection moved to the bulk toolbar, which is where
+            * the selection count already is and the only place the action is
+            * meaningful.
+            */}
 
           {/* Divider */}
           <div className="h-4 w-px bg-gray-200 mx-1" />
@@ -2964,50 +3302,92 @@ export function AssetTableView({
             </div>
           )}
         </div>
-      </div>
-      )}
 
-      {/* Active Filters - compact */}
-      {!hideToolbar && activeFilters.length > 0 && (
-        <div className="flex items-center gap-1.5 pb-2 flex-wrap">
-          {activeFilters.map((filter, idx) => (
-            <span key={`${filter.type}-${filter.value}-${idx}`} className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 text-xs rounded-full">
-              {filter.label}
-              <button onClick={() => removeFilter(filter.type, filter.value)} className="hover:text-blue-900"><X className="w-3 h-3" /></button>
-            </span>
-          ))}
-          <button onClick={clearAllFilters} className="text-xs text-gray-500 hover:text-gray-700 ml-1 dark:hover:text-gray-200 dark:text-gray-400">Clear</button>
-        </div>
-      )}
-
-      {/* External filter slot (list-scoped filter chips etc.) */}
-      {!hideToolbar && filterBarSlot && (
-        <div className="pb-2">
-          {filterBarSlot}
-        </div>
-      )}
-
+      {/*
+        * ── The selection bar sits IN this row, not above the table ───────
+        *
+        * It used to be a block between the filter chips and the table with
+        * `mb-2`, so making a selection inserted a band of chrome and pushed
+        * every security down — the table moved under the reader's cursor at
+        * the exact moment they were working in it, and moved back when they
+        * cleared.
+        *
+        * Now it is the last child of the control row the search lives in,
+        * pushed right with `ml-auto`. The row already exists and already has
+        * its height, so selecting changes nothing about where the table
+        * starts. The filter chips and the external filter slot moved below
+        * the row's close to make room for it; they are unchanged otherwise.
+        */}
       {/* Selection Actions - compact */}
       {!hideToolbar && selectionMode && selectedAssetIds.size > 0 && (() => {
-        const selectedArr = Array.from(selectedAssetIds)
+        /*
+         * A bulk action operates on what the reader can SEE.
+         *
+         * `selectAllFiltered` already scopes selection to the filtered rows,
+         * but nothing re-checked the set afterwards -- so selecting rows and
+         * THEN narrowing the filter left them selected, counted and acted on
+         * while invisible. "3 selected" over a table showing one row, and a
+         * destructive verb that reached all three. The selection is not
+         * discarded (the reader may be about to widen the filter again); it
+         * is intersected with the visible rows at the moment of action, and
+         * the part that is out of view is stated rather than silently
+         * included.
+         */
+        const visibleIds = new Set(filteredAssets.map(a => a.id))
+        const selectedArr = Array.from(selectedAssetIds).filter(id => visibleIds.has(id))
+        const hiddenCount = selectedAssetIds.size - selectedArr.length
         // For row-specific removal checks, resolve selected asset IDs to their rows
         const removableCount = canRemoveRow
-          ? assets.filter(a => selectedAssetIds.has(a.id) && canRemoveRow(a._rowId || a.id)).length
+          ? assets.filter(a => selectedArr.includes(a.id) && canRemoveRow(a._rowId || a.id)).length
           : selectedArr.length
         const hasExclusions = canRemoveRow && removableCount < selectedArr.length
 
+        if (selectedArr.length === 0) {
+          return (
+            <div className="ml-auto flex flex-shrink-0 items-center gap-2 px-2.5 py-1 bg-blue-50 border border-blue-100 rounded-md">
+              <span className="whitespace-nowrap text-xs font-medium text-blue-700">
+                {hiddenCount} selected, none of them visible under this filter
+              </span>
+              <button
+                onClick={clearSelection}
+                className="text-xs text-blue-700 hover:text-blue-900 font-medium ml-2"
+              >
+                Clear
+              </button>
+            </div>
+          )
+        }
+
         return (
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-50 border border-blue-100 rounded-md mb-2">
-            <span className="text-xs font-medium text-blue-700">
+          <div className="ml-auto flex flex-shrink-0 items-center gap-2 px-2.5 py-1 bg-blue-50 border border-blue-100 rounded-md">
+            <span className="whitespace-nowrap text-xs font-medium text-blue-700">
               {selectedArr.length} selected
+              {hiddenCount > 0 && (
+                <span className="text-blue-500 font-normal">
+                  {` \u00B7 ${hiddenCount} hidden by the filter, not included`}
+                </span>
+              )}
               {hasExclusions && (
                 <span className="text-blue-500 font-normal">{` \u00B7 ${removableCount} removable`}</span>
               )}
             </span>
+            {/* Reversible verbs first. */}
+            {extraBulkActions?.map(a => (
+              <button
+                key={a.key}
+                onClick={() => a.onClick(selectedArr)}
+                className="text-xs text-blue-700 hover:text-blue-900 font-medium flex items-center gap-1"
+              >
+                {a.icon}
+                {a.label}
+              </button>
+            ))}
             {onBulkAction && removableCount > 0 && (
               <button
                 onClick={() => onBulkAction(selectedArr)}
-                className="text-xs text-blue-700 hover:text-blue-900 font-medium"
+                /* Red, because it is the one action here that destroys
+                   something. It used to look exactly like the others. */
+                className="text-xs text-red-600 hover:text-red-800 font-medium"
               >
                 {bulkActionLabel}
               </button>
@@ -3049,12 +3429,34 @@ export function AssetTableView({
                 </div>
               </div>
             )}
-            <button onClick={clearSelection} className="text-xs text-blue-600 hover:text-blue-800 ml-auto">
+            <button onClick={clearSelection} className="text-xs text-blue-600 hover:text-blue-800 ml-2">
               Clear
             </button>
           </div>
         )
       })()}
+      </div>
+      )}
+
+      {/* Active Filters - compact */}
+      {!hideToolbar && activeFilters.length > 0 && (
+        <div className="flex items-center gap-1.5 pb-2 flex-wrap">
+          {activeFilters.map((filter, idx) => (
+            <span key={`${filter.type}-${filter.value}-${idx}`} className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 text-xs rounded-full">
+              {filter.label}
+              <button onClick={() => removeFilter(filter.type, filter.value)} className="hover:text-blue-900"><X className="w-3 h-3" /></button>
+            </span>
+          ))}
+          <button onClick={clearAllFilters} className="text-xs text-gray-500 hover:text-gray-700 ml-1 dark:hover:text-gray-200 dark:text-gray-400">Clear</button>
+        </div>
+      )}
+
+      {/* External filter slot (list-scoped filter chips etc.) */}
+      {!hideToolbar && filterBarSlot && (
+        <div className="pb-2">
+          {filterBarSlot}
+        </div>
+      )}
 
       {/* Content */}
       {isLoading ? (
@@ -3145,6 +3547,22 @@ export function AssetTableView({
                           }}
                           className={clsx(
                             'pro-table-header-cell relative px-3 py-2.5 group transition-all duration-75',
+                            /*
+                             * The checkbox column centres its own glyph and
+                             * takes no horizontal padding.
+                             *
+                             * It is 32px wide holding a 16px icon. The header
+                             * was always `px-3` while the body cell takes
+                             * `densityConfig.padding`, which is `px-4` at
+                             * comfortable density — so the two checkboxes sat
+                             * 4px apart, and the body's 32px of padding inside
+                             * a 32px column pushed the glyph out of its cell
+                             * and over the row's colour pipe. Zero padding
+                             * plus centring makes the column's own width the
+                             * only thing positioning the glyph, which is the
+                             * one measurement both rows share.
+                             */
+                            col.id === 'select' && '!px-0 flex items-center justify-center',
                             // The label follows its column, or the heading sits
                             // over empty space while the figures sit right.
                             col.align === 'right' && 'text-right [&>div]:justify-end [&>button]:justify-end',
@@ -3592,7 +4010,12 @@ export function AssetTableView({
                   key={virtualizerKey}
                   style={{
                     height: rowVirtualizer.getTotalSize() + (insertAboveRow !== null ? densityRowHeight : 0),
-                    minWidth: totalTableWidth,
+                    /* Match the header exactly. The header reserves 40px for
+                       the hidden-columns affordance and the body did not, so
+                       the two disagreed by 40px whenever any column was
+                       hidden -- which is why the header could scroll clear of
+                       the rows beneath it at the right-hand edge. */
+                    minWidth: totalTableWidth + (hiddenColumns.length > 0 ? 40 : 0),
                     position: 'relative'
                   }}>
                   {/* Inline Insert Row - renders when insert mode is active */}
@@ -3635,7 +4058,9 @@ export function AssetTableView({
                     return (
                       <div
                         key={asset._rowId || asset.id}
-                        ref={hasWrapTextColumn && !isExpanded ? rowVirtualizer.measureElement : undefined}
+                        ref={(hasWrapTextColumn && !isExpanded) || (measureExpandedRows && isExpanded)
+                          ? rowVirtualizer.measureElement
+                          : undefined}
                         data-index={virtualRow.index}
                         className={clsx(
                           'pro-table-row absolute top-0 left-0 w-full group',
@@ -3659,8 +4084,12 @@ export function AssetTableView({
                         onDrop={canDragRows ? handleRowDrop : undefined}
                         onDragEnd={canDragRows ? handleRowDragEnd : undefined}
                         style={{
-                          height: isExpanded ? activeExpandedHeight : (hasWrapTextColumn ? 'auto' : densityRowHeight),
-                          minHeight: hasWrapTextColumn && !isExpanded ? densityRowHeight : undefined,
+                          height: isExpanded
+                            ? (measureExpandedRows ? 'auto' : activeExpandedHeight)
+                            : (hasWrapTextColumn ? 'auto' : densityRowHeight),
+                          minHeight: isExpanded
+                            ? (measureExpandedRows ? activeExpandedHeight : undefined)
+                            : (hasWrapTextColumn ? densityRowHeight : undefined),
                           transform: `translateY(${virtualRow.start + insertOffset}px)`,
                           boxShadow: accent?.color ? `inset 3px 0 0 0 ${accent.color}` : 'inset 0 0 0 0 transparent',
                           /*
@@ -3703,7 +4132,7 @@ export function AssetTableView({
                            */
                           className={clsx('flex items-center', isExpanded ? 'flex-shrink-0' : 'h-full')}
                           style={{
-                            minWidth: totalTableWidth + (canDragRows ? dragHandleWidth : 0),
+                            minWidth: totalTableWidth + (canDragRows ? dragHandleWidth : 0) + (hiddenColumns.length > 0 ? 40 : 0),
                             minHeight: densityRowHeight,
                             height: isExpanded ? densityRowHeight : undefined,
                           }}
@@ -3765,6 +4194,12 @@ export function AssetTableView({
                                   'h-full',
                                   col.wrapText && !isExpanded && 'items-start',
                                   densityConfig.padding,
+                                  /* Same override as the header, AFTER
+                                     densityConfig.padding so it wins at every
+                                     density. 16px of padding each side inside a
+                                     32px column pushed the glyph out of its own
+                                     cell and over the row's colour pipe. */
+                                  col.id === 'select' && '!px-0 justify-center',
                                   densityConfig.fontSize,
                                   isLastPinned && 'border-r-2 border-slate-200',
                                   cellIsFocused && 'focused'
@@ -3794,14 +4229,65 @@ export function AssetTableView({
                                         <button
                                           onMouseDown={(e) => e.preventDefault()}
                                           onClick={(e) => { e.stopPropagation(); toggleRowExpansion(asset.id) }}
+                                          /* Named and state-bearing. This is the only way into the
+                                             contextual panel, and it was an unlabelled icon: nothing
+                                             told a reader it existed, what it opened, or whether it
+                                             was already open. */
+                                          aria-expanded={isExpanded}
+                                          aria-label={`${isExpanded ? 'Hide' : 'Show'} details for ${asset.symbol ?? 'this security'}`}
+                                          title={`${isExpanded ? 'Hide' : 'Show'} details`}
                                           className="p-1 rounded hover:bg-gray-100 transition-colors dark:hover:bg-gray-700"
                                         >
                                           <ChevronRight className={clsx('h-3.5 w-3.5 text-gray-400 transition-transform duration-150', isExpanded && 'rotate-90')} />
                                         </button>
                                       )}
+                                      {/*
+                                        * Only in the STACKED mode, where the
+                                        * ticker carries the company name on a
+                                        * second line. That column is wide and the
+                                        * mark sits against two lines of text.
+                                        *
+                                        * NOT in the narrow ticker-only mode: a
+                                        * mark there truncated NVDA to "NVD.", and
+                                        * a clipped ticker is worse than no logo.
+                                        */}
+                                      {tickerCarriesCompany && (density as FullDensityMode) !== 'micro' && (
+                                        <CompanyMark
+                                          symbol={asset.symbol}
+                                          name={asset.company_name}
+                                          size="sm"
+                                          className="!h-5 !w-5"
+                                        />
+                                      )}
                                       <div className="min-w-0 flex-1">
                                         <div className="flex items-center gap-1.5 min-w-0">
-                                          <span className="pro-symbol">{asset.symbol}</span>
+                                          {/* The ticker never truncates. It is the
+                                              row's identity; everything beside it
+                                              gives way first. */}
+                                          {/*
+                                            * The ticker IS the route to the asset.
+                                            *
+                                            * It had no clickable ancestor at all --
+                                            * no button, no link, no title -- so the
+                                            * row's identity, the most obvious thing
+                                            * to press, led nowhere. Expansion is not
+                                            * lost: the named chevron beside it still
+                                            * opens the panel, and every other cell
+                                            * still opens its own lens. Identity goes
+                                            * to the page; data goes to the lens.
+                                            *
+                                            * `stopPropagation` so the row's own
+                                            * cell-click handler does not also fire
+                                            * and open a panel behind the new tab.
+                                            */}
+                                          <button
+                                            type="button"
+                                            onClick={(e) => { e.stopPropagation(); handleAssetClick(asset) }}
+                                            title={`Open the ${asset.symbol} asset page`}
+                                            className="pro-symbol whitespace-nowrap shrink-0 rounded hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                                          >
+                                            {asset.symbol}
+                                          </button>
                                           {/* Hide price target icon in micro mode */}
                                           {density !== 'micro' && asset.price_targets?.length > 0 && (
                                             <Target className="h-3 w-3 text-amber-500 flex-shrink-0" title={`${asset.price_targets.length} price target(s)`} />
@@ -3815,8 +4301,28 @@ export function AssetTableView({
                                   </div>
                                 )}
                                 {col.id === 'companyName' && (
-                                  <span className="pro-company-name flex-1 min-w-0 truncate">
-                                    {asset.company_name || '—'}
+                                  /*
+                                   * The mark lives HERE, not in the ticker cell.
+                                   * The ticker column has a fixed width and no
+                                   * slack: an 18px mark beside it truncated NVDA
+                                   * to "NVD.", and a clipped ticker is worse than
+                                   * no logo. The company column has the room, and
+                                   * a logo belongs beside the company's name
+                                   * anyway. Renders nothing when we hold no logo,
+                                   * so rows without one keep their full width.
+                                   */
+                                  <span className="flex items-center gap-2 flex-1 min-w-0">
+                                    {(density as FullDensityMode) !== 'micro' && (
+                                      <CompanyMark
+                                        symbol={asset.symbol}
+                                        name={asset.company_name}
+                                        size="sm"
+                                        className="!h-[18px] !w-[18px]"
+                                      />
+                                    )}
+                                    <span className="pro-company-name min-w-0 truncate">
+                                      {asset.company_name || '—'}
+                                    </span>
                                   </span>
                                 )}
                                 {col.id === 'coverage' && (() => {
@@ -4126,16 +4632,19 @@ export function AssetTableView({
                         </div>
                         {isExpanded && (
                           <div
-                          className="pro-expanded-row px-5 py-2 overflow-hidden"
+                          className={clsx('pro-expanded-row px-5 py-2', !measureExpandedRows && 'overflow-hidden')}
                           style={{
-                            height: activeExpandedHeight - densityRowHeight,
+                            /* Measuring: the panel states a floor and grows.
+                               Not measuring: the original fixed frame. */
+                            height: measureExpandedRows ? 'auto' : activeExpandedHeight - densityRowHeight,
+                            minHeight: measureExpandedRows ? activeExpandedHeight - densityRowHeight : undefined,
                             position: 'sticky',
                             left: 0,
                             width: tableVisibleWidth || '100%'
                           }}
                         >
-                            <div className="h-full flex flex-col overflow-hidden">
-                              <div className="flex-1 min-h-0 overflow-hidden">
+                            <div className={clsx('flex flex-col', measureExpandedRows ? 'min-h-full' : 'h-full overflow-hidden')}>
+                              <div className={clsx('flex-1 min-h-0', !measureExpandedRows && 'overflow-hidden')}>
                                 {/* A surface that supplies its own expansion owns it outright.
                                     Previously Enter-on-a-focused-cell could swap the slot for
                                     the metric detail panel mid-expansion, so a list row would
@@ -4401,6 +4910,22 @@ export function AssetTableView({
                           }}
                           className={clsx(
                             'pro-table-header-cell relative px-3 py-2.5 group transition-all duration-75',
+                            /*
+                             * The checkbox column centres its own glyph and
+                             * takes no horizontal padding.
+                             *
+                             * It is 32px wide holding a 16px icon. The header
+                             * was always `px-3` while the body cell takes
+                             * `densityConfig.padding`, which is `px-4` at
+                             * comfortable density — so the two checkboxes sat
+                             * 4px apart, and the body's 32px of padding inside
+                             * a 32px column pushed the glyph out of its cell
+                             * and over the row's colour pipe. Zero padding
+                             * plus centring makes the column's own width the
+                             * only thing positioning the glyph, which is the
+                             * one measurement both rows share.
+                             */
+                            col.id === 'select' && '!px-0 flex items-center justify-center',
                             // The label follows its column, or the heading sits
                             // over empty space while the figures sit right.
                             col.align === 'right' && 'text-right [&>div]:justify-end [&>button]:justify-end',
@@ -4481,7 +5006,7 @@ export function AssetTableView({
                 </div>
 
                 {/* Grouped Rows */}
-                <div style={{ minWidth: totalTableWidth + (canDragGroupedRows ? dragHandleWidth : 0) }}>
+                <div style={{ minWidth: totalTableWidth + (canDragGroupedRows ? dragHandleWidth : 0) + (hiddenColumns.length > 0 ? 40 : 0) }}>
                 {groupedAssets.map(group => {
                   const isDropTarget = canDragGroupedRows && dropTargetGroupId === group.key && dragGroupSourceKey !== group.key
                   return (
@@ -4685,6 +5210,10 @@ export function AssetTableView({
                                         'h-full',
                                         col.wrapText && !isExpanded && 'items-start',
                                         densityConfig.padding,
+                                        /* Same override as the header, and it
+                                           must come AFTER densityConfig.padding
+                                           so it wins at every density. */
+                                        col.id === 'select' && '!px-0 justify-center',
                                         densityConfig.fontSize,
                                         isLastPinned && 'border-r-2 border-slate-200'
                                       )}
@@ -4712,6 +5241,13 @@ export function AssetTableView({
                                               <button
                                                 onMouseDown={(e) => e.preventDefault()}
                                                 onClick={(e) => { e.stopPropagation(); toggleRowExpansion(asset.id) }}
+                                                /* Named and state-bearing. This is the only way into the
+                                                   contextual panel, and it was an unlabelled icon: nothing
+                                                   told a reader it existed, what it opened, or whether it
+                                                   was already open. */
+                                                aria-expanded={isExpanded}
+                                                aria-label={`${isExpanded ? 'Hide' : 'Show'} details for ${asset.symbol ?? 'this security'}`}
+                                                title={`${isExpanded ? 'Hide' : 'Show'} details`}
                                                 className="p-1 rounded hover:bg-gray-100 transition-colors dark:hover:bg-gray-700"
                                               >
                                                 <ChevronRight className={clsx('h-3.5 w-3.5 text-gray-400 transition-transform duration-150', isExpanded && 'rotate-90')} />
@@ -4719,7 +5255,14 @@ export function AssetTableView({
                                             )}
                                             <div className="min-w-0 flex-1">
                                               <div className="flex items-center gap-1.5 min-w-0">
-                                                <span className="pro-symbol">{asset.symbol}</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => { e.stopPropagation(); handleAssetClick(asset) }}
+                                                  title={`Open the ${asset.symbol} asset page`}
+                                                  className="pro-symbol rounded hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                                                >
+                                                  {asset.symbol}
+                                                </button>
                                                 {density !== 'micro' && asset.price_targets?.length > 0 && (
                                                   <Target className="h-3 w-3 text-amber-500 flex-shrink-0" title={`${asset.price_targets.length} price target(s)`} />
                                                 )}
@@ -4734,8 +5277,22 @@ export function AssetTableView({
                                         </div>
                                       )}
                                       {col.id === 'companyName' && (
-                                        <span className="pro-company-name flex-1 min-w-0 truncate">
-                                          {asset.company_name || '\u2014'}
+                                        /* The Lists rendering path. Same mark,
+                                           same 18px, same column as All Assets:
+                                           a security must not look like two
+                                           different things on two surfaces. */
+                                        <span className="flex items-center gap-2 flex-1 min-w-0">
+                                          {(effectiveDensity as FullDensityMode) !== 'micro' && (
+                                            <CompanyMark
+                                              symbol={asset.symbol}
+                                              name={asset.company_name}
+                                              size="sm"
+                                              className="!h-[18px] !w-[18px]"
+                                            />
+                                          )}
+                                          <span className="pro-company-name min-w-0 truncate">
+                                            {asset.company_name || '\u2014'}
+                                          </span>
                                         </span>
                                       )}
                                       {col.id === 'coverage' && (() => {
@@ -5035,16 +5592,19 @@ export function AssetTableView({
                               {/* Expanded content */}
                               {isExpanded && (
                                 <div
-                          className="pro-expanded-row px-5 py-2 overflow-hidden"
+                          className={clsx('pro-expanded-row px-5 py-2', !measureExpandedRows && 'overflow-hidden')}
                           style={{
-                            height: activeExpandedHeight - densityRowHeight,
+                            /* Same rule as the ungrouped branch above: grouping
+                               a list must not bring the clipping back. */
+                            height: measureExpandedRows ? 'auto' : activeExpandedHeight - densityRowHeight,
+                            minHeight: measureExpandedRows ? activeExpandedHeight - densityRowHeight : undefined,
                             position: 'sticky',
                             left: 0,
                             width: tableVisibleWidth || '100%'
                           }}
                         >
-                                  <div className="h-full flex flex-col overflow-hidden">
-                                    <div className="flex-1 min-h-0 overflow-hidden">
+                                  <div className={clsx('flex flex-col', measureExpandedRows ? 'min-h-full' : 'h-full overflow-hidden')}>
+                                    <div className={clsx('flex-1 min-h-0', !measureExpandedRows && 'overflow-hidden')}>
                                       {/* See the ungrouped branch: the slot owns the expansion. */}
                                       {expandedRowSlot
                                         ? expandedRowSlot(

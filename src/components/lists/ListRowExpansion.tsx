@@ -58,6 +58,9 @@ import {
   MODE_ORDER, MODE_LABEL, modeForEntryColumn, entryTokenFor, type ListRowMode,
 } from './listRowModes'
 import { pricingSymbolOf } from '../../lib/market-data/identity'
+import { askAI } from '../../lib/engagement'
+import { askAiIssue, askAiSeedPrompt } from '../../lib/lists/ask-ai-prompts'
+import type { AssetFocus } from '../../lib/desktop-asset'
 import { useUpdateListItem } from '../../hooks/lists/useUpdateListItem'
 import { useAssetWorkspace } from '../../hooks/useAssetWorkspace'
 import {
@@ -72,6 +75,7 @@ import { pipelineTabFor } from '../../lib/desktop-ideas'
 import { useContributions } from '../../hooks/useContributions'
 import { CORE_SECTIONS, STATE_LABEL } from '../../lib/desktop-research/model'
 import { windowReturn } from '../../lib/lists/price-metrics'
+import { stageLabel } from '../../lib/lists/work-state'
 import type { ListRowSignal } from '../../hooks/lists/useListRowSignals'
 
 export interface ListRowCoverage {
@@ -109,7 +113,17 @@ interface ListRowExpansionProps {
   onEntryChange?: (entryColumnId: string) => void
   /** Batched for the whole list by `useListRowSignals`. */
   signal?: ListRowSignal
-  onOpenAsset?: () => void
+  /**
+   * Open the Asset Page for this row.
+   *
+   * Takes the part of the asset the reader asked for, because the three
+   * buttons that use it mean three different destinations: "Open full case"
+   * means the research, "Set a target in the case" means the valuation, and
+   * "Open active idea" means the decision. All three used to call one
+   * no-argument handler, so all three landed in the same place -- and, as it
+   * turned out, in no place at all.
+   */
+  onOpenAsset?: (focus?: AssetFocus) => void
   /**
    * Opens the page-level `AddTradeIdeaModal` with this asset preselected.
    *
@@ -348,7 +362,19 @@ export function ListRowExpansion({
        */
       const move = quote?.changePercent == null ? NaN : Number(quote.changePercent)
       const corroborated = Number.isFinite(move) && move !== 0
-      return { displaySpot: live, displaySpotLabel: corroborated ? 'live' : 'undated' }
+      /*
+       * "intraday", not "live".
+       *
+       * The test above proves the quote came from a tape -- it produced a
+       * day's move -- but it says nothing about DELAY. The provider is
+       * EODHD, which is confirmed as serving real requests, and nothing in
+       * the entitlement path establishes a real-time tier rather than the
+       * delayed feed its standard plans serve. "live" asserts real-time to a
+       * portfolio manager; "intraday" claims exactly what was demonstrated,
+       * which is that this is a within-session price rather than a close.
+       * Upgrade the word only alongside evidence of the entitlement.
+       */
+      return { displaySpot: live, displaySpotLabel: corroborated ? 'intraday' : 'undated' }
     }
     if (spot != null) {
       const last = history?.length ? history[history.length - 1] : null
@@ -501,12 +527,36 @@ export function ListRowExpansion({
    * no mapping table, so a stage added to the enum reads correctly here
    * without this file being edited, which a lookup would not.
    */
-  const ideaLabel = activeIdea
+  /*
+   * The table and this panel must name the SAME record in the SAME words.
+   *
+   * They did neither. On META the row read "ADD · Recommendation ready" and
+   * the panel beneath it read "ADD · Developing", which is the interface
+   * contradicting itself about what stage a live recommendation is at.
+   * Three separate causes, all here:
+   *
+   *   1. A different RECORD. The row uses `signal.idea`; this used
+   *      `liveIdeas[0]`, a different query with its own ordering. When a name
+   *      carries more than one live idea the two pick different ones.
+   *   2. A different FIELD. The row reads `direction`, this read `action`.
+   *   3. A different VOCABULARY. The row maps through `stageLabel`, this
+   *      de-underscored the raw enum, so `ready_to_recommend` became "Ready
+   *      to recommend" here and "Recommendation ready" there -- the same
+   *      state, printed two ways, directly above one another.
+   *
+   * The comment this replaces defended (3) on the grounds that a lookup would
+   * need editing when a stage is added. It would not: `stageLabel` already
+   * falls back to the de-underscored value for a stage it has not seen, so
+   * the canonical function has the property the hand-rolled one was written
+   * for, and agrees with the table as well.
+   */
+  const labelledIdea = signal?.idea ?? activeIdea
+  const ideaLabel = labelledIdea
     ? [
-      (activeIdea.action ?? 'idea').toUpperCase(),
-      activeIdea.stage
-        ? String(activeIdea.stage).replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
-        : null,
+      ((labelledIdea as { direction?: string | null; action?: string | null }).direction
+        ?? (labelledIdea as { action?: string | null }).action
+        ?? 'idea').toUpperCase(),
+      labelledIdea.stage ? stageLabel(labelledIdea.stage) : null,
     ].filter(Boolean).join(' · ')
     : null
 
@@ -746,7 +796,9 @@ export function ListRowExpansion({
   )
 
   const openFullCase = onOpenAsset ? (
-    <QuietButton onClick={onOpenAsset} icon={ExternalLink}>Open full case</QuietButton>
+    // The case IS the research. Landing on Overview and making the reader
+    // find it again is the thing this button exists to avoid.
+    <QuietButton onClick={() => onOpenAsset('research')} icon={ExternalLink}>Open full case</QuietButton>
   ) : null
 
   const flagButton = (
@@ -803,7 +855,7 @@ export function ListRowExpansion({
       return (
         <>
           {onOpenAsset && (
-            <QuietButton onClick={onOpenAsset} icon={ExternalLink}>Set a target in the case</QuietButton>
+            <QuietButton onClick={() => onOpenAsset('research')} icon={ExternalLink}>Set a target in the case</QuietButton>
           )}
           {common}
         </>
@@ -815,7 +867,7 @@ export function ListRowExpansion({
       <>
         {reviewPrompt}
         {!reviewPrompt && activeIdea && onOpenAsset && (
-          <PrimaryButton onClick={onOpenAsset} icon={ArrowUpRight}>Open active idea</PrimaryButton>
+          <PrimaryButton onClick={() => onOpenAsset('decisions')} icon={ArrowUpRight}>Open active idea</PrimaryButton>
         )}
         {!reviewPrompt && !activeIdea && writtenCaseSections.length === 0 && (
           <PrimaryButton onClick={() => setMode('research')} icon={Pencil}>Write the case</PrimaryButton>
@@ -1007,6 +1059,55 @@ export function ListRowExpansion({
         maximized={maximized}
         onToggleMaximize={onToggleMaximize}
         /*
+         * The asset page, reachable from every lens.
+         *
+         * Uses the same `onOpenAsset` the footer's "Open full case" uses, but
+         * with no focus argument, so it lands on the asset's own overview
+         * rather than on Research. The two are different destinations and now
+         * both exist: the header goes to the asset, the footer to its case.
+         */
+        onOpenAssetPage={onOpenAsset ? () => onOpenAsset() : undefined}
+        /*
+         * ACT AI, asked about this security from this lens.
+         *
+         * Goes through `askAI` -- the same engagement seam the Asset Page's
+         * "Ask ACT AI" uses -- so the pane, the thread, the provider and the
+         * authorization are all the ones that already exist. The target
+         * carries the asset and the book so the pane binds to the right
+         * object instead of a bare string; the seed and the issue are built
+         * together because the pane drops a seed that arrives without one.
+         *
+         * Nothing is sent here. The composer is filled and the reader decides
+         * whether to press send, which is both the right behaviour and the
+         * reason this control can be exercised in testing at no cost.
+         */
+        onAskAi={() => {
+          const facts = {
+            symbol: asset.symbol,
+            companyName: asset.company_name,
+            target,
+            upsidePct,
+            weightPct,
+            bookName: primaryPosition?.portfolioName ?? signal?.bookName ?? null,
+            ideaLabel,
+            newSinceReview,
+          }
+          askAI({
+            objectType: 'asset',
+            objectId: asset.id,
+            label: asset.company_name
+              ? `${asset.symbol} ${asset.company_name}`
+              : asset.symbol,
+            symbol: asset.symbol ?? undefined,
+            assetId: asset.id,
+            portfolioId: primaryPosition?.portfolioId ?? undefined,
+            portfolioName: primaryPosition?.portfolioName ?? undefined,
+            origin: { surface: 'lists-expansion' },
+            issue: { title: askAiIssue(activeMode, facts) },
+            seedPrompt: askAiSeedPrompt(activeMode, facts),
+          })
+        }}
+        /*
          * The desk's stance, stated once above every mode.
          *
          * Identical in all six — the view does not change because the reader
@@ -1047,6 +1148,8 @@ export function ListRowExpansion({
                 closes={signal?.closes ?? null}
                 // Overview's thumbnail is the door to the real chart.
                 onOpenMarket={() => setMode('market')}
+                // And "What is owed" is the door to the work it names.
+                onOpenWork={availableModes.includes('work') ? () => setMode('work') : undefined}
                 weightPct={weightPct} shares={primaryPosition?.shares ?? null}
                 bookName={primaryPosition?.portfolioName ?? signal?.bookName}
                 proposedWeightPct={signal?.idea?.proposedWeight ?? null}

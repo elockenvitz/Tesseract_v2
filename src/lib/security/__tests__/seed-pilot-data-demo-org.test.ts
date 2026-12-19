@@ -117,6 +117,23 @@ function makeAdmin(presentSymbols: string[], symbolsWithoutScenarios: string[] =
       update(patch: unknown) { rec.op = 'update'; void patch; push(); return b },
       eq(col: string, val: unknown) { rec.filters[col] = val; return b },
       in(col: string, val: unknown) { rec.filters[`${col}__in`] = val; return b },
+      /*
+       * `.is()` exists because the workflow seeding became idempotent: it now
+       * reads the live template names with
+       * `.is('parent_workflow_id', null)` -- templates are the rows with no
+       * parent; branch runs have one -- and inserts only the missing names.
+       *
+       * Without this method the mock threw
+       * `admin.from(...).select(...).eq(...).is is not a function`, which
+       * failed TWENTY assertions in this file at once and read like twenty
+       * separate regressions. A chainable mock that implements a subset of the
+       * client silently pins which subset the code may use.
+       *
+       * Recorded as `col__is` rather than merged into `filters[col]`, so an
+       * assertion can tell `.is(x, null)` from `.eq(x, null)`. They are
+       * different SQL -- IS NULL versus = NULL, the latter matching nothing.
+       */
+      is(col: string, val: unknown) { rec.filters[`${col}__is`] = val; return b },
       maybeSingle() { push(); return Promise.resolve(resultFor()) },
       then<T>(ok: (v: { data: unknown; error: null }) => T, bad?: (e: unknown) => T) {
         push()
@@ -195,9 +212,27 @@ describe('which organization may receive demo research content', () => {
 // ============================================================================
 
 describe('teardown cannot reach rows it does not own', () => {
+  /*
+   * What teardown deletes BY DEFAULT.
+   *
+   * `coverage` and `workflows` were both removed from this list, each for its
+   * own reason, and both removals are the point rather than an oversight:
+   *
+   *   - `coverage` is no longer deleted AT ALL. Deleting and re-inserting all
+   *     38 rows each run fired `log_coverage_change` twice per row per run and
+   *     wrote 3,762 actorless `coverage_history` rows into what is meant to be
+   *     an audit trail. `seedCoverageConverging` now inserts what is missing
+   *     and updates only genuinely-different fields. Upserting would NOT have
+   *     fixed it: that trigger's UPDATE branch ends in
+   *     `ELSE v_change_type := 'dates_changed'`, so it writes history for an
+   *     update that changed nothing.
+   *   - `workflows` is now CONDITIONAL on the fourth parameter, which defaults
+   *     to false. The call below passes three arguments, so it gets the
+   *     default.
+   */
   const RESEARCH_TABLES = [
     'price_target_outcomes', 'decision_reviews', 'analyst_price_targets',
-    'price_targets', 'asset_notes', 'coverage', 'workflows',
+    'price_targets', 'asset_notes',
   ]
 
   it('applies BOTH an organization filter and an authorship filter to every delete', async () => {
@@ -214,6 +249,44 @@ describe('teardown cannot reach rows it does not own', () => {
       expect(authorFilter, `${d.table} delete has no authorship filter`).toBeDefined()
       expect(d.filters[authorFilter!]).toEqual([SEATS.analyst, SEATS.pm, SEATS.cio])
     }
+  })
+
+  it('NEVER deletes coverage, because that is what polluted the audit trail', async () => {
+    /*
+     * The narrow assertion that replaces coverage's place in the list above.
+     * Dropping it from RESEARCH_TABLES alone would leave nothing watching:
+     * a future change could reinstate the delete and this suite would pass.
+     *
+     * 3,762 actorless coverage_history rows came from the delete+insert this
+     * forbids. `log_coverage_change` stamps `changed_by` from `auth.uid()`,
+     * which is null under service_role, so every machine-written row is
+     * actorless and every human one is not -- an exact discriminator, and the
+     * reason the cleanup could be scoped without guessing from dates.
+     */
+    const { admin, calls } = makeAdmin([])
+    await deleteResearchRows(admin, DEMO_ORG, [SEATS.analyst, SEATS.pm, SEATS.cio])
+    expect(deletes(calls).map(d => d.table)).not.toContain('coverage')
+  })
+
+  it('clears workflow templates ONLY when explicitly asked', async () => {
+    /*
+     * The fourth parameter is load-bearing and defaults to false. The re-seed
+     * route runs on EVERY re-seed, and clearing templates there fails the
+     * moment anything references a workflow
+     * (`asset_checklist_items_workflow_id_fkey`) -- the error that blocked two
+     * staging seed runs. Safe to omit because `seedResearch` skips template
+     * names that already exist, so they cannot accumulate.
+     *
+     * Both directions asserted: omitted/false must NOT delete, true MUST.
+     * Asserting only one side would let the parameter be ignored entirely.
+     */
+    const off = makeAdmin([])
+    await deleteResearchRows(off.admin, DEMO_ORG, [SEATS.analyst], false)
+    expect(deletes(off.calls).map(d => d.table)).not.toContain('workflows')
+
+    const on = makeAdmin([])
+    await deleteResearchRows(on.admin, DEMO_ORG, [SEATS.analyst], true)
+    expect(deletes(on.calls).map(d => d.table)).toContain('workflows')
   })
 
   it('deletes nothing at all when there are no demo users to match', async () => {
@@ -587,7 +660,32 @@ describe('handler creates nothing before the demo gate', () => {
      * behaviour untouched. The property worth asserting is that teardown
      * passes the org and the demo user ids to `deleteResearchRows`, not which
      * local variable holds the client.
+     *
+     * It then broke a SECOND time, the same way, when the function gained a
+     * fourth parameter: the pattern ended `demoUserIds\s*\)`, so it pinned the
+     * call's ARITY, which is precisely the kind of incidental detail the
+     * comment above says not to pin. Trailing arguments are now allowed.
      */
-    expect(src).toMatch(/deleteResearchRows\(\s*(\/\/[^\n]*\n\s*)*\w+,\s*organization_id,\s*demoUserIds\s*\)/)
+    expect(src).toMatch(/deleteResearchRows\(\s*(\/\/[^\n]*\n\s*)*\w+,\s*organization_id,\s*demoUserIds\s*[,)]/)
+  })
+
+  it('does NOT clear workflow templates on the re-seed path', () => {
+    /*
+     * Widened above, so this narrows where it actually matters -- the fourth
+     * argument is load-bearing and nothing was asserting it.
+     *
+     * `deleteResearchRows` takes `includeWorkflows`, and this route runs on
+     * EVERY re-seed, not only on a teardown. Passing `true` makes the delete
+     * fail the moment anything references a workflow
+     * (`asset_checklist_items_workflow_id_fkey`), which is the error that
+     * blocked two staging seed runs. It is safe to omit the clear because
+     * `seedResearch` skips template names that already exist, so they cannot
+     * accumulate.
+     *
+     * Asserting the VALUE, not just that a fourth argument exists: `true`
+     * here would compile, read plausibly, and reintroduce the failure.
+     */
+    expect(src).toMatch(/deleteResearchRows\([\s\S]{0,200}?demoUserIds,\s*false\s*\)/)
+    expect(src).not.toMatch(/deleteResearchRows\([\s\S]{0,200}?demoUserIds,\s*true\s*\)/)
   })
 })

@@ -120,9 +120,18 @@
   background: rgba(59, 130, 246, 0.05) !important;
 }
 
+/*
+ * The selected marker paints; it does not take layout.
+ *
+ * This was `border-left: 2px`, which is part of the box — so selecting a
+ * row moved every cell in it 2px right, and the row's checkbox stopped
+ * lining up with the header's at the moment it was ticked. An inset shadow
+ * draws the same 2px bar in the same place and occupies no width, so a
+ * selected row and an unselected one share one geometry.
+ */
 .pro-table-row.selected {
   background: rgba(59, 130, 246, 0.06) !important;
-  border-left: 2px solid #3b82f6;
+  box-shadow: inset 2px 0 0 0 #3b82f6;
 }
 
 .pro-table-row.selected:hover {

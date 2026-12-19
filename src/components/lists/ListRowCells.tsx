@@ -188,9 +188,23 @@ export function listSortComparators(
      * cell draws from. A refused return (`short-lookback`, `not-comparable`)
      * sorts to the bottom of a descending click rather than as a zero —
      * "we cannot say" is not "it did not move". */
+    /* No `?? current_price` fallback, unlike the three below it had.
+     *
+     * `assets.current_price` is a fossil of the August 2026 seed: no writer,
+     * no scheduled refresh, NULL for 56% of held assets, and every sampled
+     * row last written 2026-08-18. Sorting a December list by it does not
+     * order the names badly, it orders them by a different quantity -- an
+     * August price against a December one is not a comparison. The 56% that
+     * are NULL already sorted to the bottom, so the fallback only ever
+     * applied to the minority that could be most misleading.
+     *
+     * Without it, a name with no cached history sorts to the bottom of a
+     * descending click like any other unanswerable figure, which is the rule
+     * the sibling comparators already follow and which the comment above
+     * states: "we cannot say" is not "it did not move". */
     list_last: (a, b) =>
-      num(marketFor?.(a?.symbol)?.lastClose?.close ?? a?.current_price)
-      - num(marketFor?.(b?.symbol)?.lastClose?.close ?? b?.current_price),
+      num(marketFor?.(a?.symbol)?.lastClose?.close)
+      - num(marketFor?.(b?.symbol)?.lastClose?.close),
     list_1m: (a, b) => num(marketFor?.(a?.symbol)?.m1.pct) - num(marketFor?.(b?.symbol)?.m1.pct),
     list_6m: (a, b) => num(marketFor?.(a?.symbol)?.m6.pct) - num(marketFor?.(b?.symbol)?.m6.pct),
     // The shape sorts by the move it draws, which is the month.
@@ -651,19 +665,40 @@ function ViewCell({ signal, price }: { signal: ListRowSignal; price: number | nu
 
   return (
     <span className="flex flex-col min-w-0 max-w-full gap-[3px] leading-none">
+      {/*
+        * An unassigned RATING is not the absence of a VIEW.
+        *
+        * Nothing in this corpus carries a formal rating, so every row in
+        * Research mode led with "not rated" printed directly above its own
+        * price target -- five names with written cases and five to ten notes
+        * each, every one of them announcing that we have no view, over the
+        * number that states the view. The target IS the view; the pill is
+        * one particular way of expressing it.
+        *
+        * So "not rated" is shown only where there is no target to speak for
+        * the view instead. It is not information lost: with a target on
+        * screen the absent pill already says no formal rating was assigned,
+        * and the title below says it in words for anyone who wants it. The
+        * cell still renders nothing at all when there is neither, which is
+        * the only state that genuinely means "no view".
+        */}
       {signal.ratingValue ? (
         <Hit entry="case" title={signal.conviction ? `${signal.conviction} conviction` : undefined}>
           <RatingPill value={signal.ratingValue} color={signal.ratingColor} />
           {signal.conviction && <ConvictionBars level={signal.conviction} />}
         </Hit>
-      ) : (
+      ) : signal.targetPrice == null ? (
         <span className="text-[10.5px] leading-none text-gray-300 dark:text-gray-600">not rated</span>
-      )}
+      ) : null}
 
       {signal.targetPrice != null ? (
         <Hit
           entry="valuation"
-          title={price != null ? `Against the last stored price of ${price.toFixed(2)}` : undefined}
+          title={[
+            price != null ? `Against the last stored price of ${price.toFixed(2)}` : null,
+            // Where the pill is absent, say so here rather than over the number.
+            signal.ratingValue ? null : 'No formal rating assigned',
+          ].filter(Boolean).join(' · ') || undefined}
         >
           <span className="text-[11.5px] font-semibold tabular-nums text-gray-700 dark:text-gray-200">
             ${signal.targetPrice.toFixed(2)}
@@ -816,14 +851,38 @@ function LastCell({ price, liveQuotePrice, market }: {
   if (shown == null) return null
   const fromClose = liveQuotePrice == null && close != null
   const stale = fromClose && (market?.ageDays ?? 0) > 4
+  /*
+   * The third fallback is `assets.current_price`, which is a FOSSIL: no
+   * writer, no scheduled refresh, and every sampled row last written
+   * 2026-08-18. It was rendered in the same weight as a live quote, with no
+   * marker and no tooltip, so an August price read as today's. That is the
+   * provenance rule broken on the surface a reader scans fastest -- a figure
+   * shown to a user has to be traceable to its source.
+   *
+   * It is still SHOWN, because a price with a known origin beats a blank,
+   * and still marked, because an unmarked one is a false claim.
+   */
+  const fromFossil = liveQuotePrice == null && close == null && price != null
   return (
     <Hit entry="last" block>
       <span
-        className="text-[13px] font-semibold tabular-nums text-gray-900 dark:text-gray-100"
-        title={fromClose && close ? `Close of ${close.date}` : undefined}
+        className={clsx(
+          'text-[13px] font-semibold tabular-nums',
+          fromFossil
+            ? 'text-gray-400 dark:text-gray-500'
+            : 'text-gray-900 dark:text-gray-100',
+        )}
+        title={
+          fromClose && close ? `Close of ${close.date}`
+            : fromFossil ? 'Last stored price. No recent market data for this security.'
+            : undefined
+        }
       >
         {shown.toFixed(2)}
       </span>
+      {fromFossil && (
+        <span className="text-[10px] text-gray-400 dark:text-gray-500">stored</span>
+      )}
       {stale && (
         <span className="text-[10px] tabular-nums text-amber-700 dark:text-amber-500">
           {market!.ageDays}d old

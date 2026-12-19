@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react'
+import { useState, useRef } from 'react'
 import { Circle, Check } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useListStatuses } from '../../hooks/lists/useListStatuses'
@@ -46,9 +46,18 @@ export function ListStatusCell({ rowId, listId, status, canEdit }: ListStatusCel
       {status.name}
     </span>
   ) : (
+    /*
+     * An em-dash is not a control.
+     *
+     * Unset, this rendered as a bare "—" whose only clue to its purpose was a
+     * `title` tooltip -- so an action the product supports looked like a
+     * missing value, and nobody would click it. It now says what it does
+     * where the reader can edit it, and stays a dash where they cannot,
+     * because there "no status" is genuinely the whole message.
+     */
     <span className="inline-flex items-center gap-1 text-gray-400 dark:text-gray-500 text-[13px]">
       <Circle className="h-3 w-3" />
-      —
+      {canEdit ? <span className="text-[11.5px]">Set status</span> : '—'}
     </span>
   )
 

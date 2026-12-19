@@ -14,17 +14,39 @@
  */
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { requirePublishableKey } from '../_shared/publishable-key.ts'
 import { typedClient } from '../_shared/supabase-typed.ts'
 import { authorizeSeedRequest } from './authorize.ts'
 import {
-  DEMO_ORGANIZATION_NAME,
   MIN_SEAT_PASSWORD_LENGTH,
   authorizeDemoResearchSeeding,
+  expectedDemoOrganizationName,
   isSeatPasswordAcceptable,
 } from './demo-org.ts'
 import { deleteResearchRows, seedResearch } from './seed-research.ts'
+
+/**
+ * An auth user, as the three `listUsers()` callbacks in this file read one.
+ *
+ * `deno check` reports five `TS7006: Parameter 'u' implicitly has an 'any'
+ * type` on those callbacks. The import is `@supabase/supabase-js@2` with no
+ * patch pin, so the element type of `data.users` stopped being inferable when
+ * the resolved release changed -- no code here moved. The aggregate total did
+ * not rise (5 against a baseline of 30), which is why only the per-file
+ * baseline catches it.
+ *
+ * Narrow on purpose: these are the only three fields the callbacks touch, so
+ * the annotation cannot silently widen into an `any` again if the upstream
+ * type moves. `app_metadata` is a bag of unknowns rather than a typed shape --
+ * it is whatever was written at sign-up, and `is_demo_user` is read as a
+ * truthy flag, not asserted to be a boolean.
+ */
+type AuthUserRef = {
+  id: string
+  email?: string | null
+  app_metadata?: Record<string, unknown> | null
+}
 
 // ============================================================================
 // The columns these tables actually have, so the writes are checked
@@ -106,6 +128,30 @@ interface PortfolioTeamRow {
   created_at?: string
   focus?: string | null
   source_team_node_id?: string | null
+}
+
+/*
+ * Transcribed from the live schema, MEASURED on both projects 2026-12-12 via
+ * information_schema.columns, identical on each:
+ *
+ *   id, accepted_trade_id, user_id, content, comment_type, metadata, created_at
+ *
+ * The seeder does not insert into this table; the interface exists because the
+ * TEARDOWN deletes from it, and the teardown named a `created_by` column that
+ * has never existed on either project. There was no declaration here for that
+ * name to disagree with, so nothing caught it. With the row shape declared,
+ * the purge-pair check in
+ * src/lib/security/__tests__/seed-pilot-data-column-agreement.test.ts has
+ * something to verify against.
+ */
+interface AcceptedTradeCommentRow {
+  id?: string
+  accepted_trade_id: string
+  user_id: string
+  content: string
+  comment_type?: string | null
+  metadata?: Record<string, unknown> | null
+  created_at?: string
 }
 
 interface AssetRow {
@@ -244,6 +290,23 @@ interface LabVariantRow {
   decision_request_id?: string | null
 }
 
+/*
+ * Transcribed from the live schema, MEASURED on staging 2026-12-12. Only the
+ * columns this seeder sets or the teardown purges by are declared; the table
+ * has more.
+ *
+ * `simulation_trades.simulation_id` is NOT NULL and references
+ * simulations(id), so a simulation trade cannot exist without one of these.
+ */
+interface SimulationRow {
+  id?: string
+  portfolio_id: string
+  name: string
+  status?: string
+  baseline_total_value?: number | null
+  created_by?: string | null
+}
+
 interface SimulationTradeRow {
   id?: string
   simulation_id: string
@@ -340,10 +403,12 @@ interface PilotTables {
   users: UserRow
   organization_memberships: OrganizationMembershipRow
   portfolio_team: PortfolioTeamRow
+  accepted_trade_comments: AcceptedTradeCommentRow
   assets: AssetRow
   trade_queue_items: TradeQueueItemRow
   trade_labs: TradeLabRow
   lab_variants: LabVariantRow
+  simulations: SimulationRow
   simulation_trades: SimulationTradeRow
   decision_requests: DecisionRequestRow
   accepted_trades: AcceptedTradeRow
@@ -449,6 +514,10 @@ const SAMPLE_VARIANT = {
   symbol: 'NVDA',
   action: 'add' as const,
   sizing_input: '+0.5',
+  /* The share count this variant resolves to, carried onto its
+   * simulation_trades row. Synthetic and a round lot, like
+   * SAMPLE_ACCEPTED_TRADE.resolved_delta_shares. */
+  resolved_shares: 800,
 }
 
 // Decision request (analyst asks PM to review)
@@ -464,6 +533,12 @@ const SAMPLE_ACCEPTED_TRADE = {
   symbol: 'MSFT',
   action: 'add',
   sizing_input: '+0.5',
+  /* The resolved share count the promotion commits. See the F-003b comment
+   * at the insert: the trigger refuses a simulation-sourced trade that
+   * carries neither resolved shares nor a price, and shares is the honest
+   * one to supply because it asserts nothing about a market. Synthetic, and
+   * a round lot so it reads as illustrative. */
+  resolved_delta_shares: 1200,
   acceptance_note: 'Adding 50bps on Azure re-acceleration thesis. Will revisit after Q2 earnings.',
   /* 'trade_lab' is NOT an accepted value. Measured 2026-11-29:
    *   accepted_trades_source_check
@@ -556,10 +631,17 @@ serve(async (req: Request) => {
 // Seed Handler
 // ============================================================================
 
-async function handleSeed(
-  body: Record<string, unknown>,
-  rawAdmin: ReturnType<typeof createClient>,
-) {
+/*
+ * `SupabaseClient`, not `ReturnType<typeof createClient>`.
+ *
+ * `createClient` is generic, so `ReturnType<typeof createClient>`
+ * instantiates it with its DEFAULT type arguments. In supabase-js 2.120 the
+ * defaults no longer match what an actual `createClient(url, key, opts)` call
+ * infers, so passing the real client to a parameter typed that way is a
+ * TS2345 -- a type error about nothing, caused by naming the signature's
+ * defaults instead of the client.
+ */
+async function handleSeed(body: Record<string, unknown>, rawAdmin: SupabaseClient) {
   /*
    * `admin` is the TYPED view of the same client, so every `.from(...)` below
    * is checked against the row shapes declared at the top of this file. The
@@ -619,10 +701,18 @@ async function handleSeed(
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
-    if (org.name !== DEMO_ORGANIZATION_NAME) {
+    /*
+     * The expected name now comes from the allowlist entry for THIS id, not
+     * from a constant shared by every entry -- production's demo org is
+     * `Tesseract Demo` and staging's is `Brightwater Capital`. Still a hard
+     * refusal on mismatch; still a second signal rather than the
+     * authorization, which remains the id.
+     */
+    const expectedName = expectedDemoOrganizationName(organization_id)
+    if (org.name !== expectedName) {
       return new Response(JSON.stringify({
         error: 'allowlisted_organization_name_mismatch',
-        detail: `Allowlisted id resolves to "${org.name}", expected "${DEMO_ORGANIZATION_NAME}". Refusing to seed.`,
+        detail: `Allowlisted id resolves to "${org.name}", expected "${expectedName}". Refusing to seed.`,
       }), {
         status: 409,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -642,12 +732,12 @@ async function handleSeed(
   if (existingIds.length > 0) {
     const { data: existingDemoUsers } = await rawAdmin.auth.admin.listUsers()
     const demoUsersAlready = existingDemoUsers?.users?.filter(
-      u => u.app_metadata?.is_demo_user && existingIds.includes(u.id)
+      (u: AuthUserRef) => u.app_metadata?.is_demo_user && existingIds.includes(u.id)
     )
     if (demoUsersAlready && demoUsersAlready.length > 0) {
       return new Response(JSON.stringify({
         error: 'Demo users already exist for this organization',
-        demo_user_ids: demoUsersAlready.map(u => u.id),
+        demo_user_ids: demoUsersAlready.map((u: AuthUserRef) => u.id),
       }), {
         status: 409,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -715,7 +805,7 @@ async function handleSeed(
    * organization. That is the case where a collision means something has
    * gone wrong -- a real account, or another tenant's seat -- and taking it
    * over would reset a live user's password. */
-  const ensureSeat = async (
+  const resolveSeat = async (
     email: string,
     fullName: string,
     demoRole: 'pm' | 'analyst' | 'cio',
@@ -752,7 +842,7 @@ async function handleSeed(
     }
 
     const existing = listed?.users?.find(
-      (u) => u.email?.toLowerCase() === email.toLowerCase(),
+      (u: AuthUserRef) => u.email?.toLowerCase() === email.toLowerCase(),
     )
     if (!existing) {
       throw new Error(`Failed to create ${demoRole} seat: ${created.error.message}`)
@@ -779,6 +869,90 @@ async function handleSeed(
       )
     }
     return existing.id
+  }
+
+  /*
+   * ── The seat needs a public.users row, and the trigger does not make one ──
+   *
+   * `portfolio_team.user_id`, `organization_memberships.user_id` and most of
+   * what follows reference public.users. Creating an auth user is supposed to
+   * produce that row through the AFTER INSERT trigger
+   * `on_auth_user_created` -> `public.handle_new_user()`.
+   *
+   * MEASURED on staging 2026-12-12, immediately after a run that created all
+   * three seats:
+   *
+   *   auth seats                3
+   *   public.users seat rows    0
+   *   updated_at > created_at   true on all three, by about 5ms
+   *   error raised              none
+   *
+   * `handle_new_user()` is SECURITY DEFINER with NO pinned search_path and it
+   * writes to an UNQUALIFIED `users`. SECURITY DEFINER does not change
+   * search_path -- it stays the CALLER's, and the caller is GoTrue -- so
+   * `users` resolves to AUTH.users, the statement conflicts with the row just
+   * inserted, and `ON CONFLICT (id) DO UPDATE SET email, updated_at = now()`
+   * updates auth.users instead. Hence the 5ms bump, the missing profile row,
+   * and the silence. The breakage then surfaces much later as a foreign key
+   * violation on portfolio_team, which is where this was actually found:
+   *
+   *   "Failed to add demo seats to the portfolio team: insert or update on
+   *    table \"portfolio_team\" violates foreign key constraint
+   *    \"portfolio_team_user_id_fkey\""
+   *
+   * Production's definition is byte-identical (proconfig null on both), so
+   * this is not restore drift and the trigger is a latent problem on both
+   * projects. Repairing it is a migration and is deliberately NOT done here.
+   *
+   * What IS done here: this function creates its users through the Admin API,
+   * so it owns the invariant and must not assume a trigger ran. The upsert is
+   * idempotent, writes the identity columns the product reads, and leaves an
+   * existing row's other columns untouched.
+   */
+  const ensureSeat = async (
+    email: string,
+    fullName: string,
+    demoRole: 'pm' | 'analyst' | 'cio',
+  ): Promise<string> => {
+    const userId = await resolveSeat(email, fullName, demoRole)
+
+    /**
+     * The name goes in the profile row, not just the auth metadata.
+     *
+     * resolveSeat sets `full_name` in the Admin API's user_metadata, which is
+     * where auth keeps it. Nothing in the product reads that. Every surface
+     * that renders an author reads public.users.first_name / .last_name --
+     * the dashboard's own query is
+     * `users?select=id,email,first_name,last_name`.
+     *
+     * With those null, the UI falls back to the email local part, so a seeded
+     * demo attributes all of its research and trade ideas to
+     * "demo-pm-456942a9" instead of "Emily Thompson". That is the single most
+     * visible flaw in a recorded demo, and it is a data defect rather than a
+     * rendering one.
+     *
+     * First token is the given name, the remainder the family name, so a
+     * two-part surname survives.
+     */
+    const trimmed = fullName.trim()
+    const split = trimmed.indexOf(' ')
+    const firstName = split === -1 ? trimmed : trimmed.slice(0, split)
+    const lastName = split === -1 ? null : trimmed.slice(split + 1).trim() || null
+
+    const { error: profileErr } = await admin
+      .from('users')
+      .upsert(
+        { id: userId, email, first_name: firstName, last_name: lastName },
+        { onConflict: 'id' },
+      )
+    if (profileErr) {
+      throw new Error(
+        `Created the ${demoRole} seat but could not write its public.users row: `
+        + `${profileErr.message}. Everything downstream references that row.`,
+      )
+    }
+
+    return userId
   }
 
   const pmId = await ensureSeat(
@@ -1065,11 +1239,68 @@ async function handleSeed(
      * deliberately not added -- that would be a behaviour change beyond the
      * fix, and this seeder's intent is the legacy simulation link.
      */
+    /*
+     * ── simulation_id is NOT the lab id ─────────────────────────────────
+     *
+     * This read `simulation_id: labId`, passing a trade_labs id into a
+     * column that references simulations(id). Seed run 12:
+     *
+     *   "Failed to create simulation trade: insert or update on table
+     *    \"simulation_trades\" violates foreign key constraint
+     *    \"simulation_trades_simulation_id_fkey\""
+     *
+     * MEASURED on staging 2026-12-12:
+     *
+     *   simulation_trades.simulation_id  NOT NULL -> simulations(id)
+     *   simulation_trades.lab_id         nullable -> trade_labs(id)
+     *   public.simulations               0 rows
+     *
+     * So the table has a column for the lab, and it is not this one. The
+     * lab id went in the simulation slot, and the only reason it ever
+     * looked plausible is that both are uuids.
+     *
+     * A simulation is therefore created first -- portfolio_id and name are
+     * its only NOT NULL columns without a default -- and the trade then
+     * points at the simulation through simulation_id and at the lab through
+     * lab_id, which is what each column is for.
+     */
+    const { data: simulation, error: simErr } = await admin
+      .from('simulations')
+      .insert({
+        portfolio_id,
+        name: `${SAMPLE_VARIANT.symbol} sizing work`,
+        created_by: pmId,
+      })
+      /*
+       * The row type is named, because `Write.select<R>` has no default for
+       * `R`. Left off, it infers `{}` and `simulation.id` is then a
+       * diagnostic -- the shape the contract in `_shared/supabase-typed.ts`
+       * is designed to make you state rather than guess.
+       */
+      .select<{ id: string }>('id')
+      .single()
+
+    if (simErr || !simulation) {
+      throw new Error(
+        `Failed to create the simulation the trade belongs to: ${simErr?.message ?? 'no row returned'}`,
+      )
+    }
+
     const { error: simTradeErr } = await admin.from('simulation_trades').insert({
-      simulation_id: labId,
+      simulation_id: simulation.id,
+      lab_id: labId,
       asset_id: variantAssetId,
       action: SAMPLE_VARIANT.action,
       created_by: pmId,
+      /*
+       * The resolved share count, so the simulation and the trade promoted
+       * out of it agree on one number. F-003b's wording is the reason this
+       * matters: "a promotion commits a number the simulation ALREADY
+       * RESOLVED". A lab row with an empty sizing column next to a
+       * committed trade carrying 1,200 shares would contradict the story
+       * the demo is telling about its own record keeping.
+       */
+      shares: SAMPLE_VARIANT.resolved_shares,
     })
 
     if (simTradeErr) {
@@ -1136,6 +1367,34 @@ async function handleSeed(
           unit: 'weight',
           mode: 'delta',
         },
+        /*
+         * ── F-003b: a committed trade carries the resolved number ────────
+         *
+         * Without this the insert is refused by the database:
+         *
+         *   F-003b: refusing to commit a simulation trade with no resolved
+         *   sizing (asset_id ..., sizing_input +0.5). A promotion commits a
+         *   number the simulation already resolved; re-size in Trade Lab
+         *   and promote again.
+         *
+         * public.assert_simulation_sizing_resolved() raises when source is
+         * 'simulation' AND coalesce(target_shares, delta_shares) is null AND
+         * price_at_acceptance is null. The seeder was sending a weight delta
+         * and nothing else, so it was committing a trade whose sizing had
+         * never been resolved -- precisely what that trigger exists to stop.
+         * The guard was right and the fixture was wrong.
+         *
+         * SHARES, NOT A PRICE. Either column satisfies the trigger, and
+         * shares is the honest one: a share count is a decision output that
+         * the Trade Lab resolves, whereas price_at_acceptance asserts a
+         * market figure. Staging has no price history and no holdings, so
+         * any price here would be invented and would travel into the app as
+         * though it were real. A share count asserts nothing about a market.
+         *
+         * The value is synthetic, like every other number in this corpus,
+         * and is deliberately a round lot so it reads as illustrative.
+         */
+        delta_shares: SAMPLE_ACCEPTED_TRADE.resolved_delta_shares,
         source: SAMPLE_ACCEPTED_TRADE.source,
         acceptance_note: SAMPLE_ACCEPTED_TRADE.acceptance_note,
         accepted_by: pmId,
@@ -1207,10 +1466,9 @@ async function handleSeed(
 // Cleanup Handler — Remove all demo data for an org
 // ============================================================================
 
-async function handleCleanup(
-  body: Record<string, unknown>,
-  rawAdmin: ReturnType<typeof createClient>,
-) {
+// See `handleSeed` for why this is `SupabaseClient` and not
+// `ReturnType<typeof createClient>`.
+async function handleCleanup(body: Record<string, unknown>, rawAdmin: SupabaseClient) {
   // See `handleSeed`: `admin` is the typed view, `rawAdmin` is kept for
   // `auth.admin.*` and for the dynamic-table purge below.
   const admin = typedClient<PilotTables>(rawAdmin)
@@ -1226,7 +1484,8 @@ async function handleCleanup(
   // Find demo users for this org via app_metadata
   const { data: allUsers } = await rawAdmin.auth.admin.listUsers()
   const demoUsers = allUsers?.users?.filter(
-    u => u.app_metadata?.is_demo_user && u.app_metadata?.demo_org_id === organization_id
+    (u: AuthUserRef) =>
+      u.app_metadata?.is_demo_user && u.app_metadata?.demo_org_id === organization_id
   ) || []
 
   if (demoUsers.length === 0) {
@@ -1236,7 +1495,7 @@ async function handleCleanup(
     })
   }
 
-  const demoUserIds = demoUsers.map(u => u.id)
+  const demoUserIds = demoUsers.map((u: AuthUserRef) => u.id)
 
   // Delete in dependency order (most dependent first)
   // accepted_trade_comments, decision_requests, accepted_trades,
@@ -1255,8 +1514,28 @@ async function handleCleanup(
     carries that stamp this function returned 0 above and never reaches
     this line. A non-demo organization therefore has no reachable rows.
   */
-  // `rawAdmin`, for the same reason as `seedResearch` above.
-  await deleteResearchRows(rawAdmin, organization_id, demoUserIds)
+  /*
+   * `rawAdmin`, for the same reason as `seedResearch` above.
+   *
+   * The workflow templates are NOT removed here, and the first attempt to
+   * remove them was wrong about what this route is.
+   *
+   * This cleanup runs as part of the ordinary re-seed cycle -- the base
+   * seeder calls it on every run before seeding -- so it is not a wholesale
+   * teardown, whatever its name suggests. Deleting the templates here fails
+   * the moment the demo is populated, because a stage, a requirement label
+   * or a branch run holds a foreign key into them:
+   *
+   *   update or delete on table "workflows" violates foreign key constraint
+   *   "asset_checklist_items_workflow_id_fkey"
+   *
+   * The old code hid that by discarding the error. Deleting the dependent
+   * rows first and letting the next step recreate them would just move the
+   * churn somewhere else, which is the problem this change exists to stop.
+   * The templates no longer need clearing anyway: `seedResearch` skips names
+   * that already exist, so they cannot accumulate.
+   */
+  await deleteResearchRows(rawAdmin, organization_id, demoUserIds, false)
 
   /*
    * ── Every one of these used to be unchecked, and then the auth user was
@@ -1290,11 +1569,47 @@ async function handleCleanup(
     if (error) deleteFailures.push(`${table}.${column}: ${error.message}`)
   }
 
-  await purge('accepted_trade_comments', 'created_by')
+  /*
+   * `user_id`, not `created_by`. accepted_trade_comments has NEVER had a
+   * created_by column -- MEASURED on both projects 2026-12-12, and the
+   * column list is identical on each:
+   *
+   *   id, accepted_trade_id, user_id, content, comment_type, metadata,
+   *   created_at
+   *
+   * So every teardown ever attempted aborted here, on
+   *
+   *   "column accepted_trade_comments.created_by does not exist"
+   *
+   * and removed nothing. The fail-closed design above is what made that
+   * visible rather than silently orphaning rows, and it is also why the bug
+   * could sit here unnoticed: the reset path is not on the happy path.
+   *
+   * The other seven pairs were checked against the live schema at the same
+   * time and are all correct.
+   */
+  await purge('accepted_trade_comments', 'user_id')
   await purge('decision_requests', 'requested_by')
   await purge('accepted_trades', 'accepted_by')
   await purge('lab_variants', 'created_by')
   await purge('simulation_trades', 'created_by')
+  // AFTER simulation_trades, which references it. The seeder creates this
+  // row now, so the teardown has to remove it or every reset leaves an
+  // orphaned simulation behind.
+  await purge('simulations', 'created_by')
+  /*
+   * trade_labs was missing from this list, so a reset left the lab behind
+   * and the next run died on a unique index rather than a foreign key:
+   *
+   *   "Failed to create lab variant: duplicate key value violates unique
+   *    constraint \"idx_lab_variants_unique_asset\""
+   *
+   * MEASURED on staging: lab_variants carries idx_lab_variants_unique_asset
+   * and idx_lab_variants_unique_asset_view, so a surviving variant blocks
+   * re-seeding the same asset. AFTER lab_variants and simulation_trades,
+   * both of which reference trade_labs.
+   */
+  await purge('trade_labs', 'created_by')
   await purge('trade_queue_items', 'created_by')
   await purge('portfolio_team', 'user_id')
   await purge('organization_memberships', 'user_id')

@@ -1,0 +1,105 @@
+{
+  "_provenance": {
+    "model": "org_chart_nodes is the canonical hierarchy. Established by the foreign keys, not by preference: coverage.team_id, asset_contributions.team_id, asset_page_templates.team_id, contribution_visibility_targets.node_id, theme_contribution_visibility_targets.node_id, projects.org_group_id, quick_thoughts.visibility_org_node_id and portfolio_team_links.team_node_id all reference org_chart_nodes.",
+    "legacy_shadow": "`teams` is the legacy table. It carries teams.org_chart_node_id pointing BACK at a node, and the older surfaces still reach it through portfolios.team_id, team_memberships, ai_usage_log.team_id and several *_collaborations tables. So a team exists as a node first and gets a shadow `teams` row second -- never the other way round, and never as a second source of truth.",
+    "why_it_was_empty": "The flat layer was seeded and the structural layer was not: 4 organization_memberships, 4 portfolio_team rows and 38 coverage rows existed while org_chart_nodes, org_chart_node_members, teams, portfolio_team_links and team_memberships were all 0, and 0 of 38 coverage rows carried a team_id. That is why the root showed four members above an otherwise empty governance summary.",
+    "roles": "Role strings are the labels the product itself matches on. org-graph.ts PM_ROLE_PATTERNS tests /\\bpm\\b/i and /portfolio\\s*manager/i, so 'Portfolio Manager' is recognised as PM authority while 'Research Analyst' is not. Do not shorten these to codes.",
+    "risk_flags_avoided": "org-graph computes 'no_portfolios' for a team node with no linked portfolio and 'orphaned_portfolio' for a portfolio node with no members. Research is therefore linked to the portfolio it supports (accurate as well as flag-free), and the portfolio node carries its PM and analyst.",
+    "coverage_admin": "is_coverage_admin here is org_chart_node_members.is_coverage_admin -- the node-level flag. It is NOT users.coverage_admin, which is the unscoped global flag that three policies read and which no demo seat holds. Seeding this one does not widen any cross-organization read.",
+    "written_on": "2026-12-13"
+  },
+
+  "nodes": [
+    {
+      "key": "root",
+      "parent": null,
+      "node_type": "division",
+      "name": "Brightwater Capital",
+      "description": "Global long-only equity manager. Single strategy, concentrated book.",
+      "icon": "building",
+      "color": "#1e3a8a",
+      "sort_order": 0
+    },
+    {
+      "key": "investment",
+      "parent": "root",
+      "node_type": "department",
+      "name": "Investment Management",
+      "description": "Portfolio management and research. Owns the investment decision.",
+      "icon": "trending-up",
+      "color": "#1d4ed8",
+      "sort_order": 0
+    },
+    {
+      "key": "global-equity",
+      "parent": "investment",
+      "node_type": "team",
+      "name": "Global Equity",
+      "description": "Runs the Brightwater Global Equity book against SPY.",
+      "icon": "globe",
+      "color": "#2563eb",
+      "sort_order": 0
+    },
+    {
+      "key": "portfolio-node",
+      "parent": "global-equity",
+      "node_type": "portfolio",
+      "name": "Brightwater Global Equity",
+      "description": "Concentrated global equity portfolio. Benchmark SPY.",
+      "icon": "briefcase",
+      "color": "#3b82f6",
+      "sort_order": 0
+    },
+    {
+      "key": "research",
+      "parent": "investment",
+      "node_type": "team",
+      "name": "Research",
+      "description": "Fundamental coverage across the investable universe.",
+      "icon": "search",
+      "color": "#7c3aed",
+      "sort_order": 1
+    },
+    {
+      "key": "operations",
+      "parent": "root",
+      "node_type": "department",
+      "name": "Operations & Compliance",
+      "description": "Trade operations, reconciliation and compliance oversight.",
+      "icon": "shield",
+      "color": "#475569",
+      "sort_order": 1,
+      "is_non_investment": true
+    }
+  ],
+
+  "//links": "Research supports the Global Equity book. This is accurate for a single-strategy manager and it also keeps the Research team off the 'no_portfolios' risk flag.",
+  "links": [
+    { "node": "research", "linked_node": "portfolio-node" }
+  ],
+
+  "//members": "seat is resolved at run time from portfolio_team.role, never hardcoded to a user id or an address. 'founder' is whoever holds the org-admin membership.",
+  "members": [
+    { "node": "root",            "seat": "founder", "role": "Managing Partner" },
+    { "node": "investment",      "seat": "cio",     "role": "Chief Investment Officer" },
+    { "node": "global-equity",   "seat": "pm",      "role": "Portfolio Manager" },
+    { "node": "global-equity",   "seat": "analyst", "role": "Research Analyst" },
+    { "node": "global-equity",   "seat": "cio",     "role": "Chief Investment Officer" },
+    { "node": "portfolio-node",  "seat": "pm",      "role": "Portfolio Manager" },
+    { "node": "portfolio-node",  "seat": "analyst", "role": "Research Analyst" },
+    { "node": "research",        "seat": "analyst", "role": "Research Analyst" },
+    { "node": "research",        "seat": "cio",     "role": "Chief Investment Officer", "is_coverage_admin": true },
+    { "node": "operations",      "seat": "founder", "role": "Head of Operations" }
+  ],
+
+  "//teams_shadow": "A legacy `teams` row per team node, so portfolios.team_id and the older collaboration surfaces resolve. org_chart_node_id points back at the node that owns the name.",
+  "teams_shadow": [
+    { "node": "global-equity", "slug": "global-equity" },
+    { "node": "research",      "slug": "research" }
+  ],
+
+  "//wiring": "Which node each flat record attaches to.",
+  "portfolio_team_node": "global-equity",
+  "portfolio_teams_shadow": "global-equity",
+  "coverage_team_node": "research"
+}

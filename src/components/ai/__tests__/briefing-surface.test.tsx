@@ -230,3 +230,49 @@ describe('which situation it says it is in', () => {
     expect(screen.getByTestId('ai-briefing-context').textContent).toBe(BRIEFING_TITLE.review)
   })
 })
+
+/**
+ * Before it runs it is a row; once there is something to say it is a card.
+ *
+ * Reported as "a full-width card consuming substantial space despite
+ * offering essentially one action". Before it runs that is literally what it
+ * was: a bordered header over a padded body containing one button. Chrome
+ * frames content, and in that state there is none.
+ *
+ * ── The risk this guards ────────────────────────────────────────────────
+ *
+ * A compact state is a second render path, and the way a second render path
+ * fails is by quietly dropping a control or answering to a different name.
+ * So these assert that BOTH states carry the title, the context framing and
+ * the run control, and that the state is declared -- rather than asserting a
+ * class list, which would only restate the source and would pass on a
+ * compact state that had lost its button.
+ */
+describe('the briefing earns its chrome', () => {
+  it('is a declared idle row before it runs, with every control intact', () => {
+    render(<AiBriefing {...idle} onRun={() => {}} />)
+    const el = screen.getByTestId('ai-briefing')
+    expect(el.getAttribute('data-briefing-state')).toBe('idle')
+    /* Nothing is hidden by being compact. */
+    expect(screen.getByTestId('ai-briefing-run')).toBeTruthy()
+    expect(screen.getByTestId('ai-briefing-context').textContent).toBe(BRIEFING_TITLE.review)
+    expect(el.textContent).toContain(ACT_AI_BRIEFING)
+  })
+
+  it('becomes the full card as soon as it is working', () => {
+    render(<AiBriefing {...idle} isLoading onRun={() => {}} />)
+    expect(screen.getByTestId('ai-briefing').getAttribute('data-briefing-state')).toBe('open')
+  })
+
+  it('becomes the full card as soon as it has an answer', () => {
+    /* The suite's own message fixture, not a hand-built cast: a cast would
+       let this pass against a shape the component never actually receives. */
+    render(<AiBriefing {...idle} message={answer()} onRun={() => {}} />)
+    expect(screen.getByTestId('ai-briefing').getAttribute('data-briefing-state')).toBe('open')
+  })
+
+  it('becomes the full card as soon as it has failed', () => {
+    render(<AiBriefing {...idle} error={new Error('nope')} onRun={() => {}} />)
+    expect(screen.getByTestId('ai-briefing').getAttribute('data-briefing-state')).toBe('open')
+  })
+})

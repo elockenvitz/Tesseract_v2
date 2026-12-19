@@ -76,8 +76,15 @@ const VIEW_ORDER: Record<ListView, string[]> = {
   ],
   research: [
     'select', 'ticker',
+    /*
+     * `list_view` ONLY. It renders the rating, the target and the upside;
+     * `list_valuation` renders the target and the upside -- a strict subset,
+     * and it sat in the very next column. Every row read "not rated $720.00
+     * +1.0%" immediately followed by "$720.00 +1.0%", which costs a column
+     * slot in the mode that has the most to say and teaches a reader that
+     * two headings can mean one thing.
+     */
     'list_view',
-    'list_valuation',
     'list_case',
     'list_evidence',
     'list_changed',
@@ -86,11 +93,26 @@ const VIEW_ORDER: Record<ListView, string[]> = {
   ],
   decide: [
     'select', 'ticker',
+    /*
+     * `list_work` already carries the stage: it renders "ADD · Recommendation
+     * ready". `list_stage` then rendered "Recommendation ready" beside it, so
+     * the two columns restated one fact.
+     *
+     * `list_sizing` is gone for a harder reason: it CANNOT render. It needs
+     * `trade_queue_items.proposed_weight`, which is NULL on all 37 rows, so
+     * the column was a heading with nothing under it on every row for every
+     * user. It stays defined and available from column settings, so it
+     * returns the day sizing is actually captured -- it is just not holding
+     * a default slot it cannot fill.
+     *
+     * `list_evidence` takes the space: deciding what is owed on a name is
+     * better served by how much research stands behind it than by a second
+     * copy of its stage.
+     */
     'list_work',
-    'list_stage',
     'list_owner',
     'list_age',
-    'list_sizing',
+    'list_evidence',
     'list_valuation',
     'list_exposure',
   ],
@@ -183,8 +205,43 @@ const GROW: Record<string, number> = {
    * that is either tiny or absent. A watchlist earns its width by showing
    * more names and longer reasons, not wider gaps.
    */
-  ticker: 0.6,
-  list_work: 8,
+  /*
+   * Rebalanced against the measured line, not re-guessed.
+   *
+   * At 1920 these weights gave ATTENTION 626px -- 39% of the table -- for a
+   * two-line cell whose longest real string ("ADD · Recommendation ready" over
+   * "2 new research") needs about 210. Meanwhile SECURITY sat at 212 and
+   * truncated "The Procter & Gamble C…" and "UnitedHealth Group Inc…" on every
+   * row. The table was spending its widest column on whitespace and clipping
+   * the one thing every row must be identifiable by.
+   *
+   * The note below still holds -- Work earns the most slack, and the fix for
+   * the old 325px ticker was right -- but 8 against 0.6 is a thirteen-to-one
+   * split, and a company name is not a wide gap. Work stays the largest
+   * single weight; it no longer takes three-quarters of everything.
+   */
+  /*
+   * ── Measured again in DECIDE, where the surplus is largest ──
+   *
+   * Decide shows seven columns, so each absorbs more of the leftover width
+   * than it does on the fuller Monitor line. At 1,656px that put 479px under
+   * WORK for a cell using 192 -- 287px of void in the widest column on the
+   * view -- while SECURITY beside it ran at 373 of its 391 and had been
+   * truncating company names before the last rebalance.
+   *
+   * A table that fills its container cannot have less slack, only slack in a
+   * better place. So the weight moves to the column that can spend it: the
+   * name every row is identified by. Work keeps more than the ~210 its
+   * longest real string needs and stops being the view's emptiest column.
+   *
+   * It stops at 2.4 rather than going lower because Work must stay above
+   * MARKET (2): the sparkline's width is part of what it says, but a column
+   * carrying words outranks it, and `list-row-cells.test.tsx` holds that
+   * line. 2.0 crossed it -- the test caught the regression, so the value
+   * moved, not the test.
+   */
+  ticker: 3.0,
+  list_work: 2.4,
   list_changed: 4,
   list_market: 2,
   /* The numeric columns barely grow: a price needs its digits and nothing
@@ -240,6 +297,20 @@ const LABEL_BY_VIEW: Partial<Record<ListView, Record<string, string>>> = {
   decide: { list_work: 'Recommendation' },
 }
 
+/**
+ * The columns a view refuses to show, for the persistence layer.
+ *
+ * `presetFor` already sets `visible: false` on these, but a stored layout is
+ * merged AFTER the preset and could turn them back on. See the
+ * `forcedHidden` note in `columnPersistence`.
+ */
+export function forcedHiddenFor(view: ListView): ReadonlySet<string> {
+  const shown = new Set(VIEW_ORDER[view])
+  const out = new Set<string>(ALWAYS_HIDDEN)
+  for (const id of ALL_LIST_COLUMNS) if (!shown.has(id)) out.add(id)
+  return out
+}
+
 export function presetFor(view: ListView) {
   const order = VIEW_ORDER[view]
   const rank = new Map(order.map((id, i) => [id, i]))
@@ -278,7 +349,10 @@ export function presetFor(view: ListView) {
  * product moved this", so a stale token silently keeps an old layout. See
  * `columnPersistence.ts`.
  */
-export const LIST_COLUMN_PRESET_VERSION = 'lists-v2-market-split-2026-10-09'
+/* Bumped so the rebalanced weights actually reach a reader who already has a
+   saved layout -- without it the change is invisible to everyone but a new
+   seat, which is the quietest way for a layout fix to look applied and not be. */
+export const LIST_COLUMN_PRESET_VERSION = 'lists-v4-decide-slack-2026-12-18'
 
 /**
  * One saved layout per view.

@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-// @ts-expect-error — plain ESM helper, intentionally untyped
 import { scanFile, ORG_SCOPED_TABLES } from '../org-scope-scan.mjs'
 import baseline from '../known-unscoped-queries.json'
 

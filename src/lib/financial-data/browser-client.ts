@@ -75,6 +75,29 @@ export interface NewsItem {
 export class BrowserFinancialService {
   private cache: Map<string, { data: Quote; timestamp: number }> = new Map()
   private readonly CACHE_TTL = 5 * 60 * 1000 // 5 minutes to reduce API calls
+
+  /*
+   * In-flight requests, keyed on the UPPER-CASED symbol, holding the PROMISE
+   * rather than the result.
+   *
+   * `cache` alone cannot stop a concurrent stampede, because it is written
+   * only after the network call resolves. Every caller that arrives while the
+   * first one is still in the air reads an empty cache, fires its own request,
+   * and then writes the same entry. The cache is doing its job -- it is a
+   * freshness cache, and this is a different problem.
+   *
+   * MEASURED on deployed staging, 2026-12-13, one cold signed-in dashboard
+   * load: 170 data requests of which 57 were exact duplicates, the worst being
+   * `/.netlify/functions/quote` at 17, 15 and 6 calls for three symbols -- 38
+   * wasted round trips, each ~1.3s at the tail. 17 is not a retry loop; it is
+   * seventeen tiles independently asking for the same symbol in the same tick.
+   *
+   * Storing the promise collapses those to one. The second caller awaits the
+   * first caller's request and gets the identical object, so nothing about
+   * freshness, provider order or fallback behaviour changes -- only the number
+   * of times the question is asked.
+   */
+  private inFlight: Map<string, Promise<Quote | null>> = new Map()
   /* Reported by `getCacheStatus()`. The counters that fed the retired Alpha
    * Vantage rate limiter (`API_CALL_DELAY`, `dailyCallCount`'s increment,
    * `lastResetDate`, `rateLimitHit`) went with it; these two remain because
@@ -124,6 +147,10 @@ export class BrowserFinancialService {
   // Debug method to clear cache
   clearCache() {
     this.cache.clear()
+    // In-flight requests go too. Clearing the freshness cache but leaving a
+    // flight running would hand the next caller a quote taken before the
+    // clear, which is the one thing a cache clear is supposed to rule out.
+    this.inFlight.clear()
   }
 
   // Debug method to get cache status
@@ -136,8 +163,42 @@ export class BrowserFinancialService {
   }
 
   async getQuote(symbol: string): Promise<Quote | null> {
+    const upperSymbol = symbol.toUpperCase()
+
+    // A fresh cache entry still short-circuits before anything else, exactly
+    // as before. Checked here rather than inside the shared promise so a cache
+    // hit stays synchronous-ish and never touches the in-flight map.
+    const fresh = this.cache.get(upperSymbol)
+    if (fresh && Date.now() - fresh.timestamp < this.CACHE_TTL) {
+      return fresh.data
+    }
+
+    // Already asking. Await that request instead of starting a second one.
+    const existing = this.inFlight.get(upperSymbol)
+    if (existing) return existing
+
+    /*
+     * The dedupe wraps the WHOLE resolution -- Yahoo, the Finnhub fallback and
+     * the expired-cache fallback -- not just the first fetch. Wrapping only
+     * the Yahoo call would still let N callers each make their own Finnhub
+     * call whenever Yahoo returned nothing, which is the slow path and so the
+     * one where duplication costs most.
+     *
+     * `finally` deletes the entry on BOTH settle paths. Deleting only on
+     * success would pin a rejected promise in the map and make one transient
+     * failure permanent for the life of the page -- a worse bug than the one
+     * being fixed, and the usual way this pattern is got wrong.
+     */
+    const request = this.resolveQuote(upperSymbol).finally(() => {
+      this.inFlight.delete(upperSymbol)
+    })
+    this.inFlight.set(upperSymbol, request)
+    return request
+  }
+
+  /** The original `getQuote` body. Called once per symbol per flight. */
+  private async resolveQuote(upperSymbol: string): Promise<Quote | null> {
     try {
-      const upperSymbol = symbol.toUpperCase()
       // Check cache first
       const cached = this.cache.get(upperSymbol)
       if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
@@ -172,9 +233,21 @@ export class BrowserFinancialService {
       // Every provider failed and there is nothing cached. Say so.
       return null
     } catch (error) {
-      console.warn('Failed to fetch quote for', symbol, error)
+      /*
+       * `upperSymbol`, not a `symbol` alias declared inside the `try`.
+       *
+       * The first version of this split did declare one there, and the type
+       * gate caught it as two runtime-critical diagnostics: a `const` in the
+       * try block is not in scope in the catch, so every provider exception
+       * would have thrown `ReferenceError: symbol is not defined` from inside
+       * the handler whose entire job is to turn a provider failure into a null
+       * plus a cached fallback. The aggregate error ceiling did not move, so
+       * only the new-diagnostics check saw it.
+       */
+      console.warn('Failed to fetch quote for', upperSymbol, error)
 
-      const cached = this.cache.get(symbol.toUpperCase())
+      // Already upper-cased by the caller, so no re-casing here.
+      const cached = this.cache.get(upperSymbol)
       if (cached) return cached.data
 
       return null
@@ -275,31 +348,82 @@ export class BrowserFinancialService {
     if (latestIndex < 0) latestIndex = prices.length - 1
 
     /**
-     * `chartPreviousClose` FIRST, because that is what a daily range sends.
+     * The previous close is the close of the settled session BEFORE the one
+     * `currentPrice` belongs to, read from the bar series — never from
+     * `meta.chartPreviousClose`.
      *
-     * ── The bug this fixes, observed on every row ─────────────────────────
+     * ── The bug this fixes, measured ──────────────────────────────────────
      *
-     * This read `meta.previousClose || currentPrice`. The request one method
-     * below asks for `range=5d&interval=1d`, and on a DAILY interval Yahoo's
-     * chart meta carries `chartPreviousClose`, not `previousClose`. So the
-     * field was permanently undefined, the fallback made the previous close
-     * equal to the current price, and the derived change was exactly 0 — on a
-     * successful parse, with a real price and an honest timestamp.
+     * This read `meta.chartPreviousClose`. On a daily range that field is
+     * real and populated, which is why it survived review. But it is the
+     * close before the START OF THE CHART WINDOW, and the request one method
+     * below asks for `range=5d`. So every "TODAY" figure in the product — the
+     * day column, the day P&L, the dashboard movers — was a SIX-TRADING-DAY
+     * move wearing a daily label.
      *
-     * That is why the whole product showed `+0.00%`. It was never the
-     * provider-failure path — `getQuote` has returned null correctly since
-     * `createPlaceholderQuote` was deleted (see its note below). It was this
-     * line, reading a field name that payload never contains.
+     * Measured against production's own price history on 2026-12-13, with
+     * quotes taken after the 2026-12-11 close:
      *
-     * The repo already knew the right name in another lane:
-     * `usePriceHistory.ts:210` parses the SAME payload and reads
-     * `meta.chartPreviousClose`, and `providers/yahoo-finance.ts` types it.
+     *   symbol   shown    1-day actual   5-day actual
+     *   AAPL     -2.1%    -0.81%         -2.09%
+     *   CAT      -9.6%    -0.04%         -9.62%
+     *   NVDA     -8.1%    +1.56%         -8.13%
      *
-     * `??` not `||`, both here and in `deriveChange`: a previous close of 0 is
-     * a bad observation that must be refused, not silently replaced by a
-     * number that makes the change look measured.
+     * The shown figure matches the five-day column to two decimals on every
+     * symbol, and matches the one-day column on none. It was not a stale
+     * cache and not a provider gap: the basis was a week wide.
+     *
+     * It also made the providers disagree. `fetchFromFinnhub` derives from
+     * `quoteData.pc`, a true prior-session close, so Finnhub was right and
+     * both Yahoo paths were a week out — for the same symbol, in the same
+     * render, depending only on which egress answered. `deriveChange`
+     * unified the ARITHMETIC across providers; it cannot unify the BASIS,
+     * because each call site chooses that itself. This is the call site.
+     *
+     * ── Why the series, and not another meta field ─────────────────────────
+     *
+     * A daily chart payload carries no true prior-session close:
+     * `regularMarketPreviousClose` belongs to Yahoo's QUOTE endpoint, which
+     * this deployment does not call. The bar array does carry it, and which
+     * bar it is depends on the session:
+     *
+     *   market open     Yahoo pads the in-progress day with a null close, so
+     *                   the last FINITE bar already IS the prior session.
+     *   market settled  the last finite bar is the session `currentPrice`
+     *                   closed in, so the prior session is the bar before it.
+     *
+     * So the discriminator is whether the last finite bar falls on the same
+     * EXCHANGE day as `regularMarketTime`. `meta.gmtoffset` makes that
+     * comparison right on any exchange rather than only in New York, and it
+     * is correct in all four states — open, settled, pre-market (no bar for
+     * today yet, and `regularMarketPrice` still the prior close), and a
+     * mid-session bar that already carries a finite running close.
+     *
+     * A series that cannot answer yields nulls, not a number. Absent stays
+     * absent, exactly as `deriveChange` and the padded-tail guard above
+     * already require.
      */
-    const rawPrev = meta.chartPreviousClose ?? meta.previousClose
+    const barTimes: unknown[] = Array.isArray(chart.timestamp) ? chart.timestamp : []
+    const gmtOffset = Number(meta.gmtoffset)
+    const exchangeDay = (epochSeconds: unknown): number | null => {
+      const t = Number(epochSeconds)
+      if (!Number.isFinite(t)) return null
+      return Math.floor((t + (Number.isFinite(gmtOffset) ? gmtOffset : 0)) / 86400)
+    }
+
+    const latestBarDay = exchangeDay(barTimes[latestIndex])
+    const quoteDay = exchangeDay(meta.regularMarketTime)
+
+    // Both days must be known, or we cannot tell which bar is the prior
+    // session and must not guess.
+    const prevCloseIndex =
+      latestBarDay === null || quoteDay === null
+        ? -1
+        : latestBarDay === quoteDay
+          ? latestIndex - 1 // settled: step back off the current session
+          : latestIndex //      in progress: the last finite bar IS prior
+
+    const rawPrev = prevCloseIndex < 0 ? null : prices[prevCloseIndex]
     const derived = deriveChange(currentPrice, rawPrev)
 
     return {

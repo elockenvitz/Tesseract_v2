@@ -224,3 +224,74 @@ describe('a preset bump migrates rather than resets', () => {
     expect(Object.keys(blob.d![0]).sort()).toEqual(['id', 'pinned', 'visible', 'width'])
   })
 })
+
+/**
+ * A column the PRODUCT removes must stay removed.
+ *
+ * The version bump was supposed to handle this and could not. On the first
+ * save after a bump the blob is re-stamped with the NEW version and the NEW
+ * baseline, so the next load sees matching versions, takes the stored layout
+ * "in full", and a column dropped from a view comes back permanently.
+ *
+ * That is how Lists' Research view kept rendering `list_valuation` -- a
+ * second, identical copy of the price target -- next to the investment view
+ * that already contained it, after the column had been removed from the
+ * preset. Bumping the version again would not have helped: the stale blob
+ * re-stamps itself every time.
+ *
+ * `forcedHidden` is the asymmetry that fixes it. A reader may hide a column
+ * the product offers; a reader may NOT un-hide one the product has withdrawn.
+ */
+describe('the product can withdraw a column', () => {
+  const withdrawn = new Set(['list_valuation'])
+
+  const baseWithWithdrawn = () => [
+    col('ticker'),
+    col('list_view'),
+    col('list_valuation', { visible: false }),
+  ]
+
+  it('overrides a stored visible:true on a matching version', () => {
+    /* The case that shipped: same version, so the stored layout would
+       otherwise be taken wholesale. */
+    const stored = {
+      v: 'p1',
+      columns: [col('list_valuation', { visible: true })],
+    }
+    const merged = mergeSavedColumns(baseWithWithdrawn(), stored, 'p1', withdrawn)
+    expect(merged.find(c => c.id === 'list_valuation')!.visible).toBe(false)
+  })
+
+  it('overrides it on a mismatched version too', () => {
+    const stored = {
+      v: 'p0',
+      columns: [col('list_valuation', { visible: true })],
+      d: [col('list_valuation', { visible: false })],
+    }
+    const merged = mergeSavedColumns(baseWithWithdrawn(), stored, 'p1', withdrawn)
+    expect(merged.find(c => c.id === 'list_valuation')!.visible).toBe(false)
+  })
+
+  it('leaves every other column alone', () => {
+    /* The fix must not become "the preset always wins", which would throw
+       away the reader's layout entirely. */
+    const stored = {
+      v: 'p1',
+      columns: [
+        col('list_view', { visible: false, width: 300 }),
+        col('list_valuation', { visible: true }),
+      ],
+    }
+    const merged = mergeSavedColumns(baseWithWithdrawn(), stored, 'p1', withdrawn)
+    const view = merged.find(c => c.id === 'list_view')!
+    expect(view.visible, 'a reader may still hide an offered column').toBe(false)
+    expect(view.width, 'and keep their width').toBe(300)
+  })
+
+  it('changes nothing when no set is supplied', () => {
+    /* Every other surface passes no set and must behave exactly as before. */
+    const stored = { v: 'p1', columns: [col('list_valuation', { visible: true })] }
+    const merged = mergeSavedColumns(baseWithWithdrawn(), stored, 'p1')
+    expect(merged.find(c => c.id === 'list_valuation')!.visible).toBe(true)
+  })
+})

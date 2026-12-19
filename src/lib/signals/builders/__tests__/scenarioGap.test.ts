@@ -106,9 +106,13 @@ describe('below the bear case — TSLA', () => {
     // the card only fires under the cheapest — and naming one understated it.
     // On a ladder where two cases share a price it named whichever sorted
     // first, which is an accident of insertion order.
-    expect(c.headline).toBe('TSLA is trading below every case you modelled')
+    // "every recorded case", not "every case you modelled". The builder does
+    // not pass authorship, and the ladder is a merge across analysts, so the
+    // possessive claimed something the card cannot establish. See
+    // case-authorship-language.test.ts.
+    expect(c.headline).toBe('TSLA is trading below every recorded case')
     expect(c.metric?.value).toBe('23%')
-    expect(c.metric?.label).toBe('Below your lowest case of $325')
+    expect(c.metric?.label).toBe('Below the lowest case of $325')
     expect(c.metric?.direction).toBe('bad')
   })
 
@@ -145,9 +149,9 @@ describe('below the bear case — TSLA', () => {
 describe('above the bull case — AMZN', () => {
   it('says the upside is spent', () => {
     const c = card(buildScenarioGapCard(AMZN))
-    expect(c.headline).toBe('AMZN is trading above every case you modelled')
+    expect(c.headline).toBe('AMZN is trading above every recorded case')
     expect(c.metric?.value).toBe('+29%')
-    expect(c.metric?.label).toBe('Above your highest case of $180')
+    expect(c.metric?.label).toBe('Above the highest case of $180')
     expect(c.metric?.direction).toBe('good')
     /**
      * The body says what the headline does NOT.
@@ -281,7 +285,7 @@ describe('suppressions', () => {
      */
     const closed = { ...TSLA, priceAsOf: new Date(Date.now() - 6 * 60 * 60_000).toISOString() }
     const c = card(buildScenarioGapCard(closed))
-    expect(c.headline).toContain('below every case')
+    expect(c.headline).toContain('below every recorded case')
     /**
      * And says NOTHING about the clock.
      *
@@ -415,10 +419,10 @@ describe('a case edit changes what the card says, and whether it says anything',
 
   it('restates the comparison when the lowest case moves', () => {
     const before = card(buildScenarioGapCard({ ...BASE, cases: ladder(800) }))
-    expect(before.metric?.label).toBe('Below your lowest case of $800')
+    expect(before.metric?.label).toBe('Below the lowest case of $800')
 
     const after = card(buildScenarioGapCard({ ...BASE, cases: ladder(500) }))
-    expect(after.metric?.label).toBe('Below your lowest case of $500')
+    expect(after.metric?.label).toBe('Below the lowest case of $500')
     expect(after.metric?.value).not.toBe(before.metric?.value)
   })
 
@@ -429,7 +433,7 @@ describe('a case edit changes what the card says, and whether it says anything',
     // Bear moved onto Base. The ladder is now two coordinates, and the card
     // says so through the shared grouping rather than through its own copy.
     const together = card(buildScenarioGapCard({ ...BASE, cases: ladder(800) }))
-    expect(together.metric?.label).toBe('Below your lowest case of $800')
+    expect(together.metric?.label).toBe('Below the lowest case of $800')
   })
 
   it('stops claiming "below every case" once that is no longer true', () => {

@@ -121,8 +121,12 @@ const asset = { id: 'a-aapl', symbol: 'AAPL', company_name: 'Apple Inc.' }
 /** A signal that knows nothing — the batch's own "unknown asset" value. */
 const EMPTY_SIGNAL: ListRowSignal = {
   state: null, subject: null, weightPct: null, closes: null,
-  bookName: null, bookCount: 0,
+  bookName: null, bookId: null, bookCount: 0,
   ratingValue: null, ratingColor: null, conviction: null, targetPrice: null,
+  // The list now RESOLVES the ladder instead of taking one row out of it,
+  // so a signal carries how many cases the number spans and why it is absent
+  // when it is. See useListRowSignals and list-row-valuation.test.ts.
+  targetCaseCount: 0, targetAuthority: null, targetRefusal: null,
   work: { tier: 'clear', label: '', count: 0, secondary: null },
   idea: null,
 }
@@ -412,9 +416,11 @@ describe('the clicked field decides the mode', () => {
         quote: { price: 207.5, changePercent: 1.2 },
       })
       expect(screen.getByTestId('price-chart-readout')).toHaveTextContent('207.50')
-      // And it says the figure is live rather than dating it to the last
-      // close, which is a day the quote did not come from.
-      expect(screen.getByText('live')).toBeInTheDocument()
+      // And it stamps the figure as intraday rather than dating it to the
+      // last close, which is a day the quote did not come from. Not "live":
+      // the move test proves a tape, not a real-time entitlement.
+      expect(screen.getByText('intraday')).toBeInTheDocument()
+      expect(screen.queryByText('live')).not.toBeInTheDocument()
     })
 
     /**
@@ -1233,28 +1239,50 @@ describe('Work mode launches the workflow the signal names', () => {
 
 describe('Position and Valuation modes', () => {
   /**
-   * The books list is clamped, because the panel clips rather than scrolls.
+   * The books list is clamped for COMPACTNESS, and what it drops is counted.
    *
-   * `ModeLayout` is `overflow-hidden` by design — a second scroll surface
-   * inside a virtualised row hides content behind a bar nobody looks for. So
-   * a list whose length is the data's has to state what fits and count the
-   * rest. Unclamped, a name in two books overran its box by 46px and the
-   * second book was sliced through the middle of its own figures.
+   * The reason this test used to give -- that `ModeLayout` is
+   * `overflow-hidden` by design, so an unclamped list is sliced through the
+   * middle of its own figures -- is no longer true. The panel measures its
+   * content, so a fourth book makes it taller. The bound stayed because
+   * Position is meant to be a compact exposure view, but it moved from 3 to
+   * 6, since holding at 3 would hide books for a reason that has stopped
+   * existing.
+   *
+   * What this protects is unchanged and is the part that matters: the list
+   * never ends silently. Whatever the bound is, the remainder is counted
+   * and routed to the full case.
    */
   it('clamps the books list and counts what it did not draw', () => {
+    hooks.workspace.positions = Array.from({ length: 9 }, (_, i) => ({
+      portfolioId: `p${i}`, portfolioName: `Book ${i}`, shares: 100 * (9 - i),
+      weightPct: 9 - i, marketValue: 1000 * (9 - i), unrealisedPct: 1,
+    }))
+    openFrom('list_exposure')
+    const body = within(screen.getByTestId('list-row-expansion'))
+    // `Book 0` is also the largest-weight hero's sub and a verdict clause, so
+    // it is the absences that carry this: the seventh book is not drawn.
+    expect(body.getAllByText('Book 0').length).toBeGreaterThan(0)
+    expect(body.getByText('Book 5')).toBeInTheDocument()
+    expect(body.queryByText('Book 6')).not.toBeInTheDocument()
+    expect(body.queryByText('Book 8')).not.toBeInTheDocument()
+    expect(body.getByText('+3 more books — open the full case')).toBeInTheDocument()
+  })
+
+  /*
+   * The bound is no longer 3. A name in six books -- which the old clamp cut
+   * to three and counted as "+3 more" -- now draws every one of them.
+   */
+  it('draws six books in full, which the old bound of three would have cut', () => {
     hooks.workspace.positions = Array.from({ length: 6 }, (_, i) => ({
       portfolioId: `p${i}`, portfolioName: `Book ${i}`, shares: 100 * (6 - i),
       weightPct: 6 - i, marketValue: 1000 * (6 - i), unrealisedPct: 1,
     }))
     openFrom('list_exposure')
     const body = within(screen.getByTestId('list-row-expansion'))
-    // `Book 0` is also the largest-weight hero's sub and a verdict clause, so
-    // it is the absences that carry this: the fourth book is not drawn.
-    expect(body.getAllByText('Book 0').length).toBeGreaterThan(0)
-    expect(body.getByText('Book 2')).toBeInTheDocument()
-    expect(body.queryByText('Book 3')).not.toBeInTheDocument()
-    expect(body.queryByText('Book 5')).not.toBeInTheDocument()
-    expect(body.getByText('+3 more books — open the full case')).toBeInTheDocument()
+    expect(body.getByText('Book 3')).toBeInTheDocument()
+    expect(body.getByText('Book 5')).toBeInTheDocument()
+    expect(body.queryByText(/more books? — open the full case/)).not.toBeInTheDocument()
   })
 
   it('draws every book when they all fit, and counts nothing', () => {
@@ -1351,7 +1379,7 @@ describe('ownership and list fields stay reachable', () => {
     ]
     renderRow()
     const band = within(screen.getByTestId('verdict-band'))
-    expect(band.getByText('BUY · Ready for decision')).toBeInTheDocument()
+    expect(band.getByText('BUY · Decision ready')).toBeInTheDocument()
     expect(band.queryByText(/ready_for_decision/)).not.toBeInTheDocument()
   })
 
@@ -1466,5 +1494,100 @@ describe('the height contract', () => {
     // A height/size transition here would fight the virtualiser, which sizes
     // expanded rows up front.
     expect(cls).not.toMatch(/transition-\[height\]|animate-height|transition-all/)
+  })
+})
+
+/**
+ * The section that says something is waiting on you must be reachable.
+ *
+ * "What is owed" named the outstanding decision -- "A decision is outstanding
+ * — ADD · Exploring" -- and contained no button and no link. Of the three
+ * Overview columns it was the only one with nothing to click, which is the
+ * wrong one: belief and history are things to read, and what is owed is a
+ * thing to act on. Work already holds the recommendation, its stage and its
+ * evidence, so the fix is a door, not a new surface.
+ */
+describe('what is owed is a door, not a label', () => {
+  it('offers the decision when one is outstanding', async () => {
+    /* From the ticker, so the panel opens on Overview where the bands are. */
+    openFrom('ticker', {
+      signal: {
+        ...EMPTY_SIGNAL,
+        work: { tier: 'decision', label: 'ADD · Recommendation ready', count: 0, secondary: null },
+        idea: {
+          id: 'i1', direction: 'buy', stage: 'ready_for_decision', portfolioName: 'Growth',
+          proposedWeight: null, rationale: null, authorName: 'D. Liu',
+          createdAt: '2026-09-01T00:00:00Z', conviction: 'medium',
+        },
+      },
+    })
+    const body = screen.getByTestId('overview-bands')
+    const door = within(body).getByRole('button', { name: /Open the decision/ })
+    await userEvent.click(door)
+    // Landing on Work is the whole point: naming the destination is not
+    // the same as arriving at it.
+    expect(screen.getByRole('tab', { name: 'Work' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('offers no door when nothing is outstanding', () => {
+    /* An empty state does not need an action, and an action that leads to an
+       empty Work tab is worse than no action. */
+    hooks.workspace.sections = [section('thesis', 'A view.')]
+    renderRow()
+    const body = screen.getByTestId('overview-bands')
+    expect(within(body).getByText('Nothing outstanding.')).toBeInTheDocument()
+    expect(within(body).queryByRole('button', { name: /Open the (decision|work)/ })).toBeNull()
+  })
+})
+
+/**
+ * The asset page is reachable from EVERY lens, not just Overview.
+ *
+ * Before this, the only route from an expanded row to the asset was
+ * "Open full case" in the Overview footer -- and that lands on Research, not
+ * on the asset. A reader in Market, Position or Work had no door at all and
+ * had to collapse the row and find the ticker again.
+ *
+ * The two destinations are deliberately different and both exist, so these
+ * tests pin the header door specifically (by test id) rather than any link
+ * whose text happens to mention the symbol.
+ */
+describe('the asset page is a door in every lens', () => {
+  it('offers the asset page from the overview lens', () => {
+    openFrom('ticker', { onOpenAsset: vi.fn() })
+    // The harness row is AAPL; the door names whatever security it belongs to.
+    expect(screen.getByTestId('expansion-open-asset')).toHaveTextContent('AAPL')
+  })
+
+  it('offers the asset page from a lens that is not overview', async () => {
+    const user = userEvent.setup()
+    openFrom('ticker', { onOpenAsset: vi.fn() })
+
+    const position = screen.queryByRole('tab', { name: /position/i })
+    if (position) {
+      await user.click(position)
+      expect(currentMode()).toBe('position')
+    }
+    // Present regardless of which lens the reader switched to.
+    expect(screen.getByTestId('expansion-open-asset')).toBeInTheDocument()
+  })
+
+  it('opens the asset itself, not its research case', async () => {
+    const user = userEvent.setup()
+    const onOpenAsset = vi.fn()
+    openFrom('ticker', { onOpenAsset })
+
+    await user.click(screen.getByTestId('expansion-open-asset'))
+
+    expect(onOpenAsset).toHaveBeenCalled()
+    // No focus argument: the header goes to the asset's own overview. Passing
+    // 'research' here would make it a second copy of "Open full case".
+    expect(onOpenAsset.mock.calls[0][0]).toBeUndefined()
+  })
+
+  it('renders no door when there is nowhere to go', () => {
+    openFrom('ticker', { onOpenAsset: undefined })
+    // A button that does nothing is worse than no button.
+    expect(screen.queryByTestId('expansion-open-asset')).toBeNull()
   })
 })

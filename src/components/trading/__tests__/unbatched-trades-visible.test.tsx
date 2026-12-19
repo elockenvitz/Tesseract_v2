@@ -135,6 +135,41 @@ describe('the Batches view surfaces unbatched trades', () => {
   })
 })
 
+/*
+ * ── Money, to the dollar ─────────────────────────────────────────────────
+ *
+ * Measured in the Trade Book on staging: eleven of sixteen settled trades
+ * read "$1,874,895.985". `toLocaleString()` with no options defaults to
+ * `maximumFractionDigits: 3`, so every notional that was not a whole number
+ * of dollars printed its tenths of a cent -- on the surface that records what
+ * the firm actually traded.
+ *
+ * Both the table cell and the phone card had their own copy of the
+ * expression, which is exactly the duplication `lib/trade-book/format` says
+ * it exists to retire.
+ */
+describe('a notional is written to the dollar, and signed by direction', () => {
+  const fractional = {
+    ...(googl as unknown as Record<string, unknown>),
+    id: 'at-amzn', asset_id: 'a-amzn', action: 'add', batch_id: null,
+    delta_shares: 7146, notional_value: 1874895.985,
+    asset: { id: 'a-amzn', symbol: 'AMZN', company_name: 'Amazon', sector: 'Tech' },
+  } as never
+
+  it('rounds a fractional notional instead of printing tenths of a cent', () => {
+    renderView({ batches: [], trades: [fractional], selectedBatchId: '__unbatched__' })
+    expect(screen.queryByText(/1,874,895\.985/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('$1,874,896').length).toBeGreaterThan(0)
+  })
+
+  it('writes a sell as a negative amount, not a positive one', () => {
+    // `googl` is a sell of $86,955. Formatting the stored magnitude directly
+    // shows a sale as money going in.
+    renderView({ batches: [], trades: [googl], selectedBatchId: '__unbatched__' })
+    expect(screen.getAllByText('-$86,955').length).toBeGreaterThan(0)
+  })
+})
+
 describe('a portfolio whose only trades came from the Inbox', () => {
   /*
    * The worst case, and the one the empty state got wrong: zero batches, one

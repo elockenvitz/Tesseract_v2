@@ -21,7 +21,7 @@ import { WORKFLOW_TEMPLATES_BUCKET, workflowTemplatePath } from '../../lib/stora
 import { useAuth } from '../../hooks/useAuth'
 import { useOrgAudienceContext } from '../../hooks/useOrgAudienceContext'
 import { useAIConfig } from '../../hooks/useAIConfig'
-import { initialResearchView } from '../../lib/desktop-asset/research-view'
+import { initialResearchView, resolveResearchDefault } from '../../lib/desktop-asset/research-view'
 /* The five sections an arrival can name. Validated here rather than trusted:
    `asset` is tab data, which outlives the build that wrote it. */
 import { isAssetSectionTarget, type AssetSectionTarget } from '../../lib/desktop-asset/navigate'
@@ -626,14 +626,34 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
   // Research read-mode also unmounts an open inline editor, so route the user
   // controls through the unsaved-research guard. Clean editors pass through
   // synchronously, so behaviour is unchanged when nothing is being edited.
-  const goToSubPage = useCallback((next: AssetSubPage) => {
+  const goToSubPage = useCallback((next: AssetSubPage, intent?: 'compose') => {
     requestUnsavedNavigation(() => {
       setActiveSubPage(next)
+      /*
+       * A link that offered to WRITE lands on the reader's own research,
+       * whatever perspective they last read.
+       *
+       * The research surface remembers the perspective per asset, which is
+       * right for reading: come back to a name and you see what you were
+       * looking at. It is wrong for a control whose own words are "Nobody
+       * has written what this company does", because the remembered
+       * perspective may be the firm's aggregated view, and that view is
+       * read-only. The reader then arrives at a page that restates the
+       * absence and offers no way to end it.
+       *
+       * Only the destination moves. Authorization is untouched -- the
+       * editor still decides what this reader may write, and a reader with
+       * no account has no own-view to land on, so the filter is left alone.
+       */
+      if (intent === 'compose' && next === 'research' && user?.id) {
+        setResearchViewFilter(user.id)
+        setResearchDefaultDecided(true)
+      }
       /* A Work destination asked for explicitly is a scroll, because all
          three already render. Anything else clears a stale anchor. */
       focusWorkSection(workSectionId(next))
     })
-  }, [focusWorkSection])
+  }, [focusWorkSection, user?.id])
   /* The nav. Picking a mode lands on that mode's destination and never sets
      an anchor, so Work opens at the top. */
   const goToMode = useCallback((mode: AssetMode) => {
@@ -2143,6 +2163,53 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
     thesisContributions, researchAnalysts, user?.id,
   ])
 
+  /**
+   * Move an UNCHOSEN default off an empty personal view once we can see that
+   * the firm has research here.
+   *
+   * The seed above lands every signed-in reader on their own view, which is
+   * right when they have written something and wrong when they have not. On
+   * a thoroughly covered name the reader then meets four blank "Add your
+   * view" cards while a full thesis, a three-case ladder and a synthesized
+   * firm verdict sit one unvisited click away. The product looked empty
+   * because the SEAT was empty -- the same trap Coverage had.
+   *
+   * Separate from the resolver above rather than folded into it, because
+   * that one is gated on `researchDefaultDecided`, which the synchronous seed
+   * has already set to true for every signed-in reader. Reusing it would mean
+   * un-deciding a decision, and the flag's whole job is to stop the view
+   * moving twice.
+   *
+   * Why this cannot be in the seed: "does the firm have research here" is the
+   * answer to a query that has not returned at mount. Deferring the WHOLE
+   * default to that query is what produced the ~70ms flip between two cases
+   * documented in research-view.ts. So the seed still paints immediately and
+   * this corrects it only in the case that is actually wrong.
+   *
+   * Runs at most once per mount (the ref), and never over a reader's pick or
+   * an arriving navigation intent (`researchViewChosen`). The rule itself is
+   * in resolveResearchDefault, where it is tested without mounting this file.
+   */
+  const researchFirmFallbackApplied = useRef(false)
+  useEffect(() => {
+    if (researchFirmFallbackApplied.current) return
+    if (researchViewChosen) return
+    if (!user?.id) return
+    // `undefined` is "still loading"; an empty array is a real answer.
+    if (thesisContributions === undefined) return
+
+    researchFirmFallbackApplied.current = true
+
+    // The query's row type widens to `never` here, as it does for the other
+    // `created_by` reads in this file; narrow it locally rather than leaving
+    // the property access untyped.
+    const hasOtherAnalystResearch = (
+      thesisContributions as Array<{ created_by?: string | null }>
+    ).some(c => c.created_by && c.created_by !== user.id)
+    const next = resolveResearchDefault({ hasOtherAnalystResearch, userId: user.id })
+    if (next !== researchViewFilter) setResearchViewFilter(next)
+  }, [thesisContributions, researchViewChosen, user?.id, researchViewFilter])
+
   // Accessible analyst IDs for rating divergence badge filtering (must be after researchAnalysts)
   const ratingAccessibleUserIds: string[] | undefined = React.useMemo(() => {
     if (!researchAnalysts || researchAnalysts.length === 0) return undefined
@@ -2546,12 +2613,21 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         return []
       }
 
-      // Also fetch parent workflows to check if they're archived
+      // Also fetch parent workflows to check if they're archived.
+      //
+      // Skipped when there is no parent to look up. See the same fix in
+      // AssetTableView: `.in('id', ['none'])` sends the literal string "none"
+      // where a uuid is expected, so the request 400s and the result is
+      // undefined -- producing the same empty archived set it would have
+      // produced anyway, which is how a failed request per render stayed
+      // invisible.
       const parentIds = [...new Set(allBranches?.map(b => b.parent_workflow_id).filter(Boolean) || [])]
-      const { data: parentWorkflows } = await supabase
-        .from('workflows')
-        .select('id, archived')
-        .in('id', parentIds.length > 0 ? parentIds : ['none'])
+      const { data: parentWorkflows } = parentIds.length > 0
+        ? await supabase
+            .from('workflows')
+            .select('id, archived')
+            .in('id', parentIds)
+        : { data: [] }
 
       const archivedParentIds = new Set(
         parentWorkflows?.filter(p => p.archived).map(p => p.id) || []
@@ -3062,11 +3138,26 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
 
       const totals = new Map<string, number>()
       const firstOpen = new Map<string, { stageId: string | null; itemId: string | null }>()
+      /*
+       * Per STAGE as well as per run, so "open" can mean "open now".
+       *
+       * `totals` counts the whole cycle's template requirements -- all three
+       * stages of a pre-earnings review, nine on NVDA. Subtracting the two
+       * that are done gave "7 open", and six of those seven are requirements
+       * of stages the process has not reached: they have no row, no owner and
+       * nothing a reader can do about them. Meanwhile the Overview counted
+       * the CURRENT stage and said "2 of 3, 1 still owed". Two true
+       * statements about different populations, read as a contradiction.
+       */
+      const stageTotals = new Map<string, number>()
       for (const t of ((tmpl.data ?? []) as any[])) {
         totals.set(t.workflow_id, (totals.get(t.workflow_id) ?? 0) + 1)
+        const k = `${t.workflow_id}|${t.stage_id ?? ''}`
+        stageTotals.set(k, (stageTotals.get(k) ?? 0) + 1)
       }
 
       const done = new Map<string, number>()
+      const stageDone = new Map<string, number>()
       const updated = new Map<string, string | null>()
       const satisfied = new Set<string>()
       const rowIdByPair = new Map<string, string>()
@@ -3075,6 +3166,8 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         if (r.completed || r.status === 'completed' || r.status === 'na') {
           satisfied.add(pair)
           done.set(r.workflow_id, (done.get(r.workflow_id) ?? 0) + 1)
+          const k = `${r.workflow_id}|${r.stage_id ?? ''}`
+          stageDone.set(k, (stageDone.get(k) ?? 0) + 1)
         }
         if (r.id) rowIdByPair.set(pair, r.id)
         const prev = updated.get(r.workflow_id) ?? null
@@ -3093,7 +3186,7 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         }
       }
 
-      return { totals, done, updated, firstOpen }
+      return { totals, done, updated, firstOpen, stageTotals, stageDone }
     },
   })
 
@@ -3133,6 +3226,20 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
         isCompleted: !!w.is_completed,
         requirementsTotal: runCounts?.totals.get(id) ?? 0,
         requirementsDone: runCounts?.done.get(id) ?? 0,
+        /*
+         * Open IN THE STAGE THE PROCESS IS ON, which is the only place a
+         * reader can act. The cycle-wide figure counted requirements
+         * belonging to stages not yet reached, so NVDA read "7 open" with
+         * one thing actually to do, and disagreed with the Overview's "1
+         * still owed" about the same process on the same screen.
+         */
+        openNow: (() => {
+          const stage = (w.current_stage_key as string | null) ?? ''
+          const k = `${id}|${stage}`
+          const t = runCounts?.stageTotals.get(k) ?? 0
+          const d = runCounts?.stageDone.get(k) ?? 0
+          return Math.max(0, t - d)
+        })(),
         /* The per-run row id if the requirement has been touched,
            otherwise null — the workspace opens the stage and the reader
            picks it up from the rail. */
@@ -6299,6 +6406,17 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
             return {
               weight: exposure?.weightPct ?? 0,
               mktVal: exposure?.marketValue ?? parseFloat(h.shares) * parseFloat(h.price ?? h.cost),
+              /*
+               * WHICH price struck `mktVal`, so the tile below can say so
+               * instead of asserting one. `exposure.marketValue` is built
+               * from `fetchLatestClosesForAssets`; the fallback is the book
+               * row. The tile used to be captioned "at book price"
+               * unconditionally, which on NVDA described $18,905,213 --
+               * 137,223 shares at the $137.77 close -- as though it were
+               * struck at the $186.50 book price. Two different prices, one
+               * caption, and the caption named the wrong one.
+               */
+              fromBook: exposure?.marketValue == null,
               shares: parseFloat(h.shares),
               name: h.portfolios?.name || 'Unknown',
               portfolioId: h.portfolio_id,
@@ -6307,6 +6425,10 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
 
           // Net exposure = sum of all market values across portfolios
           const netExposure = holdingMetrics.reduce((s, m) => s + m.mktVal, 0)
+          /* Captioned from what was actually used. Mixed sources are
+             reported as the weaker of the two rather than silently
+             presented as closes. */
+          const netExposureFromBook = holdingMetrics.some(m => m.fromBook)
           // Largest position
           const largestPos = holdingMetrics.length > 0
             ? holdingMetrics.reduce((best, m) => m.weight > best.weight ? m : best, holdingMetrics[0])
@@ -6406,15 +6528,21 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
                   },
                   {
                     label: 'Net Exposure',
-                    /* Gated on the exposure itself, not on a quote. It is
-                       struck at the book price now, so a missing quote is
-                       irrelevant to it \u2014 and the old gate rendered an
-                       active-styled em-dash while a book-priced exposure
-                       was sitting right there. */
+                    /* Gated on the exposure itself, not on a quote, so a
+                       missing quote still shows the book-priced exposure
+                       rather than an active-styled em-dash.
+
+                       It is NOT always struck at the book price, which is
+                       what this comment used to claim and what the caption
+                       used to state outright. It prefers the book's own
+                       `marketValue`, built from the latest closes, and only
+                       falls back to the book row. `netExposureFromBook`
+                       carries which one happened, so the caption reports
+                       rather than asserts. */
                     value: netExposure > 0
                       ? `$${netExposure.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
                       : '\u2014',
-                    sub: 'at book price',
+                    sub: netExposureFromBook ? 'at book price' : 'at latest close',
                     active: netExposure > 0,
                   },
                   {
@@ -6489,7 +6617,25 @@ export function AssetTab({ asset, onCite, onNavigate, isFocusMode = false }: Ass
                         <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider" title="Benchmark not configured">Bench Wgt</th>
                         <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider" title="Benchmark not configured">Active Wgt</th>
                         <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider">Port Shs</th>
-                        <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider">Mkt Val</th>
+                        {/*
+                          "Mkt Val" until it was read beside the Net Exposure
+                          tile. This column is `shares * book price` on
+                          purpose -- the comment on the row below says so, and
+                          it is what keeps the value coherent with the weight
+                          two columns to its left, which is struck against the
+                          same book. What it is not is a MARKET value. On NVDA
+                          it read $25,592,089.50, at the $186.50 book price,
+                          directly beneath a tile reading $18,905,213 at the
+                          $137.77 close. One position, two figures, 35% apart,
+                          and the market-priced one was the tile.
+
+                          Renamed rather than recomputed. Striking this cell
+                          at the close would silently change what the column
+                          has always meant and break its agreement with the
+                          weight; the defect was never the arithmetic, it was
+                          a column calling itself the other number on screen.
+                        */}
+                        <th className="px-4 py-1.5 text-right text-[10px] font-medium text-gray-400 uppercase tracking-wider" title="Shares at the book price, consistent with the portfolio weight. The Net Exposure tile above is struck at the latest close.">Book Val</th>
                         <th className="w-8" />
                       </tr>
                     </thead>

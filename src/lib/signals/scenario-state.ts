@@ -24,6 +24,51 @@ export interface StateCase {
 }
 
 /**
+ * WHOSE cases these are. The card used to say "every case you modelled"
+ * unconditionally, and that was false in the common case.
+ *
+ * ── Why this exists ───────────────────────────────────────────────────────
+ *
+ * `analyst_price_targets` is keyed `(organization_id, scenario_id, user_id)`,
+ * so one scenario can hold a case from EVERY analyst in the organization at
+ * once. The ladder the card renders is a merge across those rows, and
+ * `is_official` is a per-analyst flag, not a per-firm one — two analysts can
+ * both hold an official Base.
+ *
+ * Measured in Brightwater on staging: GOOGL Base is held at $215 by Mitchell
+ * and $185 by Thompson, both `is_official`. The card rendered "above your
+ * highest case of $215" to a reader who was neither of them. Three separate
+ * falsehoods in one line: it was not the reader's case, $215 was not the
+ * highest case on the name, and "every case" described a merge the reader had
+ * no way to see.
+ *
+ * So the three states the product actually has must be said differently:
+ *
+ *   - `mine`        — every case on the ladder is the viewer's own.
+ *   - `single`      — all of them belong to ONE other analyst, named.
+ *   - `disagreeing` — several analysts hold cases, and they are not one view.
+ *   - `firm`        — an explicitly established firm-level case.
+ *
+ * `firm` is deliberately NOT inferred from `is_official`. A firm case is a
+ * thing somebody established on purpose; `is_official` only records that an
+ * analyst marked their own case as their standing one. Treating the flag as a
+ * firm position is the exact conflation this type exists to stop, and there is
+ * no table behind `firm` yet — it is here so the copy is right on the day one
+ * arrives, not so it can be faked from the flag.
+ *
+ * `unknown` is the DEFAULT and must stay the default. A caller that has not
+ * resolved authorship gets wording that claims nothing about ownership, which
+ * is the only safe thing to render. Defaulting to `mine` is how the original
+ * defect happened.
+ */
+export type CaseAuthorship =
+  | { kind: 'mine' }
+  | { kind: 'single'; analyst: string }
+  | { kind: 'disagreeing'; analysts: number }
+  | { kind: 'firm' }
+  | { kind: 'unknown' }
+
+/**
  * Where the price is, said in terms of the ladder rather than of one case.
  *
  * `below_all` and `above_all` are the states worth a card: the price has left
@@ -160,6 +205,12 @@ export function moveLabel(price: number, target: number): 'Upside' | 'Downside' 
  * label should follow it. Names outside the convention keep their relative
  * order after the ones inside it, because an analyst's "Uber Bull" is theirs to
  * name and guessing where it belongs would be worse than leaving it put.
+ *
+ * NOTE: this ranks the names INSIDE a composite label ("Bear / Base", where
+ * two cases share one price). It is not the ladder's display order, which is
+ * driven by price in the rendering components. Flipping this to Bull-first
+ * renames every composite group without touching the row order anyone
+ * actually reads, so the display fix belongs in those components, not here.
  */
 const RANK: Record<string, number> = { bear: 0, base: 1, bull: 2 }
 const rankOf = (name: string) => RANK[name.trim().toLowerCase()] ?? 99
@@ -263,7 +314,12 @@ export function deriveScenarioState(price: number, cases: StateCase[]): Scenario
  * a function of where the price sits, and the previous copy always named a
  * single case even when every case was breached.
  */
-export function scenarioLanguage(price: number, s: ScenarioState, symbol: string): {
+export function scenarioLanguage(
+  price: number,
+  s: ScenarioState,
+  symbol: string,
+  authorship: CaseAuthorship = { kind: 'unknown' },
+): {
   headline: string
   metricValue: string
   metricLabel: string
@@ -272,6 +328,73 @@ export function scenarioLanguage(price: number, s: ScenarioState, symbol: string
 } {
   const money = (v: number) => `$${v.toFixed(0)}`
 
+  /**
+   * The possessive, resolved once.
+   *
+   * `every` fills "trading above/below ___", `extreme` fills "Above/Below ___
+   * of $X", and `closing` fills the summary. Only `mine` may say "you", and
+   * only `firm` may say "the firm" — every other state describes the records
+   * without asserting whose they are.
+   */
+  const words = ((): { every: string; extreme: (side: string) => string; closing: string } => {
+    switch (authorship.kind) {
+      case 'mine':
+        return {
+          every: 'every case you modelled',
+          extreme: (side) => `your ${side} case`,
+          closing: 'every case you wrote',
+        }
+      case 'single':
+        return {
+          every: `every case ${authorship.analyst} modelled`,
+          extreme: (side) => `${authorship.analyst}'s ${side} case`,
+          closing: `every case ${authorship.analyst} wrote`,
+        }
+      case 'disagreeing':
+        // Says the number out loud. A reader who knows the ladder merges four
+        // analysts reads "the highest case" correctly; one who thinks it is a
+        // single view does not, and nothing else on the card tells them.
+        return {
+          every: `every case on file, from ${authorship.analysts} analysts`,
+          extreme: (side) => `the ${side} case`,
+          closing: 'every case on file',
+        }
+      case 'firm':
+        return {
+          every: "the firm's case",
+          extreme: (side) => `the firm's ${side} case`,
+          closing: "the firm's case",
+        }
+      case 'unknown':
+      default:
+        /*
+         * Claims nothing about ownership, and is NO LONGER than the possessive
+         * it replaces. That second property is load-bearing, not tidiness.
+         *
+         * These strings are width-calibrated elsewhere against their exact
+         * text -- `tile-geometry.ts` cites "AMZN has passed every case you
+         * wrote" at 36 characters, and `explore-visual.ts` fits "below your
+         * lowest case" into a 178px mobile cell. A longer replacement could
+         * truncate a mobile card, and mobile cannot be measured from the
+         * tooling here (`resize_window` reports success while the viewport
+         * stays 1920 wide), so "I think it still fits" would be a guess.
+         *
+         *   "every recorded case"  19 <= "every case you modelled"  23
+         *   "the lowest case"      15 <= "your lowest case"         16
+         *   "the highest case"     16 <= "your highest case"        17
+         *
+         * Every neutral form is shorter, so it cannot truncate worse than what
+         * ships today. An earlier draft used "the lowest case on file" (23),
+         * which is SEVEN characters longer than the string it replaces.
+         */
+        return {
+          every: 'every recorded case',
+          extreme: (side) => `the ${side} case`,
+          closing: 'every recorded case',
+        }
+    }
+  })()
+
   if (s.position === 'below_all') {
     // One derivation, shared with the ranker. See `dislocationPct`.
     const gap = dislocationPct(price, s) ?? 0
@@ -279,9 +402,9 @@ export function scenarioLanguage(price: number, s: ScenarioState, symbol: string
       // Every case, not the lowest one by name. Naming a single case
       // understates a ladder that has been breached end to end — and on a
       // ladder with a tie it named whichever case happened to sort first.
-      headline: `${symbol} is trading below every case you modelled`,
+      headline: `${symbol} is trading below ${words.every}`,
       metricValue: `${gap.toFixed(0)}%`,
-      metricLabel: `Below your lowest case of ${money(s.lowest.price)}`,
+      metricLabel: `Below ${words.extreme('lowest')} of ${money(s.lowest.price)}`,
       // NOT a restatement of the headline.
       //
       // It was: "The market is pricing an outcome below every recorded
@@ -299,11 +422,11 @@ export function scenarioLanguage(price: number, s: ScenarioState, symbol: string
   if (s.position === 'above_all') {
     const gap = dislocationPct(price, s) ?? 0
     return {
-      headline: `${symbol} is trading above every case you modelled`,
+      headline: `${symbol} is trading above ${words.every}`,
       metricValue: `+${gap.toFixed(0)}%`,
-      metricLabel: `Above your highest case of ${money(s.highest.price)}`,
+      metricLabel: `Above ${words.extreme('highest')} of ${money(s.highest.price)}`,
       // Same rule as `below_all`: the consequence, not the observation.
-      summary: 'No stated upside is left — every case you wrote now sits below the market.',
+      summary: `No stated upside is left — ${words.closing} now sits below the market.`,
       direction: 'good',
     }
   }

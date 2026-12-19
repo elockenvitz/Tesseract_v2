@@ -113,11 +113,41 @@ async function main() {
     process.exit(1)
   }
 
-  const files = (await readdir(MIGRATIONS_DIR))
+  /*
+   * --only <filename> applies exactly ONE migration.
+   *
+   * The bootstrap mode below replays every file, which is right for filling
+   * an empty project and wrong for everything else: staging is populated, so
+   * replaying 250 migrations there re-runs 250 chances to fail and leans on
+   * isAlreadyExistsError to paper over the difference. A targeted security
+   * fix wants the opposite -- one statement, strict, and a failure that
+   * stops.
+   *
+   * So --only also turns OFF the already-exists tolerance. When you have
+   * named a single file, "already exists" is information about the target,
+   * not noise to be swallowed.
+   */
+  const onlyIdx = process.argv.indexOf('--only')
+  const only = onlyIdx !== -1 ? process.argv[onlyIdx + 1] : undefined
+  if (onlyIdx !== -1 && !only) {
+    console.error('ERROR: --only needs a migration filename.')
+    process.exit(1)
+  }
+
+  const all = (await readdir(MIGRATIONS_DIR))
     .filter(f => f.endsWith('.sql'))
     .sort()
 
-  console.log(`Applying ${files.length} migrations to project ${projectRef}…`)
+  const files = only ? all.filter(f => f === only) : all
+
+  if (only && files.length === 0) {
+    console.error(`ERROR: no migration named ${only} in supabase/migrations/.`)
+    console.error('Pass the bare filename, not a path.')
+    process.exit(1)
+  }
+
+  console.log(`Applying ${files.length} migration(s) to project ${projectRef}…`)
+  if (only) console.log(`  --only ${only} (strict: already-exists is NOT tolerated)`)
   console.log('')
 
   let applied = 0
@@ -141,7 +171,7 @@ async function main() {
       if (applied % 10 === 0 || i === files.length - 1) {
         console.log(`  ${String(i + 1).padStart(3)} / ${files.length}  (latest applied: ${file})`)
       }
-    } else if (isAlreadyExistsError(result.body)) {
+    } else if (!only && isAlreadyExistsError(result.body)) {
       // The script is re-runnable — re-applied migrations that already
       // landed produce "already exists" errors. Log them quietly.
       skippedAlreadyExists++

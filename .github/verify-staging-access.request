@@ -1,0 +1,127 @@
+# Touch this file to run scripts/staging/verify-seat-access.mjs against
+# STAGING (pdajkwtrrjcqnjsyvyqt). The file's contents are not read; only the
+# fact that it changed triggers the workflow.
+#
+# THIS RUN WRITES. It mints a real session for each of the three demo seats
+# and then attempts, as those seats:
+#
+#   - reads of the home tenant (must succeed)
+#   - reads of the Kestrel tenant across seven tables (must return nothing)
+#   - reads and writes of the withheld research columns on assets
+#   - self-elevation of coverage_admin, is_active, is_pilot_user,
+#     current_organization_id and user_type
+#   - changing ANOTHER seat's coverage_admin
+#   - setting its own is_org_admin
+#   - enrolling itself in the foreign organization
+#   - committing a trade to accepted_trades, which is the question of
+#     whether the PM-only execute rule is a database rule or a hidden button
+#
+# Every attempt that can succeed is snapshotted through the service role,
+# attempted as the seat, restored, and the restore verified. The workflow
+# then re-runs recording-readiness.mjs and separately re-counts residue, so
+# a revert that half-worked fails the run rather than quietly leaving the
+# recording dataset dirty.
+#
+# Run it BEFORE recording, never during.
+#
+# 2026-12-13 run 1 (fd54b0f9): first run. Staging reported CAMERA-READY at
+# seed run 21, so this run also establishes that a full destructive pass
+# leaves it that way.
+#
+# 2026-12-13 run 2 (a28e0c2e): run 1 found clean isolation (21/21 foreign
+# probes empty) and no self-elevation, but two of its own probes were
+# vacuous -- select('*') on assets, and an invalid user_type value that
+# tripped a CHECK and read as a denial. Both corrected, plus a new probe
+# asking whether a Compliance user_type buys any server-side authority.
+# The real finding from run 1 stands and is expected to repeat: the analyst
+# and CIO seats can both commit a trade to accepted_trades through the API.
+
+# 2026-12-13 run 3: proving the two NEW readiness assertions are not
+# vacuous. The database is still in the pre-fix state -- 0
+# asset_contributions and 30 private notes -- so the readiness step of
+# this run MUST FAIL on both. This red is the injection, not a defect.
+
+
+# 2026-12-13 run 4: adds the hierarchy reads under each seat's own
+# session, plus the gate self-test that proves the new hierarchy
+# assertions catch a real break and name the right cause.
+
+
+# 2026-12-13 run 5: the self-test step was SKIPPED on run 4 because the
+# acceptance step exits 1 on its genuine findings and the step carried
+# no 'if: always()'. A grey skip looks like a pass. Fixed.
+
+
+# ── 2026-12-19  consolidated staging release ────────────────────────────────
+#
+# Touched as part of the FIRST authorized release push, so the workflow runs
+# scripts/staging/auth-tenant-isolation.mjs against staging BEFORE the two list
+# migrations are applied. That run is the authenticated BASELINE: it records
+# what the live Supabase boundary actually permits today, as ordinary
+# authenticated users rather than as service_role.
+#
+# Expect KNOWN-OPEN results in that run. They are the defects the migrations
+# exist to close -- a cross-organization collaborator reading an organization
+# list, a list being shared outside its organization, an organization being
+# stripped off a list, and a populated list failing to delete with
+# asset_list_activity_list_id_fkey. The baseline is only useful because it
+# shows them open.
+#
+# The same file is touched again on the SECOND push, after the migrations are
+# applied, and the same assertions must then all DENY. The difference between
+# the two runs is the evidence that the migration did something; neither run
+# alone is.
+#
+# The phase is detected from whether list_org_gate exists, not declared here,
+# so these two files cannot drift out of step.
+#
+# Touched again on the SECOND release push, after the two migrations are
+# applied. The harness detects `applied` from list_org_gate being present and
+# every negative assertion must now DENY. The eight KNOWN-OPEN results from the
+# baseline run are the ones to watch: N1, N2, N4, N8, N11, N12, N13 and D1.
+#
+# Three harness defects found by the baseline run are fixed in this push: N9
+# was measuring a UNIQUE violation rather than a policy denial, N4 was reading
+# a list that P9 had already shared with the same seat, and R1 could not plant
+# its share for the same reason. Each colliding scenario now owns its fixture.
+#
+# 2026-12-19, third run. Executes the two things that were written but never
+# run, both in `applied` phase:
+#
+#   M1a-M1g  the multi-organization scenario. No staging seat belongs to two
+#            organizations, so the harness adds an ordinary second membership
+#            to an existing dedicated test seat -- no admin flag, no platform
+#            privilege -- runs the checks, removes it, and M1z then re-reads
+#            the membership rows and requires them byte-identical to the
+#            pre-test capture.
+#
+#   cleanup  the two disposable screening lists, BY ID with the name
+#            re-checked at delete time, plus the ZZ AUTHTEST residue. Teardown
+#            now reports the error code and message when a delete fails
+#            instead of only that the count came up short.
+#
+# No migration is applied by the push that triggers this, so there is no
+# ordering question between application and verification: 20261219150000 and
+# 20261219151000 were applied and independently verified by run 50511529993.
+#
+# "Verify seat access" is still expected to FAIL. Its user_type assertion
+# contradicts the product -- SetupWizard writes that column during onboarding
+# -- and the readiness self-test fails as a consequence of it. Both are
+# awaiting a decision, not a code change.
+#
+# 2026-12-19, fourth run. After 20261219170000 is applied:
+#   D4  the owner can delete a list that has a COLLABORATOR
+#   D5  removing ONE collaborator from a live list still records its audit row
+#   cleanup  the four remaining ZZ AUTHTEST lists, which were blocked by the
+#            very defect 20261219170000 fixes, should now delete
+# Seat access runs with the corrected user_type invariant: the seat declares
+# the role itself through the authenticated profile path, and the test asserts
+# that it buys no governance reach rather than that the write is refused.
+#
+# 2026-12-19, fifth run. The governance-reach control reported itself
+# insufficient on the fourth: staging holds no extended profiles and no access
+# requests, so "the seat reached none" proved nothing. A disposable extended
+# profile is now planted on a DIFFERENT seat before the probe and removed
+# afterwards, and service_role must be able to see it past RLS, so the denial
+# is falsifiable. Production carries 13 profiles and 20 requests, so the probe
+# is meaningful there without the fixture.

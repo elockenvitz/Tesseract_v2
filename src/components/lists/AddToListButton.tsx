@@ -3,6 +3,8 @@ import { List, X, Search, Plus, Check, ChevronRight, Star, UserPlus } from 'luci
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
+import { useOrganizationOptional } from '../../contexts/OrganizationContext'
+import { orgScopedDestinations } from '../../lib/lists/org-scoped-destinations'
 import { Button } from '../ui/Button'
 import { formatDistanceToNow } from 'date-fns'
 import { invalidateAssetListMembership } from '../../hooks/lists/useAssetListMemberships'
@@ -41,6 +43,10 @@ export function AddToListButton({
   const [newName, setNewName] = useState('')
   const [toast, setToast] = useState<string | null>(null)
   const { user } = useAuth()
+  /* The organization this add belongs to. Same canonical reader as the copy
+     and move dialog, and the same fail-closed rule: no organization means no
+     destination, never every destination. */
+  const currentOrgId = useOrganizationOptional()?.currentOrgId ?? null
   const queryClient = useQueryClient()
 
   // Auto-dismiss toast
@@ -51,16 +57,30 @@ export function AddToListButton({
   }, [toast])
 
   // Fetch lists the user owns or collaborates on, with isAdded status
+  /*
+   * Destinations for this add, restricted to the current organization.
+   *
+   * Both reads below returned every list the reader could see in ANY
+   * organization -- owning a list says nothing about which tenant it belongs
+   * to -- so a user in two organizations was offered the other one's lists
+   * here exactly as they were in the copy and move dialog.
+   *
+   * `currentOrgId` is part of the cache identity, so switching organization
+   * refetches rather than serving the previous tenant's destinations.
+   */
   const { data: lists, isLoading } = useQuery({
-    queryKey: ['asset-lists-for-link', assetId],
+    queryKey: ['asset-lists-for-link', assetId, currentOrgId],
     queryFn: async () => {
       if (!user?.id) return []
+      // Fail closed: no active organization, no organization-scoped target.
+      if (!currentOrgId) return []
 
       // Owned lists
       const { data: ownedLists, error: ownedError } = await supabase
         .from('asset_lists')
-        .select('id, name, description, color, is_default, list_type, updated_at, created_at, asset_list_items(id)')
+        .select('id, name, description, color, is_default, list_type, updated_at, created_at, organization_id, asset_list_items(id)')
         .eq('created_by', user.id)
+        .eq('organization_id', currentOrgId)
         .order('updated_at', { ascending: false })
 
       if (ownedError) throw ownedError
@@ -68,7 +88,7 @@ export function AddToListButton({
       // Shared lists via collaborations
       const { data: collaborations, error: collabError } = await supabase
         .from('asset_list_collaborations')
-        .select('list_id, asset_lists(id, name, description, color, is_default, list_type, updated_at, created_at, asset_list_items(id))')
+        .select('list_id, asset_lists(id, name, description, color, is_default, list_type, updated_at, created_at, organization_id, asset_list_items(id))')
         .eq('user_id', user.id)
 
       if (collabError) throw collabError
@@ -76,8 +96,14 @@ export function AddToListButton({
       const sharedLists = (collaborations || []).map((c: any) => c.asset_lists).filter(Boolean)
       const allLists = [...(ownedLists || []), ...sharedLists]
 
-      // Deduplicate by id
-      const unique = Array.from(new Map(allLists.map(l => [l.id, l])).values())
+      // Deduplicate by id, then hold the union to one destination rule. The
+      // owned branch is already filtered in Postgres; the collaborated rows
+      // arrive through a join this query cannot filter server-side, so the
+      // rule is applied here for both.
+      const unique = orgScopedDestinations(
+        Array.from(new Map(allLists.map(l => [l.id, l])).values()) as any[],
+        currentOrgId,
+      )
 
       // Check which lists already contain this asset
       const { data: existingItems } = await supabase
@@ -147,6 +173,11 @@ export function AddToListButton({
           name,
           created_by: user?.id,
           list_type: 'mutual',
+          /* Stamped at the call site, like `CaptureFilePicker` and
+             `SaveAsListButton`. Without it this list is born with no owning
+             organization and -- now that the picker above is scoped --
+             would vanish from the dialog that just created it. */
+          organization_id: currentOrgId,
         })
         .select('id')
         .single()

@@ -67,9 +67,9 @@ function clean() {
     exemptions: {
       maxCaptureAgeDays: 10,
       views: [],
-      edge: { gatewayPublic: [], deployedNotInRepo: [], cliProvenance: [] },
+      edge: { gatewayPublic: [], deployedNotInRepo: [], cliProvenance: [], undeployedChange: [] },
       anonCallableDefinerFunctions: [{ name: 'current_org_id', status: 'reviewed', reason: 'no argument, NULL for anon' }],
-      $ratchet: { maxNonReviewedViewExemptions: 0, maxNonReviewedEdgeEntries: 0, maxNonReviewedAnonCallableFunctions: 0 },
+      $ratchet: { maxNonReviewedViewExemptions: 0, maxNonReviewedEdgeEntries: 0, maxNonReviewedAnonCallableFunctions: 0, maxUndeployedChangeEntries: 0 },
     },
     registry: { 'gated-fn': { serviceRole: false, reviewed: true, authClass: 'user-jwt', test: 'x.test.ts' } },
     deployAllowlist: new Set(['gated-fn']),
@@ -770,5 +770,170 @@ describe('captureRefreshUnavailability', () => {
     })
     expect(blind.stale).toBeTruthy()
     expect(blind.stale).toMatch(/NOT refreshed/)
+  })
+})
+
+/**
+ * A4 acknowledgements — the release-deferral mechanism.
+ *
+ * Added 2026-12-13. A4 reports committed source that production is not
+ * running, and NOTHING a staging branch contains can make it go away: the
+ * only remedy is a deployment. Left unacknowledged it sits permanently red,
+ * and a permanently red check hides the next thing that turns it red — which
+ * in this repository is not hypothetical, it is how an unauthenticated fetch
+ * proxy survived ten months behind an accepted baseline.
+ *
+ * So A4 drift is acknowledged like every other open item here. The whole
+ * safety of that rests on ONE property, and these tests exist to hold it:
+ *
+ *   an A4 acknowledgement must expire by itself when EITHER artifact moves.
+ *
+ * Deploy the function and the bundle pin breaks. Commit to the function —
+ * or to any _shared module it imports — and the source pin breaks. Neither
+ * requires anybody to remember to re-arm the check. If any test below can be
+ * made to pass with only one pin, or with none, the mechanism has become a
+ * suppression list and the header of
+ * docs/security/security-posture-exemptions.json is no longer true.
+ */
+describe('check A4 — acknowledging a release-deferred undeployed change', () => {
+  /** gated-fn, committed 40 days after its deployed build: a real A4 drift. */
+  function drifted() {
+    const input = clean()
+    input.sourceCommitMs['gated-fn'] = NOW
+    input.capture.edgeFunctions[0].updated_at = NOW - 40 * DAY
+    input.capture.edgeFunctions[0].ezbr_sha256 = 'bundle-aaa'
+    input.driftCommitSha = { 'gated-fn': 'source-aaa' }
+    return input
+  }
+
+  const ack = (over = {}) => ({
+    slug: 'gated-fn',
+    bundle_sha256: 'bundle-aaa',
+    source_sha: 'source-aaa',
+    status: 'needs-deployment',
+    reason: 'deferred to the coordinated release',
+    remediation: 'docs/production-release-sequence.md Phase 1',
+    ...over,
+  })
+
+  it('fires without an acknowledgement, so the baseline for every test below is RED', () => {
+    expect(text(run(drifted()))).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('is acknowledged when both pins match, and is reported rather than hidden', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack()]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    const r = run(input)
+    expect(r.findings).toEqual([])
+    // Printed on every run, with the tracking document named. An item nobody
+    // can see is a suppression whatever the file calls itself.
+    expect(r.acknowledged.join('\n')).toMatch(
+      /\[A4\] gated-fn: ~40 day\(s\) undeployed — needs-deployment.*production-release-sequence/s,
+    )
+  })
+
+  it('EXPIRES when the function is redeployed, which is how the backlog shrinks on its own', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack()]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    expect(run(input).findings).toEqual([])
+
+    // The deploy lands. New bundle hash, and the source is now older than the
+    // build, so A4 stops firing at all — but the stale-acknowledgement sweep
+    // must say the entry is now retirable, or the ratchet never comes down.
+    input.capture.edgeFunctions[0].ezbr_sha256 = 'bundle-bbb'
+    input.capture.edgeFunctions[0].updated_at = NOW + DAY
+    const r = run(input)
+    expect(r.warnings.join('\n')).toMatch(/gated-fn.*BUNDLE changed.*expired/s)
+  })
+
+  it('EXPIRES on a NEW commit to the function, because that is a change nobody reviewed', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack()]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    expect(run(input).findings).toEqual([])
+
+    // This is the attack the double pin exists to stop: acknowledge "51 days
+    // behind" today, then land a security fix tomorrow and have it covered by
+    // yesterday's review.
+    input.driftCommitSha['gated-fn'] = 'source-bbb'
+    const t = text(run(input))
+    expect(t).toMatch(/\[A4\] gated-fn: its acknowledgement does not cover what is live/)
+    expect(t).toMatch(/committed SOURCE changed \(source-aaa -> source-bbb\)/)
+    expect(t).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('REFUSES an entry pinned only to the bundle, which would survive any number of new commits', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack({ source_sha: undefined })]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    const t = text(run(input))
+    expect(t).toMatch(/must pin BOTH `bundle_sha256`.*and.*`source_sha`/s)
+    expect(t).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('REFUSES an entry pinned only to the source, which would outlive the drift it describes', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack({ bundle_sha256: undefined })]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    expect(text(run(input))).toMatch(/must pin BOTH/)
+  })
+
+  it('REFUSES an unpinned entry, so there is no standing exemption from A4 at all', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack({ bundle_sha256: undefined, source_sha: undefined })]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    const t = text(run(input))
+    expect(t).toMatch(/must pin BOTH/)
+    expect(t).toMatch(/\[A4\] gated-fn: committed source is NEWER/)
+  })
+
+  it('does not let a _shared change hide behind a pin taken from the function directory alone', () => {
+    // The guard computes driftCommitSha over the function's own directory AND
+    // every _shared module it imports, precisely so this case cannot arise:
+    // a fix landing in _shared/auth.ts raises sourceCommitMs and fires A4
+    // while the function's own directory has not moved. If the pin were
+    // narrower, the old acknowledgement would still match.
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack()]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    expect(run(input).findings).toEqual([])
+
+    input.driftCommitSha['gated-fn'] = 'shared-module-fix-commit'
+    expect(text(run(input))).toMatch(/committed SOURCE changed/)
+  })
+
+  it('counts on its OWN ratchet, so the count can only fall and no existing ceiling was raised', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack()]
+    input.exemptions.$ratchet.maxUndeployedChangeEntries = 1
+    expect(run(input).findings).toEqual([])
+
+    // An eleventh entry against a limit of ten must fail, and must name THIS
+    // counter — not maxNonReviewedEdgeEntries, which is left untouched at 0
+    // throughout, proving the new class was not folded into the old budget.
+    input.capture.edgeFunctions.push({
+      slug: 'second-fn', version: 3, verify_jwt: true, updated_at: NOW - 40 * DAY,
+      provenance: 'ci', ezbr_sha256: 'bundle-ccc',
+    })
+    input.registry['second-fn'] = { serviceRole: false, reviewed: true, authClass: 'user-jwt', test: 'y.test.ts' }
+    input.deployAllowlist.add('second-fn')
+    input.sourceCommitMs['second-fn'] = NOW
+    input.driftCommitSha['second-fn'] = 'source-ccc'
+    input.exemptions.edge.undeployedChange.push(ack({ slug: 'second-fn', bundle_sha256: 'bundle-ccc', source_sha: 'source-ccc' }))
+
+    const t = text(run(input))
+    expect(t).toMatch(/\[RATCHET\] undeployed-change acknowledgements rose to 2, above the declared limit of 1/)
+    expect(t).not.toMatch(/non-reviewed edge entries/)
+  })
+
+  it('fails when no limit is declared, because an undeclared limit is not a ratchet', () => {
+    const input = drifted()
+    input.exemptions.edge.undeployedChange = [ack()]
+    delete input.exemptions.$ratchet.maxUndeployedChangeEntries
+    expect(text(run(input))).toMatch(
+      /\[RATCHET\] undeployed-change acknowledgements: no limit declared/,
+    )
   })
 })

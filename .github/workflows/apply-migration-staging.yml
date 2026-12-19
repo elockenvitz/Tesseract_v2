@@ -1,0 +1,605 @@
+name: apply-migration-staging
+
+# Manual, controlled application of ONE Supabase migration to the STAGING
+# project. The staging counterpart of apply-migration.yml, and deliberately
+# modelled on it rather than inventing a second set of controls.
+#
+# ── Why this exists ──────────────────────────────────────────────────────────
+#
+# Every write path to staging was closed: the Management API runs as
+# `supabase_read_only_user` with `default_transaction_read_only = on` and
+# ignores a `read_only: false` parameter; MCP is read-only by design and
+# CLAUDE.md forbids applying migrations through it; `supabase db push` is
+# forbidden outright; and apply-migration.yml is hardwired to production.
+#
+# The effect was that a migration could be written, proven on a disposable
+# PostgreSQL cluster, reviewed and merged -- and still never run against a real
+# Postgres with real data until the day it ran against PRODUCTION. Staging
+# existed but could not be reached. That is the gap this closes.
+#
+# ── THE CENTRAL SAFEGUARD: this workflow cannot reach production ─────────────
+#
+# The production ref is pinned here as a FORBIDDEN value, not merely absent.
+# Three independent checks must all pass:
+#
+#   1. STAGING_REF must not equal PROD_REF (catches an edit that swaps them).
+#   2. The typed confirmation must equal STAGING_REF.
+#   3. The production ref must appear NOWHERE in the resolved connection URL,
+#      checked after the URL is built rather than before.
+#
+# Check 3 is the one that matters. A ref can reach the connection string
+# through the pooler host input, so validating the inputs is not the same as
+# validating the target. The check runs on the string the CLI will actually be
+# given.
+#
+# ── NOT ACTIVE UNTIL SOMEONE DISPATCHES IT ───────────────────────────────────
+#
+#   1. `workflow_dispatch` ONLY. Never on push / merge / pull_request /
+#      pull_request_target, so merging a migration still deploys nothing and
+#      fork code never sees the staging token.
+#   2. Runs in the `staging` GitHub environment.
+#   3. ONE migration per run, named explicitly by version. There is no
+#      "apply everything pending" mode.
+#   4. `supabase db push` is NEVER invoked.
+#   5. BRANCH SAFEGUARD: the commit must be an ancestor of `origin/staging`.
+#      Staging is the integration branch, so this is what makes the workflow
+#      staging-only in the git sense as well as the project sense. A commit on
+#      a feature branch, or on `main`, is refused -- including one that would
+#      be perfectly valid for production.
+#
+# ── Deliberately WEAKER than production in exactly one respect ──────────────
+#
+# apply-migration.yml fails closed unless the `production` environment carries
+# an active `required_reviewers` rule, because a human must approve every
+# production DDL. This workflow does NOT require reviewers on `staging`: the
+# entire point of a staging database is that development can proceed against it
+# without a human in the loop for each statement.
+#
+# That is a considered difference, not an oversight, and it is the reason every
+# other guard here is strict. The thing standing between this workflow and
+# production is not an approval -- it is that it refuses to connect to it.
+#
+# ── Proving these gates are not decoration ──────────────────────────────────
+#
+# Each guard below is written to be testable by dispatch, and must be shown to
+# REFUSE before it is trusted:
+#
+#   confirm_staging_ref  dispatch with the production ref typed in  -> refuse
+#   branch safeguard     dispatch a sha that is on main only        -> refuse
+#   version shape        dispatch version=latest                    -> refuse
+#   file presence        dispatch a version with no file at the sha -> refuse
+#   pooler port          dispatch pooler_port=6543                  -> refuse
+#   pooler host          dispatch an unapproved host                -> refuse
+#
+# A gate that has never been observed refusing is a comment, not a control.
+
+# ── Why this is a request FILE and not workflow_dispatch ─────────────────────
+#
+# The first version of this workflow used `workflow_dispatch`, and it could not
+# be run at all. GitHub registers a dispatchable workflow only from the DEFAULT
+# branch, and this file lives on `staging`:
+#
+#   $ gh workflow view apply-migration-staging.yml
+#   HTTP 404: workflow apply-migration-staging.yml not found on the default
+#   branch
+#
+# Its 30 guard checks were all sound and all unreachable. That is worth
+# recording, because a guard you cannot invoke and a guard that passes
+# everything are the same guard from the outside.
+#
+# So it now uses the pattern the three existing STAGING workflows already use:
+# it fires on a push to `staging` that changes its own request file. An
+# ordinary push to staging applies nothing, and every run is a reviewable diff
+# of that file.
+#
+# This also makes the branch safeguard STRONGER rather than weaker. The old
+# version computed whether a supplied sha was an ancestor of origin/staging.
+# This one runs only from refs/heads/staging, so the commit IS on staging by
+# construction -- there is no sha to supply and therefore none to get wrong.
+
+on:
+  push:
+    branches:
+      - staging
+    paths:
+      - .github/apply-migration-staging.request
+
+permissions:
+  contents: read
+
+jobs:
+  migrate-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      STAGING_REF: pdajkwtrrjcqnjsyvyqt
+      # Pinned as a FORBIDDEN value. This workflow asserts the production ref is
+      # absent from the target rather than trusting that it was never typed.
+      PROD_REF: wfcebeagznzgeuyysbnt
+      # STAGING's pooler, confirmed from the Supabase dashboard on 2026-12-14.
+      # Note the aws-1: that is NOT a typo for the aws-0 that production uses.
+      # The pooler is region-sharded, each shard knows only its own projects,
+      # and a project on the wrong shard is refused as "tenant/user not found"
+      # -- which is indistinguishable from a bad password. The first real run
+      # of this workflow died exactly that way, because this line had been
+      # copied from the production host. Both hosts resolve, so neither a DNS
+      # check nor a guess can tell them apart; only the dashboard can.
+      APPROVED_POOLER_HOST: aws-1-us-east-1.pooler.supabase.com
+      # The branch this workflow is allowed to run commits from. Staging only.
+    steps:
+      - name: Refuse unless this is the staging branch
+        run: |
+          set -euo pipefail
+          # Structural, and it replaces the old sha-ancestry check. The push
+          # trigger already restricts the branch; this asserts it anyway,
+          # because a `branches:` filter is configuration and this is a check.
+          if [ "$GITHUB_REF" != "refs/heads/staging" ]; then
+            echo "::error::This workflow only runs on refs/heads/staging (got $GITHUB_REF)."
+            exit 1
+          fi
+          echo "Confirmed: running from refs/heads/staging at $GITHUB_SHA."
+
+      - uses: actions/checkout@v4
+
+      - name: Read the request file
+        run: |
+          set -euo pipefail
+          REQ=.github/apply-migration-staging.request
+          if [ ! -f "$REQ" ]; then
+            echo "::error::$REQ is missing."
+            exit 1
+          fi
+          # Comments and blank lines stripped, exactly as seed-staging.yml does
+          # it, so the file can carry a run log alongside the request.
+          BODY="$(grep -vE '^\s*(#|$)' "$REQ" | tr -d '\r' | tr -d '\n')"
+          if [ -z "$BODY" ]; then
+            echo "::error::$REQ has no request body."
+            exit 1
+          fi
+          echo "request body: $BODY"
+          # Parsed by node rather than by shell, so a malformed field cannot
+          # become shell. Every value lands in GITHUB_ENV as IN_*, which is how
+          # the guard steps below consume it -- never as a GitHub expression
+          # interpolated into a `run` block.
+          #
+          # And that sentence is why this workflow failed at startup once: it
+          # spelled "GitHub expression" as the literal two-brace syntax, inside
+          # this very `run` block. GitHub substitutes expressions in a `run`
+          # block too -- it does not care that the line is a shell comment --
+          # and an EMPTY expression is unparseable, so every run died in 0s
+          # with "a workflow file issue" and no job was ever created.
+          #
+          # Do not write that syntax anywhere in this file, comments included.
+          BODY="$BODY" node --input-type=module -e '
+            const b = JSON.parse(process.env.BODY)
+            const out = {
+              IN_VERSION: String(b.version ?? ""),
+              IN_CONFIRM: String(b.confirm_staging_ref ?? ""),
+              IN_DRY: String(b.dry_run ?? "true"),
+              // Every version this request expects to be applied. Required,
+              // and with no default: `migration up` applies the whole pending
+              // set, so a request that declares only `version` would silently
+              // authorise whatever else happens to be pending. Accepts an
+              // array or a comma-separated string; normalised to spaces.
+              IN_EXPECT: (Array.isArray(b.expect_versions)
+                ? b.expect_versions
+                : String(b.expect_versions ?? "").split(","))
+                .map((v) => String(v).trim()).filter(Boolean).join(" "),
+              IN_POOLER_HOST: String(b.pooler_host ?? "aws-1-us-east-1.pooler.supabase.com"),
+              IN_POOLER_PORT: String(b.pooler_port ?? "5432"),
+            }
+            const fs = await import("node:fs")
+            for (const [k, v] of Object.entries(out)) {
+              if (/[\n\r]/.test(v)) throw new Error(`${k} contains a newline`)
+              fs.appendFileSync(process.env.GITHUB_ENV, `${k}=${v}\n`)
+            }
+          '
+
+      - name: Validate inputs and refuse the production ref
+        run: |
+          set -euo pipefail
+          echo "Migration version  : $IN_VERSION"
+          echo "Commit             : $GITHUB_SHA (on staging)"
+          echo "Dry run            : $IN_DRY"
+          echo "Target project ref : $STAGING_REF"
+
+          # Guard 1: catches an edit that swaps the two refs. If someone pastes
+          # the production ref into STAGING_REF, every other check below would
+          # happily pass, because they all compare against STAGING_REF.
+          if [ "$STAGING_REF" = "$PROD_REF" ]; then
+            echo "::error::STAGING_REF equals PROD_REF. This workflow has been edited to point at production. Refusing."
+            exit 1
+          fi
+
+          # Guard 2: the operator typed the target.
+          if [ "$IN_CONFIRM" != "$STAGING_REF" ]; then
+            if [ "$IN_CONFIRM" = "$PROD_REF" ]; then
+              echo "::error::You typed the PRODUCTION ref. This workflow applies to staging only, and will not apply to production under any input. Use apply-migration.yml, which requires a human approval."
+            else
+              echo "::error::confirm_staging_ref did not match the staging ref. Refusing."
+            fi
+            exit 1
+          fi
+
+          if ! printf '%s' "$IN_VERSION" | grep -Eq '^[0-9]{14}$'; then
+            echo "::error::version must be exactly 14 digits (the migration timestamp prefix)."
+            exit 1
+          fi
+          # dry_run must be an explicit boolean word. An unrecognised value
+          # would otherwise fall through `!= 'true'` and APPLY, which is the
+          # wrong direction to fail in.
+          case "$IN_DRY" in
+            true|false) ;;
+            *) echo "::error::dry_run must be true or false (got '$IN_DRY')."; exit 1 ;;
+          esac
+
+      - name: Fail closed unless the staging DB password is configured
+        env:
+          HAS_PW: ${{ secrets.SUPABASE_DB_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          # Fails closed, and says exactly what to configure. Without this the
+          # run would reach the CLI and fail with an opaque auth error, which
+          # reads like a broken workflow rather than a missing secret.
+          if [ "$HAS_PW" != "true" ]; then
+            echo "::error::SUPABASE_DB_PASSWORD is not set in the 'staging' environment. Configure it at Settings > Environments > staging > Environment secrets. It is the staging project's database password from Dashboard > Project Settings > Database."
+            exit 1
+          fi
+          echo "Confirmed: SUPABASE_DB_PASSWORD is present in the staging environment."
+
+      # The checkout and the ancestry computation that used to sit here are
+      # gone. The push trigger plus the branch assertion above give the same
+      # property by construction: the tree being read IS staging's tree at
+      # $GITHUB_SHA. There is no supplied sha to validate, so there is no
+      # supplied sha to get wrong.
+
+      - name: Confirm the migration file exists at this commit
+        run: |
+          set -euo pipefail
+          # A version with no file would otherwise reach the CLI and be reported
+          # as "nothing pending", which reads like success.
+          matches=$(find supabase/migrations -maxdepth 1 -name "${IN_VERSION}_*.sql" -print | sort)
+          count=$(printf '%s' "$matches" | grep -c . || true)
+          if [ "$count" != "1" ]; then
+            echo "::error::Expected exactly one supabase/migrations/${IN_VERSION}_*.sql at this commit, found $count."
+            printf '%s\n' "$matches"
+            exit 1
+          fi
+          file=$(printf '%s' "$matches")
+          echo "Migration file     : $file"
+          echo "sha256             : $(sha256sum "$file" | cut -d' ' -f1)"
+          echo "MIGRATION_FILE=$file" >> "$GITHUB_ENV"
+
+      - name: Install the Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          # Pinned, matching deploy-staging-functions.yml. `latest` would let a
+          # CLI release change what `migration up` does between two runs of a
+          # workflow whose whole purpose is that one migration is applied
+          # deliberately. apply-migration.yml already records that v2, v3 and
+          # v4 disagree about --remote / --linked, so this surface does move.
+          version: 3.4.0
+
+      - name: Build the connection target and REFUSE if production appears in it
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does not apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. PGPASSWORD is the route that works; see the long note
+          # in the connection-target step. Masked by Actions, never in argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [ "$IN_POOLER_HOST" != "$APPROVED_POOLER_HOST" ]; then
+            echo "::error::pooler_host is not the approved host for this project. Refusing to connect to a host nobody has agreed to trust."
+            exit 1
+          fi
+          if [ "$IN_POOLER_PORT" = "6543" ]; then
+            echo "::error::Port 6543 is the pooler's TRANSACTION mode. It does not hold session state, so migrations and their advisory locks break on it. Use 5432 (session mode)."
+            exit 1
+          fi
+          if [ "$IN_POOLER_PORT" != "5432" ]; then
+            echo "::error::pooler_port must be 5432 (session mode)."
+            exit 1
+          fi
+
+          db_url="postgresql://postgres.${STAGING_REF}@${IN_POOLER_HOST}:${IN_POOLER_PORT}/postgres"
+
+          # Guard 3, and the one that actually protects production: assert the
+          # production ref is absent from the string the CLI will be handed.
+          # Checked AFTER the URL is assembled, because a ref can reach the
+          # connection string through the host input, not only through the ref.
+          case "$db_url" in
+            *"$PROD_REF"*)
+              echo "::error::The production ref appears in the resolved connection target. Refusing."
+              exit 1
+              ;;
+          esac
+          case "$db_url" in
+            *"$STAGING_REF"*) ;;
+            *)
+              echo "::error::The staging ref is absent from the resolved connection target. Refusing to connect to an unidentified database."
+              exit 1
+              ;;
+          esac
+
+          echo "Target: postgresql://postgres.${STAGING_REF}@${IN_POOLER_HOST}:${IN_POOLER_PORT}/postgres"
+          echo "DB_URL=$db_url" >> "$GITHUB_ENV"
+
+          # ── The password, two supported ways, neither in argv ──────────────
+          #
+          # THE URL ABOVE CARRIES NO PASSWORD, deliberately: an argument is
+          # visible to every other process on the machine and is captured in
+          # logs. But the CLI does not apply SUPABASE_DB_PASSWORD to a
+          # `--db-url` connection, so with the URL alone it reaches the pooler
+          # and fails at AUTHENTICATION:
+          #
+          #   Target: custom Postgres (aws-1-us-east-1.pooler.supabase.com:5432)
+          #   SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string
+          #
+          # "must be a string" means ABSENT, not wrong -- so when you see it,
+          # the host, port, user and route are all already correct. This run
+          # hit it after the host fix, which is exactly the shape of progress
+          # it indicates. apply-migration.yml hit the same wall on run
+          # 47873300019 against production and this is its proven answer.
+          #
+          # PGPASSWORD (set per step, below) is the primary route; this
+          # .pgpass is the fallback, because pgx consults PGPASSFILE when a DSN
+          # carries no password and it is not certain which of the two this CLI
+          # build honours. Writing both costs nothing and saves a round-trip.
+          #
+          # The password is REDIRECTED into a 0600 file from an environment
+          # variable. It is never echoed and never an argument, so it appears
+          # in no log and in no other process's command line, and the file
+          # lives only on the ephemeral runner.
+          if [ -z "${SUPABASE_DB_PASSWORD:-}" ]; then
+            echo "::error::SUPABASE_DB_PASSWORD is empty here, so neither PGPASSWORD nor .pgpass can authenticate. Refusing before the attempt."
+            exit 1
+          fi
+          pgpass="$HOME/.pgpass"
+          umask 077
+          printf '%s:%s:%s:%s:%s\n' \
+            "$IN_POOLER_HOST" "$IN_POOLER_PORT" "postgres" \
+            "postgres.${STAGING_REF}" "$SUPABASE_DB_PASSWORD" > "$pgpass"
+          chmod 600 "$pgpass"
+          echo "PGPASSFILE=$pgpass" >> "$GITHUB_ENV"
+          # Proves the file was written with the right SHAPE without revealing
+          # the secret: byte count, mode and field count only.
+          echo "Wrote $pgpass ($(wc -c < "$pgpass") bytes, mode $(stat -c '%a' "$pgpass"), $(awk -F: '{print NF}' < "$pgpass") fields)"
+
+      - name: Report the remote migration inventory
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does not apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. PGPASSWORD is the route that works; see the long note
+          # in the connection-target step. Masked by Actions, never in argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # Printed on every run, dry or not. The production incident this
+          # family of workflows exists for was caused by nobody looking at the
+          # pending set before acting on it.
+          supabase migration list --db-url="$DB_URL" | tee inventory.txt
+
+          # The CLI prints a backtick-quoted, pipe-separated table:
+          #
+          #     `20261212001000` | `20261212001000` | `2026-12-12 00:10:00`
+          #     `20261214000000` | `              ` | `2026-12-14 00:00:00`
+          #
+          # An earlier version of this check matched `<version><space><14
+          # digits>`, which that format never produces -- so the guard could
+          # not fire and was decoration. It was caught by running this step
+          # against a stubbed CLI rather than by reading it.
+          if grep -qE "^[[:space:]]*\`${IN_VERSION}\`[[:space:]]*\|[[:space:]]*\`[0-9]{14}\`" inventory.txt; then
+            echo "::error::${IN_VERSION} is ALREADY recorded as applied on staging. Refusing to apply it twice. If the schema and the history disagree, fix the history deliberately rather than re-running DDL."
+            exit 1
+          fi
+
+          # ── THE PENDING SET, enumerated and compared ─────────────────────
+          #
+          # This exists because the first successful dry run revealed that this
+          # workflow's central promise was false.
+          #
+          # `supabase migration up` has no "apply only this one" mode. It
+          # applies EVERY pending migration. The first dry run found THREE
+          # pending on staging, so a request naming one version would have
+          # applied all three and the verification step -- which checks only
+          # the named version -- would have reported success. The workflow
+          # would have been right about what it checked and wrong about what
+          # it did.
+          #
+          # So the request must declare the whole set it expects, and a
+          # pending set that differs in EITHER direction is refused. An
+          # unexpected extra migration is the dangerous case; a missing one
+          # means the request is stale and was written against a different
+          # database state.
+          #
+          # The parse keys on a blank REMOTE column: the CLI prints
+          # `  `<local>` | `<remote>` | `<time>` ` and leaves the middle field
+          # blank for a migration the database has never recorded.
+          pending=$(
+            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[[:space:]]*`.*/\1/p' inventory.txt \
+            | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+          )
+          expected=$(printf '%s' "$IN_EXPECT" | tr ',' ' ' | tr -s ' ' | sed 's/^ *//;s/ *$//')
+          expected=$(printf '%s\n' $expected | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+          pending_count=$(printf '%s\n' $pending | grep -c . || true)
+          echo "Pending per the CLI: ${pending_count} version(s)"
+          echo "Declared by request: ${expected:-<none>}"
+
+          if [ -z "$expected" ]; then
+            # No backticks in this message: inside double quotes bash treats a
+            # backtick as command substitution, so a quoted code span here
+            # would try to RUN the thing it is naming.
+            echo "::error::expect_versions is empty. The request must declare every version it expects applied, because migration-up applies the whole pending set, not just the one named in the version field."
+            exit 1
+          fi
+          case " $expected " in
+            *" $IN_VERSION "*) ;;
+            *)
+              echo "::error::expect_versions does not contain version ${IN_VERSION}. The request contradicts itself."
+              exit 1
+              ;;
+          esac
+          # ── WHY THIS IS NOT COMPARED FOR EQUALITY ────────────────────────
+          #
+          # The first run of this comparison refused, and refusing was right,
+          # but not for the reason the comparison assumed. It reported ~300
+          # pending versions against the three declared.
+          #
+          # Those ~300 are NOT unapplied DDL. Staging's ledger holds 836 rows
+          # against 379 migration files in the repository, and the schema has
+          # 306 tables. The ledger and the files disagree in BOTH directions:
+          # it records versions no file matches, and omits versions whose DDL
+          # has demonstrably run. ON STAGING, AS ON PRODUCTION, A MISSING
+          # LEDGER ROW PROVES NOTHING.
+          #
+          # So the CLI's "pending" column is not a statement about what has
+          # run. Requiring the declared set to EQUAL it would make this
+          # workflow unusable, and -- worse -- satisfying that requirement
+          # would mean declaring ~300 versions for re-application against a
+          # schema that already has them. That is the exact production
+          # incident this family of workflows exists to prevent.
+          #
+          # What the declared set is actually for: every version it names must
+          # be absent from the ledger, and the run applies those files and
+          # ONLY those files. The equality check is replaced by a subset
+          # check in that direction.
+          missing_from_pending=""
+          for v in $expected; do
+            case " $pending " in
+              *" $v "*) ;;
+              *) missing_from_pending="$missing_from_pending $v" ;;
+            esac
+          done
+          if [ -n "$missing_from_pending" ]; then
+            echo "::error::These declared versions are ALREADY recorded in the staging ledger:${missing_from_pending}. Refusing. Either they are applied, or the request was written against a different database state."
+            exit 1
+          fi
+          echo "Declared versions confirmed absent from the staging ledger."
+          echo "NOTE: ${pending_count} versions are 'pending' per the CLI. That column is NOT evidence of unapplied DDL on this database -- the ledger and the files disagree in both directions. Only the declared set is applied."
+          echo "PENDING_SET=$expected" >> "$GITHUB_ENV"
+
+      - name: Stop here on a dry run
+        if: ${{ env.IN_DRY == 'true' }}
+        run: |
+          set -euo pipefail
+          echo "DRY RUN. Nothing was changed."
+          echo "Reviewed the inventory above and the plan below? Re-dispatch with dry_run unchecked."
+          echo "Plan: apply ${MIGRATION_FILE} to ${STAGING_REF}"
+
+      - name: Apply the one migration
+        if: ${{ env.IN_DRY == 'false' }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does not apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. PGPASSWORD is the route that works; see the long note
+          # in the connection-target step. Masked by Actions, never in argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          # ── WHY psql AND NOT `supabase migration up` ──────────────────────
+          #
+          # `migration up` applies every version the ledger does not record.
+          # On staging that is ~300 of them, and they are NOT unapplied DDL:
+          # the ledger holds 836 rows against 379 files, the schema has 306
+          # tables, and the two disagree in both directions. Running them would
+          # re-execute DDL against a schema that already has it -- the exact
+          # production incident this family of workflows exists to prevent.
+          # `db push` is worse for the same reason and is never used.
+          #
+          # So the file is applied DIRECTLY and the ledger row is written
+          # explicitly. This restores the workflow's actual promise: exactly
+          # the declared versions are applied, and nothing else can ride along.
+          #
+          # ON_ERROR_STOP=1 plus --single-transaction means a failure part-way
+          # leaves NOTHING behind. Without it psql continues past an error and
+          # reports success, which would hand the verify step a half-applied
+          # schema to bless.
+          for v in $PENDING_SET; do
+            f=$(ls supabase/migrations/${v}_*.sql 2>/dev/null | head -1)
+            if [ -z "$f" ]; then
+              echo "::error::No migration file found for declared version ${v}."
+              exit 1
+            fi
+            echo "── Applying $f"
+            psql "$DB_URL" \
+              --no-psqlrc --quiet \
+              --single-transaction \
+              -v ON_ERROR_STOP=1 \
+              -f "$f"
+            # Recorded only after the DDL committed. `name` is set because the
+            # CLI's own inserts populate it, and a NULL there makes the row
+            # look hand-made.
+            psql "$DB_URL" --no-psqlrc --quiet -v ON_ERROR_STOP=1 \
+              -c "insert into supabase_migrations.schema_migrations (version, name) values ('${v}', '$(basename "$f" .sql | sed "s/^${v}_//")') on conflict (version) do nothing;"
+            echo "── Applied and recorded $v"
+          done
+
+      - name: Verify the migration is now recorded
+        if: ${{ env.IN_DRY == 'false' }}
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          # The CLI does not apply SUPABASE_DB_PASSWORD to a --db-url
+          # connection. PGPASSWORD is the route that works; see the long note
+          # in the connection-target step. Masked by Actions, never in argv.
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # A silent success proves nothing. Read the history back and require
+          # the version to be there, so "the step exited 0" is never the whole
+          # of the evidence.
+          supabase migration list --db-url="$DB_URL" | tee after.txt
+
+          # EVERY declared version, not just the named one. Checking only
+          # IN_VERSION is what would have let a three-migration apply report
+          # success on the strength of one row -- the gap the first successful
+          # dry run exposed.
+          missing=""
+          for v in $PENDING_SET; do
+            if ! grep -qE "^[[:space:]]*\`${v}\`[[:space:]]*\|[[:space:]]*\`[0-9]{14}\`" after.txt; then
+              missing="$missing $v"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::These versions are still NOT recorded as applied:${missing}. The apply step reported success but the history does not show them."
+            exit 1
+          fi
+
+          # ── NOT "nothing remains pending" ────────────────────────────────
+          #
+          # An earlier version of this step required an empty pending column.
+          # That can never hold on staging: ~300 versions sit unrecorded whose
+          # DDL has already run, so the condition would fail every run and the
+          # only way to satisfy it would be to apply all of them.
+          #
+          # What is checked instead: NO version outside the declared set
+          # became newly recorded. That is the property that actually matters
+          # -- it catches a run that applied more than it was asked to, which
+          # is the failure the declared set exists to prevent.
+          declared_re=$(printf '%s' "$PENDING_SET" | tr ' ' '|')
+          newly=$(
+            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[0-9]\{14\}`.*/\1/p' after.txt \
+            | sort -u > applied_after.txt
+            sed -n 's/^[[:space:]]*`\([0-9]\{14\}\)`[[:space:]]*|[[:space:]]*`[0-9]\{14\}`.*/\1/p' inventory.txt \
+            | sort -u > applied_before.txt
+            comm -13 applied_before.txt applied_after.txt | tr '\n' ' ' | sed 's/[[:space:]]*$//'
+          )
+          echo "Newly recorded by this run: ${newly:-<none>}"
+          unexpected=""
+          for v in $newly; do
+            if ! printf '%s' "$v" | grep -qE "^(${declared_re})$"; then
+              unexpected="$unexpected $v"
+            fi
+          done
+          if [ -n "$unexpected" ]; then
+            echo "::error::This run recorded versions it was NOT asked to apply:${unexpected}. Refusing to report success."
+            exit 1
+          fi
+          echo "Confirmed applied on ${STAGING_REF}: ${PENDING_SET}"
+          echo "No version outside the declared set was recorded."

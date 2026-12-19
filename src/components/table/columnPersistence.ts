@@ -86,6 +86,22 @@ export function mergeSavedColumns<T extends MergeableColumn>(
   base: T[],
   raw: unknown,
   version: string | null | undefined,
+  /**
+   * Columns the CURRENT preset refuses to show at all.
+   *
+   * A reader can hide a column the product offers, and that choice is theirs
+   * to keep. The reverse is not symmetric: when the product REMOVES a column
+   * from a view, a stored `visible: true` must not resurrect it.
+   *
+   * Without this, removing a column was impossible. The saved blob is
+   * re-stamped with the new preset version on the first save after a bump,
+   * and its recorded baseline is re-stamped with it -- so the next load sees
+   * matching versions, takes the stored layout "in full", and the column the
+   * product deleted comes back for good. That is how `list_valuation`
+   * survived being dropped from the Research view and kept rendering a second
+   * copy of the target beside the investment view.
+   */
+  forcedHidden?: ReadonlySet<string>,
 ): T[] {
   if (!raw) return base
 
@@ -110,9 +126,11 @@ export function mergeSavedColumns<T extends MergeableColumn>(
   if ((version ?? null) === storedVersion) {
     return base.map(col => {
       const saved = savedById.get(col.id)
-      return saved
+      const merged = saved
         ? { ...col, visible: saved.visible, width: saved.width, pinned: saved.pinned }
         : col
+      // The product's removal outranks a stored `visible: true`.
+      return forcedHidden?.has(col.id) ? { ...merged, visible: false } : merged
     })
   }
 
@@ -143,6 +161,7 @@ export function mergeSavedColumns<T extends MergeableColumn>(
      * default's visibility for it. Treating the row as one unit would hand
      * them a stale `visible` as the price of a width they liked.
      */
+    if (forcedHidden?.has(col.id)) return { ...col, visible: false }
     return {
       ...col,
       visible: saved.visible === prevDefault.visible ? col.visible : saved.visible,

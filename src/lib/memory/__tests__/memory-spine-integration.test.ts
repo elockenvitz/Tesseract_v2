@@ -38,6 +38,27 @@ const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOStr
    ──────────────────────────────────────────────────────────────────── */
 
 describe('chain 1: a review in Research is the same fact Today reads', () => {
+  /*
+   * ── ONE CLOCK READING, AND IT HAS TO BE THE REAL ONE ─────────────────────
+   *
+   * This chain asserts that `stateOf` (Research) and `evaluateThesisStale`
+   * (Today) agree. `evaluateThesisStale` takes `now` as a parameter, but
+   * `stateOf` calls `new Date()` itself -- it has no seam. So the fixture
+   * cannot pin one clock and let the other run: the file-level NOW is
+   * 2026-09-16, STALE_DAYS is 90, and on 2026-12-15 a "reviewed today" date of
+   * 2026-09-16 became exactly 90 real days old. Research called it stale,
+   * Today did not, and the test failed with `expected 'stale' not to be
+   * 'stale'` -- not because the surfaces disagreed, but because the fixture
+   * did. It had been going to fail on that date since the day it was written.
+   *
+   * So this chain reads the clock ONCE, here, and every date in it is an
+   * offset from that reading. Chains 2 and 3 keep the file-level NOW: their
+   * fixtures carry absolute dates that are meaningful relative to it, and
+   * nothing in them reads the wall clock.
+   */
+  const NOW = new Date()
+  const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString()
+
   const ASSET = 'asset-1'
   /** The one row the producer writes, as the consumer would read it back. */
   const event = (outcome: string, at: string) =>

@@ -178,6 +178,79 @@ describe('the seeder writes only columns its tables have', () => {
     )
   })
 
+  /*
+   * ── The teardown's purge pairs ──────────────────────────────────────────
+   *
+   * `handleCleanup` deletes by a runtime table name:
+   *
+   *   await purge('accepted_trade_comments', 'created_by')
+   *
+   * and accepted_trade_comments has NEVER had a created_by column. MEASURED
+   * on both projects 2026-12-12 through information_schema.columns, and the
+   * two agree exactly:
+   *
+   *   id, accepted_trade_id, user_id, content, comment_type, metadata,
+   *   created_at
+   *
+   * So every teardown aborted on "column accepted_trade_comments.created_by
+   * does not exist" and removed nothing. The structural suite
+   * scripts/__tests__/seed-pilot-teardown.test.mjs passed throughout,
+   * because it asserts that the purge list collects its errors and aborts
+   * before deleting any auth user -- true, and useful, and silent about
+   * whether the columns are real.
+   *
+   * The reason nothing could catch it: the purge is deliberately untyped,
+   * since a typed client cannot check a table name chosen at runtime, and
+   * accepted_trade_comments had no row interface in the file either. There
+   * was no second declaration for the wrong name to disagree with. Adding
+   * the interface creates one.
+   *
+   * This stays a source-against-source claim, which is the only kind this
+   * suite makes: that the column each purge names is declared by that
+   * table's row interface. It asserts nothing about PostgREST or about the
+   * live database, which is how two earlier tests here passed while wrong.
+   */
+  const purges = [...code.matchAll(/purge\(\s*'(\w+)'\s*,\s*'(\w+)'\s*\)/g)].map(m => ({
+    table: m[1],
+    column: m[2],
+  }))
+
+  it('found the purge pairs it is going to check', () => {
+    // Without this the two assertions below pass on an empty list.
+    expect(purges.length).toBeGreaterThanOrEqual(8)
+    expect(purges.map(p => p.table)).toContain('accepted_trade_comments')
+  })
+
+  it('every table the teardown purges is declared in PilotTables', () => {
+    for (const { table } of purges) {
+      expect(
+        tables.has(table),
+        `${table} is purged but absent from PilotTables, so its columns cannot be checked`,
+      ).toBe(true)
+    }
+  })
+
+  it('every column the teardown purges by is a column that table has', () => {
+    for (const { table, column } of purges) {
+      const iface = tables.get(table)
+      expect(iface, `${table} is not mapped to a row interface`).toBeTruthy()
+      const declared = interfaces.get(iface as string)
+      expect(declared, `${iface} is not declared`).toBeTruthy()
+      expect(
+        (declared as Set<string>).has(column),
+        `teardown purges ${table} by ${column}, but ${iface} does not declare it`,
+      ).toBe(true)
+    }
+  })
+
+  it('accepted_trade_comments is purged by user_id, the column it actually has', () => {
+    // The specific regression, named, so the reason survives a refactor of
+    // the generic checks above.
+    const pair = purges.find(p => p.table === 'accepted_trade_comments')
+    expect(pair?.column).toBe('user_id')
+    expect(interfaces.get('AcceptedTradeCommentRow')?.has('created_by')).toBe(false)
+  })
+
   it('accepted_trades is not sent the unapplied provenance columns', () => {
     // 20261211170000_accepted_trade_price_provenance.sql is NOT applied.
     // Sending these from the seeder would fail with PGRST204.

@@ -41,6 +41,15 @@ interface ListsTableViewProps {
   onSortByChange: (key: ListSortKey) => void
   onListClick: (list: ListSurface) => void
   onEditList: (list: ListSurface, e: React.MouseEvent) => void
+  /** Absent when the reader cannot delete; the menu item then stays disabled. */
+  onDeleteList?: (list: ListSurface, e: React.MouseEvent) => void
+  /**
+   * Asked PER LIST, not once for the surface. Ownership differs row by row,
+   * so a single boolean would either enable Delete on lists the reader does
+   * not own -- where the click is a silent no-op, the worst outcome -- or
+   * disable it on ones they do.
+   */
+  canDeleteList?: (list: ListSurface) => boolean
   onToggleFavorite: (listId: string) => void
   groupBy: ListGroupKey
   lastOpenedMap: Map<string, string>
@@ -102,7 +111,7 @@ const rUpdatedBy = 'hidden lg:table-cell'   // show ≥1024
 
 export function ListsTableView({
   lists, metrics, favoriteSet, userId,
-  sortBy, onSortByChange, onListClick, onEditList, onToggleFavorite,
+  sortBy, onSortByChange, onListClick, onEditList, onDeleteList, canDeleteList, onToggleFavorite,
   groupBy, lastOpenedMap, updateCountMap, selfUpdateCountMap, lastActivityMap,
   attentionFor
 }: ListsTableViewProps) {
@@ -250,6 +259,8 @@ export function ListsTableView({
                     attentionFor={attentionFor}
                     onListClick={onListClick}
                     onEditList={onEditList}
+                    onDeleteList={onDeleteList}
+                    canDeleteList={canDeleteList}
                     onToggleFavorite={onToggleFavorite}
                     toggleSelect={toggleSelect}
                     setMenuOpenId={setMenuOpenId}
@@ -272,6 +283,8 @@ export function ListsTableView({
                     attentionFor={attentionFor}
                     onListClick={onListClick}
                     onEditList={onEditList}
+                    onDeleteList={onDeleteList}
+                    canDeleteList={canDeleteList}
                     onToggleFavorite={onToggleFavorite}
                     toggleSelect={toggleSelect}
                     setMenuOpenId={setMenuOpenId}
@@ -311,6 +324,15 @@ interface ListRowProps {
   attentionFor?: (listId?: string | null) => ListAttention
   onListClick: (list: ListSurface) => void
   onEditList: (list: ListSurface, e: React.MouseEvent) => void
+  /** Absent when the reader cannot delete; the menu item then stays disabled. */
+  onDeleteList?: (list: ListSurface, e: React.MouseEvent) => void
+  /**
+   * Asked PER LIST, not once for the surface. Ownership differs row by row,
+   * so a single boolean would either enable Delete on lists the reader does
+   * not own -- where the click is a silent no-op, the worst outcome -- or
+   * disable it on ones they do.
+   */
+  canDeleteList?: (list: ListSurface) => boolean
   onToggleFavorite: (listId: string) => void
   toggleSelect: (id: string, e: React.MouseEvent) => void
   setMenuOpenId: (id: string | null) => void
@@ -339,7 +361,7 @@ function formatLastActivity(a: LastListActivity): string {
 function ListRow({
   list, index: i, metrics, favoriteSet, userId, selected, menuOpenId,
   updateCountMap, selfUpdateCountMap, lastOpenedMap, lastActivityMap, attentionFor,
-  onListClick, onEditList, onToggleFavorite, toggleSelect, setMenuOpenId
+  onListClick, onEditList, onDeleteList, canDeleteList, onToggleFavorite, toggleSelect, setMenuOpenId
 }: ListRowProps) {
   const m = metrics.get(list.id)
   const access = getAccess(list, userId)
@@ -466,6 +488,9 @@ function ListRow({
           onToggle={(e) => { e.stopPropagation(); setMenuOpenId(menuOpenId === list.id ? null : list.id) }}
           onOpen={() => { setMenuOpenId(null); onListClick(list) }}
           onRename={(e) => { setMenuOpenId(null); onEditList(list, e) }}
+          onDelete={onDeleteList && (!canDeleteList || canDeleteList(list))
+            ? (e) => { setMenuOpenId(null); onDeleteList(list, e) }
+            : undefined}
           onClose={() => setMenuOpenId(null)}
         />
       </td>
@@ -664,11 +689,12 @@ function formatActivityMessage(activity: ListActivity): string {
 
 // ── RowMenuTrigger + Portal Menu ────────────────────────────────────────
 
-function RowMenuTrigger({ isOpen, onToggle, onOpen, onRename, onClose }: {
+function RowMenuTrigger({ isOpen, onToggle, onOpen, onRename, onDelete, onClose }: {
   isOpen: boolean
   onToggle: (e: React.MouseEvent) => void
   onOpen: () => void
   onRename: (e: React.MouseEvent) => void
+  onDelete?: (e: React.MouseEvent) => void
   onClose: () => void
 }) {
   const btnRef = useRef<HTMLButtonElement>(null)
@@ -687,6 +713,7 @@ function RowMenuTrigger({ isOpen, onToggle, onOpen, onRename, onClose }: {
           anchorRef={btnRef}
           onOpen={onOpen}
           onRename={onRename}
+          onDelete={onDelete}
           onClose={onClose}
         />
       )}
@@ -694,10 +721,11 @@ function RowMenuTrigger({ isOpen, onToggle, onOpen, onRename, onClose }: {
   )
 }
 
-function RowMenuPortal({ anchorRef, onOpen, onRename, onClose }: {
+function RowMenuPortal({ anchorRef, onOpen, onRename, onDelete, onClose }: {
   anchorRef: React.RefObject<HTMLButtonElement | null>
   onOpen: () => void
   onRename: (e: React.MouseEvent) => void
+  onDelete?: (e: React.MouseEvent) => void
   onClose: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -754,7 +782,21 @@ function RowMenuPortal({ anchorRef, onOpen, onRename, onClose }: {
         <Share2 className="h-3.5 w-3.5 text-gray-400" /> Share
       </button>
       <div className="border-t border-gray-100 dark:border-gray-700 my-1" />
-      <button className={clsx(cls, 'text-red-600 dark:text-red-400 opacity-50 cursor-not-allowed')} disabled>
+      {/*
+        * Was `disabled` with no handler -- a red Delete that rendered, took a
+        * click and did nothing. Three of these menu items were placeholders;
+        * this is the one the product actually supports, so it is now wired to
+        * the real mutation. Duplicate and Share stay disabled because no
+        * backend path exists for them, which is the honest state.
+        *
+        * Absent `onDelete` (a list the reader does not own) it stays disabled
+        * rather than vanishing, so the menu keeps a stable shape.
+        */}
+      <button
+        className={clsx(cls, 'text-red-600 dark:text-red-400', !onDelete && 'opacity-50 cursor-not-allowed')}
+        disabled={!onDelete}
+        onClick={onDelete}
+      >
         <Trash2 className="h-3.5 w-3.5" /> Delete
       </button>
     </div>,

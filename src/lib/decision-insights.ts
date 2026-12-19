@@ -254,6 +254,33 @@ export function buildSystemInsight(row: AccountabilityRow): SystemInsight {
   // age so two noise rows don't read identically.
   if (!hasRationale) {
     const phrase = actionPhrase(row.direction, sym)
+    /*
+     * A review is not the reasoning.
+     *
+     * This branch used to say "This decision has no recorded reasoning" on
+     * every row with no `rationale_text`, including rows the surface itself
+     * had just badged REVIEWED -- one screen contradicting itself. On staging
+     * that is every reviewed Brightwater row: `decision_reviews` holds 18
+     * rows and `trade_event_rationales` holds none.
+     *
+     * The honest fix is not to suppress the message where a review exists.
+     * `has_decision_review` answers "has somebody looked back at how this
+     * turned out"; `rationale_text` answers "did we record why the call was
+     * made, at the time it was made". Those are different acts and the second
+     * cannot be recovered later -- a review written weeks afterwards is
+     * written with the outcome already known, which is the exact bias the
+     * prompt exists to guard against. So a reviewed row with no captured
+     * rationale says BOTH things, and asks for the one thing still worth
+     * writing down: what the reasoning was, as distinct from what the review
+     * concluded.
+     */
+    if (row.has_decision_review) {
+      return {
+        text: `This decision has been reviewed, but the reasoning at the time was never recorded. A review written after the fact is not the same evidence.`,
+        conclusion: 'Add what you knew when you decided, separately from what the review concluded.',
+        tone: 'neutral',
+      }
+    }
     return {
       text: `This decision has no recorded reasoning. Write down why you ${phrase} before hindsight biases it.`,
       conclusion: 'Lock in your reasoning now so the outcome can be evaluated honestly later.',

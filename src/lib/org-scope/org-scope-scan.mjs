@@ -55,7 +55,28 @@ export function scanFile(path, source) {
     for (let j = i + 1; j < end; j++) {
       if (/\.from\('[a-z_]+'\)/.test(lines[j])) { end = j; break }
     }
-    const block = lines.slice(i, end).join('\n')
+    const raw = lines.slice(i, end).join('\n')
+
+    /*
+     * Selecting a column is not filtering on it.
+     *
+     * This check used to read `/organization_id/.test(block)`, so
+     *
+     *     .from('asset_lists').select('id, name, organization_id')
+     *
+     * counted as scoped. Deleting the real `.eq('organization_id', orgId)`
+     * from a query left the guard green, which was demonstrated rather than
+     * suspected. A scanner that cannot tell the two apart reports on spelling.
+     *
+     * The string literal inside `.select(...)` is blanked before the test, so
+     * only a mention OUTSIDE it — an `.eq`, `.in`, `.match`, `.or`, a filter
+     * built above the call — counts.
+     *
+     * Measured before adopting: against the current tree this flags exactly
+     * the same 219 sites as the looser test. ZERO reclassification, so the
+     * baseline does not move and no historical entry changes meaning.
+     */
+    const block = raw.replace(/\.select\(\s*(['"`])[\s\S]*?\1/g, '.select(SELECTED_COLUMNS')
 
     // Already constrained by organisation.
     if (/organization_id/.test(block)) return

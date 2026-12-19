@@ -1,0 +1,186 @@
+ai-chat
+# Deploy the answer-budget fix (#588, source dc28ee43) so it can be MEASURED.
+#
+# Before: asked "summarize the recommendations waiting for a decision" the
+# deployed pane returned "I found 3 relevant records but ran out of room before
+# writing the answer." The brief ceiling was 700 output tokens and adaptive
+# thinking is billed against the same max_tokens, so the whole budget went to
+# reasoning and no prose was emitted. Measured in ai_usage_log: 731 output
+# tokens, $0.0307, 6.2s, no answer at all.
+#
+# This deploy carries the budget fix ALONE, deliberately not bundled with the
+# decision-price change in #591. Measuring them together would leave neither
+# attributable, and the open question is specifically what the budget fix does
+# to token consumption, completion, latency and cost.
+#
+# OUTCOME: run 49441374541 succeeded, ai-chat v5, ezbr_sha256
+# 2bc0256f95781f0885a0e1502aeb3d1d58f3cbf2f19d825338d9bb6d0b0617ce. MEASURED
+# against the before-state above: 778 output tokens (+47), $0.0312 (+1.6%),
+# 5,753 ms (435 ms FASTER), and a complete answer with no truncation marker in
+# the DOM. The earlier claim that the fix "costs nothing" was wrong, and so was
+# my correction of it, which estimated 850-1,000 output tokens. The measurement
+# is the only one of the three worth keeping.
+#
+# ── 2026-12-15  ai-chat again, for #591 ─────────────────────────────────────
+#
+# #591 is merged to staging (8a18a9e1) and therefore NOT deployed: this
+# workflow fires only on a change to THIS file, so a merge to `staging` deploys
+# nothing. Stale memory claimed otherwise and cost a cycle -- #588 merged green
+# while the deployed function stayed unchanged.
+#
+# What #591 adds: get_pending_decisions now returns `current_price` as a
+# labelled sentence and `implied_upside_pct` alongside each recommendation's
+# target, batched through loadAssetPricesBySymbol with a 25-symbol cap. The
+# model is told to quote the upside rather than recompute it, to read a null as
+# "the gap cannot be stated" rather than "there is no gap", and to say out loud
+# when `prices_omitted_for` is non-empty.
+#
+# Expect NO new capability -- the deployed pane already computed implied upside
+# by calling get_asset per name. This removes round-trips and makes the price
+# carry its as-of label into the answer. The measurement to watch is latency on
+# "summarize the recommendations waiting for a decision", which previously paid
+# for three extra tool calls.
+#
+# ── 2026-12-15  ai-chat again, for #597 ─────────────────────────────────────
+#
+# #597 squashed onto staging as 2e36a2a1 and is therefore NOT deployed. Same
+# reason as every entry above: this workflow fires only on a change to THIS
+# file, and a merge to `staging` deploys nothing.
+#
+# What #597 adds: get_asset now reads analyst_price_targets directly, with
+# scenarios(name) embedded, and returns `valuation_scenarios` plus
+# `valuation_weighted` -- a probability-weighted value computed SERVER-side by
+# the new _shared/valuation-scenarios.ts, which returns a named reason rather
+# than a number when the weights do not sum to 100 or a case carries none. Two
+# prompt rules forbid the model from computing a weighted value itself and
+# require it to check the record before saying a weight is not recorded.
+#
+# Why it matters: the deployed pane reads the LEGACY `price_targets` table,
+# which holds zero rows on staging. Asked about the NVDA cases it reached the
+# prices sideways and told a PM to go and ask a colleague for weights the firm
+# already holds -- all 68 analyst_price_targets rows carry a probability.
+#
+# What to measure after the deploy, from the Brightwater PM seat:
+#   1. Ask for the NVDA valuation cases. Expect 159.50 named as the
+#      probability-weighted value across Base 150 at 55%, Bull 240 at 25% and
+#      Bear 85 at 20% -- and expect it NOT to present the bull case as the view.
+#   2. Ask the same of a name whose official weights do NOT sum to 100. Expect
+#      the named refusal and which input is missing, not a blended number.
+#   3. Watch output tokens and cost in ai_usage_log against the 778 tokens and
+#      $0.0312 measured for the budget fix: get_asset now carries up to twelve
+#      more rows per asset.
+#
+# Budget: Brightwater is entitled to $2 and 40 requests a month, with roughly
+# 28 left as of 2026-12-13. Two of those are reserved for checks 1 and 2.
+
+# ===========================================================================
+# 2026-12-15 — deploy the valuation case-resolution contract (#606, squashed
+# to 77997c4d).
+#
+# WHY A DEPLOY IS NEEDED AT ALL: a merge to `staging` deploys NO edge
+# function. This workflow fires only on a change to this file. #606 is merged
+# and its frontend half is live on Netlify; its ai-chat half is not, and
+# until this runs the asset header and ACT AI are running DIFFERENT versions
+# of the valuation rule — which is the precise failure the change exists to
+# end.
+#
+# WHAT CHANGED IN ai-chat:
+#   * get_asset's analyst_price_targets select gained `user_id` and
+#     `scenario_id`. It had NEITHER, so the function could not tell two
+#     analysts apart or a newer version of a case from a second case.
+#   * One new read of `coverage`, in the batch already issued in parallel,
+#     deliberately excluded from badStage: a coverage outage must weaken a
+#     label, not refuse the whole asset answer.
+#   * valuation_weighted now receives the RESOLVED cases, not the raw rows.
+#   * A new case_resolution block: authority, author_count, and the
+#     superseded cases WITH attribution.
+#   * Three prompt rules forbidding the words "the firm's".
+#
+# WHAT TO MEASURE AFTER THE DEPLOY, from the Brightwater PM seat:
+#   1. $AMZN. BEFORE this deploy the deployed function says: "The firm has no
+#      probability-weighted value on $AMZN right now, because the official
+#      cases carry 125% of weight in total." That answer is arithmetically
+#      correct and factually wrong — the fourth row belongs to Emily Thompson,
+#      who stopped covering the name in 2025. EXPECT AFTER: 278.25, presented
+#      as the current coverage case, with Thompson's superseded Bear named and
+#      attributed and NOT folded into the weights. Expect the words "the
+#      firm's" to appear NOWHERE.
+#   2. $NVDA. One author, three cases, weights summing to 100. Expect 159.50
+#      and no change from the pre-deploy answer except the authority wording.
+#      This is the control: if NVDA moves, the resolution is wrong.
+#   3. Token cost against the 778 output tokens / $0.0312 measured for the
+#      budget fix. get_asset now carries two extra columns per target row and
+#      one extra query, so a small rise is expected and a large one is a
+#      finding.
+#
+# Budget: roughly 27 requests left this month. Checks 1 and 2 cost two.
+# ===========================================================================
+#
+# OUTCOME: run succeeded, ai-chat v8, ezbr_sha256
+# 7332362d17765bcebcd96e1009872ed9ae5b9f7baf47ca610e2ffe1f742dc577.
+# VERIFIED AND MEASURED from the Brightwater PM seat on 2026-12-15, against the
+# 23:45 pre-deploy request on the same question.
+#
+#   1. $AMZN. The deployed answer BEFORE this deploy was "The firm has no
+#      probability-weighted value on $AMZN right now, because the official
+#      cases carry 125% of weight in total." AFTER:
+#
+#        "The probability-weighted value on $AMZN is 278.25 ... It rests on the
+#         current coverage case, whose three scenarios sum to 100%: Bull 330 at
+#         25%, Base 285 at 55%, Bear 195 at 20%.
+#         ... Another Bear mark is on record and superseded. It is 195 at 25%,
+#         dated 10 Oct 2025 ... It is not in the 278.25. Its author is a
+#         different one from the current bear's."
+#
+#      Every clause of the contract: the resolved value, the authority named as
+#      coverage and NOT as the firm's, the superseded case surfaced rather than
+#      deleted, and explicitly excluded from the number. Checked the DOM for
+#      "firm target", "firm view" and "the firm's": all three ABSENT.
+#
+#   2. The rendered headers agree, which was the whole point:
+#        AMZN  $278  +10.9%  coverage view, weighted across 3 cases  +  1 other analyst on record
+#        GOOGL $280  +6.5%   coverage view, weighted across 3 cases  +  1 other analyst on record
+#        NVDA  $160  +33.8%  coverage view, weighted across 3 cases  (no other-analyst line)
+#      NVDA is the CONTROL and it did not move. GOOGL's $280 is 279.75 rounded.
+#
+#   3. Cost, from ai_usage_log, this request against the 23:45 one:
+#        input    6,009 -> 7,902 tokens   (+1,893, +31.5%)
+#        output     984 ->   932 tokens   (-52, no truncation)
+#        cost   $0.04553 -> $0.04954      (+8.8%)
+#        latency  9,328 -> 7,283 ms       (2,045 ms FASTER)
+#      The extra input is the two new columns per target row, the coverage read
+#      and the case_resolution block. +8.8% per request is a real increase and
+#      is recorded as one rather than described as free.
+#
+# GAP FOUND, NOT FIXED: the answer says "I can't name either author from what I
+# have." case_resolution returns author_user_id, a UUID, and no display name,
+# so neither ACT AI nor the header ("1 other analyst on record") can say WHO.
+# Attribution is preserved but not legible. Tracked as a follow-up; it needs a
+# join the valuation read does not currently make.
+#
+# -- 2026-12-16: ai-chat, the case-attribution change (#612, squash 60ff55ed) --
+#
+# WHAT TO MEASURE after this run, on $AMZN from the Brightwater PM seat, which
+# is the asset that produced the gap:
+#
+#   Before this deploy the answer said, correctly, "Its author is a different
+#   one from the current bear's. I can't name either author from what I have."
+#
+#   After it, case_resolution carries author_name on the resolved author and
+#   on each superseded case, and the prompt tells the model to use them. The
+#   answer should name DAVID MITCHELL as the current coverage author and EMILY
+#   THOMPSON as the author of the superseded 10 Oct 2025 Bear at 195.
+#
+#   Both were verified ACTIVE Brightwater members by read before relying on
+#   the embed, because public.users is readable only under "Users can read
+#   users in current org" and a superseded case belongs by definition to a
+#   PREVIOUS coverer, who may have left. If a name ever comes back as "name
+#   not readable", that is the handled branch working, not a bug.
+#
+# THE CONTROL: the NUMBER must not move. $AMZN stays at 278.25 and NVDA at
+# 159.50. This change adds an embed and a payload field; if a figure shifts,
+# the resolution was touched and it should not have been.
+#
+# Also worth a look: the answer must not print a user id. The prompt rule
+# forbids it explicitly, and a UUID in a reply is the failure this change
+# exists to remove.

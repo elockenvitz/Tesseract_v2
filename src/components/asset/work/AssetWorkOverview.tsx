@@ -148,11 +148,15 @@ function RunRow({ run, onOpen }: { run: OverviewRun; onOpen: () => void }) {
       <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[11px] text-gray-500 dark:text-gray-400">
         {run.currentStageLabel && <span>{run.currentStageLabel}</span>}
         <span className="text-gray-300">·</span>
-        <span>{p.label} requirements done</span>
+        {/* "this cycle" and "in this stage", because the two numbers count
+            different things and said so nowhere: a reader seeing "2 of 9 ·
+            7 open" next to the Overview's "2 of 3, 1 still owed" has no way
+            to tell which is wrong, and concludes both are. */}
+        <span>{p.label} requirements done this cycle</span>
         {run.outstanding > 0 && (
           <>
             <span className="text-gray-300">·</span>
-            <span>{run.outstanding} open</span>
+            <span>{run.outstanding} open in this stage</span>
           </>
         )}
         {run.assigneeName && (

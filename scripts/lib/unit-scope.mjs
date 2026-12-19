@@ -56,6 +56,41 @@ import path from 'node:path'
 export const GATED_DIRS = [
   'src/lib/org-scope',
   'src/lib/ideas',
+  // Which securities a user may add to the global master, and what the
+  // dropdown offers when nothing local matched. Gated because both failure
+  // modes are silent: a client looser than the function promises a
+  // registration the server then refuses with a raw Postgres error, and an
+  // offer made while the local search is still in flight creates a SECOND row
+  // for a security that was about to appear. Neither throws.
+  'src/lib/asset-discovery',
+  // The pin between the `src` and Deno copies of the valuation rule. Gated
+  // because the failure is exactly what it already did once: the two copies
+  // agreed on the arithmetic, diverged on WHICH ROWS the arithmetic ran over,
+  // and the asset header and ACT AI published different numbers for the same
+  // asset. Nothing threw, both surfaces looked confident, and the comment
+  // claiming a mirror test existed was itself false for two releases.
+  'src/lib/valuation',
+  // Recovery from a deploy that landed under an open tab. Gated because both
+  // directions fail badly and neither throws: recognising too little leaves a
+  // red "unexpected error" screen in front of a PM mid-session every time we
+  // ship, and recognising too much reloads the app on an ordinary dropped
+  // request, hiding a real bug behind a refresh. The reload guard is the
+  // sharper one -- if it ever stops being one-shot, the result is a refresh
+  // loop in front of a customer, which is worse than the crash it replaces.
+  'src/lib/app',
+  // What All Assets shows by default. Gated because both of its properties
+  // fail INVISIBLY and in opposite directions: a column with no cell renderer
+  // looks like a field the firm holds no data for, and a preset with no
+  // version cannot reach anyone who already has saved column state while
+  // looking perfectly correct to anyone testing with a cleared browser. The
+  // second one is how a default column change shipped to nobody.
+  'src/lib/assets',
+  // The same feature's rendered half. Gated because its load-bearing
+  // property is a negative one: the component is mounted INSIDE the Trade
+  // Idea form, so a control that submits, or an Enter key that bubbles,
+  // posts a half-filled idea and loses everything the user typed. Nothing
+  // throws when that regresses.
+  'src/components/assets',
   // The outcome-eligibility rule: whether an investment outcome may be
   // recorded at all. Gated because getting it wrong either fabricates
   // decisions that never happened or blocks real ones, and neither failure
@@ -197,6 +232,15 @@ export const GATED_DIRS = [
   // reported "Thin evidence", so the loudest thing on the row was the least
   // important true thing about it.
   'src/lib/lists',
+  // The local logo resolver. Gated rather than deferred because its failure
+  // mode is the quiet kind: the acquisition parser already failed on all 25
+  // securities at once while reporting nothing, and a resolver that silently
+  // returns no logo renders a plausible-looking initials fallback instead of
+  // an error. Listing it here is also what unblocks the deploy -- `guard:unit`
+  // is the FIRST command in the Netlify build command, and it fails closed on
+  // an unclassified directory, so this one unlisted directory would have
+  // failed the consolidated staging build before Vite ever ran.
+  'src/lib/logos',
   // `columnPersistence` — whether a curated default or a reader's saved layout
   // wins. See above: it failed silently once already.
   'src/components/table',

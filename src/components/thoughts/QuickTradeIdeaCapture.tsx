@@ -27,6 +27,7 @@ import { clsx } from 'clsx'
 import type { TradeAction } from '../../types/trading'
 import { inferProvenance, type Provenance } from '../../lib/provenance'
 import { ContextTagsInput, type ContextTag } from '../ui/ContextTagsInput'
+import { AddMissingSecurity } from '../assets/AddMissingSecurity'
 import { latestSnapshotRows } from '../../lib/holdings/latest-snapshot'
 import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 import { assetsOf, booksByPortfolio, currentValuation } from '../../lib/portfolio/book-marks'
@@ -351,7 +352,7 @@ export function QuickTradeIdeaCapture({
   const invalidateAttention = useInvalidateAttention()
 
   // Search assets - primary
-  const { data: assets } = useQuery({
+  const { data: assets, isFetching: isSearchingAssets } = useQuery({
     queryKey: ['assets-search-quick', assetSearch],
     queryFn: async () => {
       if (!assetSearch || assetSearch.length < 1) return []
@@ -1442,9 +1443,19 @@ export function QuickTradeIdeaCapture({
                   onKeyDown={handleAssetSearchKeyDown}
                   className="w-full pl-10 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent dark:border-gray-700"
                 />
-                {showAssetDropdown && assets && assets.length > 0 && (
-                  <div className="absolute z-20 w-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto dark:border-gray-700 dark:bg-gray-800">
-                    {assets.map((asset, idx) => {
+                {/*
+                  * The dropdown opens on ANY typed query, not only on a
+                  * non-empty result.
+                  *
+                  * It used to be `assets.length > 0`, so a ticker Tesseract
+                  * does not hold rendered nothing at all -- which is what
+                  * stopped a real user raising an idea on ANT. An empty
+                  * result is now a surface that says so and offers the way
+                  * forward; `AddMissingSecurity` decides whether there is one.
+                  */}
+                {showAssetDropdown && assetSearch.trim().length > 0 && (
+                  <div className="absolute z-20 w-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-64 overflow-y-auto dark:border-gray-700 dark:bg-gray-800">
+                    {(assets ?? []).map((asset, idx) => {
                       const hasActiveIdea = assetIdsInPipeline?.has(asset.id) ?? false
                       const isHighlighted = idx === highlightedAssetIndex
                       return (
@@ -1485,6 +1496,21 @@ export function QuickTradeIdeaCapture({
                         </button>
                       )
                     })}
+                    <AddMissingSecurity
+                      query={assetSearch}
+                      localCount={assets?.length ?? 0}
+                      isSearching={isSearchingAssets}
+                      onRegistered={(subject, companyName) => {
+                        /* Straight into the existing selection path, so the
+                           rest of the form -- rationale, direction, tags,
+                           portfolio -- is untouched. */
+                        selectAsset({
+                          id: subject.assetId,
+                          symbol: subject.symbol,
+                          company_name: companyName,
+                        })
+                      }}
+                    />
                   </div>
                 )}
               </>

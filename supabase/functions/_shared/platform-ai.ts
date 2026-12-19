@@ -203,3 +203,152 @@ export function estimateRequestCost(args: {
   const inputTokens = Math.ceil(Math.max(0, inputCharacters) / 4) + contextTokenAllowance
   return ((inputTokens * price.in) + (Math.max(0, maxOutputTokens) * price.out)) / 1_000_000
 }
+
+// ─── Why a refusal was a refusal ───────────────────────────────────────────
+
+/**
+ * The reasons `reserve_platform_ai_budget` can return.
+ *
+ * These are the RPC's own strings, not an interpretation of them. Keeping the
+ * list exact is the whole point: the defect this type exists to prevent was a
+ * `reason === 'budget_exhausted' ? A : B` ternary that collapsed every other
+ * reason — including `request_limit_reached` — into B.
+ */
+export type ReservationReason =
+  | 'ok'
+  | 'not_entitled'
+  | 'budget_exhausted'
+  | 'request_limit_reached'
+  | 'invalid_estimate'
+
+export interface ReservationVerdict {
+  allowed?: boolean | null
+  reason?: string | null
+  reserved_usd?: number | string | null
+  budget_usd?: number | string | null
+}
+
+export interface RefusalPresentation {
+  status: number
+  code: string
+  message: string
+  details: Record<string, unknown>
+}
+
+/**
+ * Turn a refusal into something true that a portfolio manager can act on.
+ *
+ * ── The defect this replaces ──────────────────────────────────────────────
+ *
+ * Observed live on 2026-12-19. Brightwater had used 40 of its 40 monthly
+ * requests and $0.79 of its $2.00 budget. The database said, correctly,
+ * `request_limit_reached`. The application said:
+ *
+ *     "AI features are not enabled for your organization."
+ *
+ * Every refusal that was not `budget_exhausted` was reported as a missing
+ * entitlement. The database already names which ceiling was hit — its own
+ * source comments say "Denied with no reason is what makes an entitlement
+ * problem take a day to diagnose" — and the Edge Function threw that away.
+ *
+ * During a pilot this sends an administrator hunting an entitlement problem
+ * that does not exist, while the real answer is "wait for the 1st, or ask for
+ * a higher allowance".
+ *
+ * ── What is and is not disclosed ──────────────────────────────────────────
+ *
+ * The budget and request ceilings ARE disclosed: they are the organization's
+ * own commercial limits, the administrator is the person who would raise them,
+ * and a limit you cannot see is one you cannot plan around.
+ *
+ * Nothing about the platform is. No provider name, model, key state, upstream
+ * status or internal configuration appears in any branch — including the
+ * unknown-reason fallback, which is the branch most likely to be reached by
+ * some future database change nobody remembered to map here.
+ */
+export function presentReservationRefusal(
+  verdict: ReservationVerdict | null,
+  opts: { resolverFailed?: boolean } = {},
+): RefusalPresentation {
+  const num = (v: unknown): number => {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : 0
+  }
+
+  /*
+   * A failed lookup is a refusal, not a diagnosis. It is reported as a
+   * temporary unavailability rather than as an entitlement problem, because
+   * telling an entitled firm they are not entitled is the same error this
+   * function exists to stop — just with a different cause.
+   */
+  if (opts.resolverFailed || !verdict) {
+    return {
+      status: 503,
+      code: 'ai_unavailable',
+      message: 'ACT AI is temporarily unavailable. Please try again shortly.',
+      details: { kind: 'reservation_unavailable' },
+    }
+  }
+
+  switch (verdict.reason) {
+    case 'budget_exhausted':
+      return {
+        status: 429,
+        code: 'org_budget_exceeded',
+        message:
+          `Your organization has reached its monthly AI budget `
+          + `($${num(verdict.budget_usd).toFixed(2)}). It resets on the 1st. `
+          + `Your administrator can request a higher limit.`,
+        details: {
+          kind: 'org_monthly_budget',
+          used: num(verdict.reserved_usd),
+          limit: num(verdict.budget_usd),
+        },
+      }
+
+    case 'request_limit_reached':
+      /*
+       * Deliberately does NOT mention the budget. The spend is typically well
+       * under it when this fires — $0.79 of $2.00 in the observed case — and
+       * saying "budget" would send the reader to the wrong number.
+       */
+      return {
+        status: 429,
+        code: 'org_request_limit_reached',
+        message:
+          'Your organization has used all of its AI requests for this month. '
+          + 'The allowance resets on the 1st. Your administrator can request a '
+          + 'higher limit.',
+        details: { kind: 'org_monthly_request_limit' },
+      }
+
+    case 'not_entitled':
+      return {
+        status: 403,
+        code: 'org_not_entitled',
+        message: 'AI features are not enabled for your organization.',
+        details: { kind: 'org_entitlement' },
+      }
+
+    case 'invalid_estimate':
+      return {
+        status: 400,
+        code: 'ai_request_invalid',
+        message: 'That request could not be priced and was not sent.',
+        details: { kind: 'invalid_estimate' },
+      }
+
+    default:
+      /*
+       * An unmapped reason. Reported as unavailable, never as "not enabled":
+       * the entitlement message is a claim about the firm's account, and
+       * guessing it wrong is exactly the failure being fixed.
+       */
+      return {
+        status: 503,
+        code: 'ai_unavailable',
+        message: 'ACT AI is temporarily unavailable. Please try again shortly.',
+        details: { kind: 'unmapped_reservation_reason' },
+      }
+  }
+}

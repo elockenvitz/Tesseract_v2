@@ -15,10 +15,25 @@
 export const SLUG_TO_SECTION: Record<string, string[]> = {
   'investment-thesis': ['thesis'],
   'thesis': ['thesis'],
-  'where_different': ['where_different'],
-  'where-different': ['where_different'],
-  'risks_to_thesis': ['risks_to_thesis'],
-  'risks-to-thesis': ['risks_to_thesis'],
+  /*
+   * `differentiated_view` is the same field under an older name, and the
+   * evidence is in the seeder that wrote it: `seed-brightwater-history.mjs`
+   * fills this section from `r.differentiated` and, in the same loop, titles
+   * that very string "<SYMBOL> — where we differ from consensus". The data's
+   * own author calls it where-we-differ.
+   *
+   * Reader-only, like `key-risks` below. `where_different` stays first, so
+   * every write still lands there and no field accumulates prose under two
+   * keys.
+   */
+  'where_different': ['where_different', 'differentiated_view'],
+  'where-different': ['where_different', 'differentiated_view'],
+  /* `key-risks` already read `risks` as the older name for this section.
+     The other two slugs for the SAME section did not, so whether a reader
+     saw the older prose depended on which slug an organisation's template
+     happened to use. Same section, same fallback. */
+  'risks_to_thesis': ['risks_to_thesis', 'risks'],
+  'risks-to-thesis': ['risks_to_thesis', 'risks'],
   'key-risks': ['risks_to_thesis', 'risks'],
   'price_targets': ['price_target', 'price_targets'],
   'price-targets': ['price_target', 'price_targets'],
@@ -53,4 +68,38 @@ export function contributionSectionsForSlug(slug: string): string[] {
 /** The single key a new contribution for this field must be written under. */
 export function writeSectionForSlug(slug: string): string {
   return contributionSectionsForSlug(slug)[0]
+}
+
+/**
+ * The same aliasing, for readers that hold a SECTION key rather than a
+ * template slug.
+ *
+ * `SLUG_TO_SECTION` is keyed by the template field, so only a template-driven
+ * surface could use it. The Overview is not template-driven — it iterates a
+ * fixed section vocabulary — and so resolved nothing, which is how 14 of the
+ * 22 assets on staging came to read "Nobody has written where we differ" over
+ * paragraphs that were sitting in the same query result under the older key.
+ *
+ * Derived from `SLUG_TO_SECTION` rather than restated beside it. A second
+ * hand-maintained copy of an alias table is how the two halves drift, and the
+ * drift is silent: prose that is stored, and never shown again.
+ *
+ * Order is significance, not preference-by-recency: the canonical key first,
+ * older names after. A caller resolving one value should take the first key
+ * that has content FOR THAT AUTHOR, so one analyst's older prose can never
+ * displace another's current prose.
+ */
+const SECTION_READ_KEYS: Record<string, string[]> = (() => {
+  const out: Record<string, string[]> = {}
+  for (const keys of Object.values(SLUG_TO_SECTION)) {
+    const canonical = keys[0]
+    const known = out[canonical] ?? [canonical]
+    for (const k of keys) if (!known.includes(k)) known.push(k)
+    out[canonical] = known
+  }
+  return out
+})()
+
+export function sectionReadKeys(section: string): string[] {
+  return SECTION_READ_KEYS[section] ?? [section]
 }

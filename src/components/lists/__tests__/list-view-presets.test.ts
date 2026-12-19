@@ -28,17 +28,49 @@ describe('each view answers its own question', () => {
   it('Research leads with the view and carries what changed since review', () => {
     const ids = visible('research')
     expect(ids.indexOf('list_view')).toBeLessThan(ids.indexOf('list_market'))
-    for (const id of ['list_valuation', 'list_case', 'list_evidence', 'list_changed']) {
+    for (const id of ['list_case', 'list_evidence', 'list_changed']) {
       expect(ids, `Research needs ${id}`).toContain(id)
     }
+  })
+
+  it('does not print the target twice on Research', () => {
+    /*
+     * `list_view` renders the rating, the target and the upside.
+     * `list_valuation` renders the target and the upside -- a strict subset,
+     * and it used to sit in the very next column, so every row read
+     * "not rated $720.00 +1.0%" followed by "$720.00 +1.0%".
+     */
+    const ids = visible('research')
+    expect(ids).toContain('list_view')
+    expect(ids, 'the target is already inside list_view').not.toContain('list_valuation')
   })
 
   it('Decide leads with the recommendation and prices the change', () => {
     const ids = visible('decide')
     expect(ids.indexOf('list_work')).toBeLessThan(ids.indexOf('list_valuation'))
-    for (const id of ['list_stage', 'list_owner', 'list_age', 'list_sizing']) {
+    for (const id of ['list_owner', 'list_age', 'list_evidence']) {
       expect(ids, `Decide needs ${id}`).toContain(id)
     }
+  })
+
+  it('does not restate the stage beside the recommendation', () => {
+    /* `list_work` renders "ADD · Recommendation ready"; `list_stage` then
+       rendered "Recommendation ready" in the next column. */
+    const ids = visible('decide')
+    expect(ids).toContain('list_work')
+    expect(ids, 'list_work already carries the stage').not.toContain('list_stage')
+  })
+
+  it('does not give a default slot to a column that cannot render', () => {
+    /*
+     * `list_sizing` needs `trade_queue_items.proposed_weight`, which is NULL
+     * on every row in the database. The column was a heading with nothing
+     * under it, for every user, on the mode where space is scarcest. It stays
+     * available in the picker for the day sizing is captured.
+     */
+    const ids = visible('decide')
+    expect(ids).not.toContain('list_sizing')
+    expect(all('decide'), 'still offered in column settings').toContain('list_sizing')
   })
 
   it('names the recommendation column for what it is on Decide', () => {
@@ -65,10 +97,11 @@ describe('a view is a layout, not a different list', () => {
   })
 
   it('shows a column the previous view hid', () => {
-    // Switching to Decide must reveal Stage even though Monitor hid it —
-    // a preset that only ever clears `visible` can never turn one back on.
-    expect(visible('monitor')).not.toContain('list_stage')
-    expect(visible('decide')).toContain('list_stage')
+    // Switching views must be able to turn a column back ON — a preset that
+    // only ever clears `visible` can never reveal one. Evidence is the case
+    // now that Stage is off Decide: Monitor hides it, Research shows it.
+    expect(visible('monitor')).not.toContain('list_evidence')
+    expect(visible('research')).toContain('list_evidence')
   })
 
   it('never right-aligns a conceptual column', () => {

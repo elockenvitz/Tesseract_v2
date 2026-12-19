@@ -46,12 +46,54 @@
  * in `organizations` with slug `tesseract-demo` and name `Tesseract Demo`.
  * It is not transcribed from a console log.
  */
-export const DEMO_ORGANIZATION_IDS: readonly string[] = [
-  'af5ca65e-e645-4ec9-8d78-f7ead9ec6832', // Tesseract Demo
+export const DEMO_ORGANIZATIONS: readonly { id: string; name: string }[] = [
+  // Production (wfcebeagznzgeuyysbnt). Unchanged, and deliberately first.
+  { id: 'af5ca65e-e645-4ec9-8d78-f7ead9ec6832', name: 'Tesseract Demo' },
+  /*
+   * Staging (pdajkwtrrjcqnjsyvyqt), provisioned 2026-12-12 by
+   * `provision_client_org` and confirmed by read-only query: one row in
+   * `organizations` with slug `brightwater-capital` and name
+   * `Brightwater Capital`. Not transcribed from a console log.
+   *
+   * It carries a realistic firm name because the demo content is what a
+   * prospective client sees on screen, and "Tesseract Demo" reads as a
+   * product tour rather than an investment process. The id is still what
+   * authorizes; the name is still confirmed, now against this entry.
+   *
+   * This id does not exist on production, so the entry is inert there.
+   */
+  { id: '456942a9-d8d9-4ac7-abd2-6fc72a6c5a75', name: 'Brightwater Capital' },
 ]
 
-/** Human-readable name expected on an allowlisted org, checked as a second signal. */
-export const DEMO_ORGANIZATION_NAME = 'Tesseract Demo'
+/*
+ * ── Why the expected name moved onto each entry ─────────────────────────
+ *
+ * It was a single module-level constant, so every allowlisted org had to
+ * share one name. That was fine with one entry and became a contradiction
+ * with two: production's demo org is `Tesseract Demo` and staging's is
+ * `Brightwater Capital`, and a single global name would have made the
+ * second one fail the confirmation with
+ * `allowlisted_organization_name_mismatch` -- or, if the constant were
+ * simply changed, broken production's seeding instead.
+ *
+ * The safeguard is not weakened by this, it is tightened: the id still
+ * authorizes, and the name is still confirmed, but now against the name
+ * recorded FOR THAT id rather than against a value shared across all of
+ * them. An allowlisted id that resolves to a differently-named org is still
+ * refused.
+ */
+
+/** Ids permitted to receive demo research content, derived from the pairs above. */
+export const DEMO_ORGANIZATION_IDS: readonly string[] = DEMO_ORGANIZATIONS.map((o) => o.id)
+
+/**
+ * The name expected on a given allowlisted org, or undefined if the id is not
+ * allowlisted. Callers use this instead of a shared constant.
+ */
+export function expectedDemoOrganizationName(organizationId: string): string | undefined {
+  const target = organizationId.toLowerCase()
+  return DEMO_ORGANIZATIONS.find((o) => o.id.toLowerCase() === target)?.name
+}
 
 /** Shortest acceptable demo seat password. */
 export const MIN_SEAT_PASSWORD_LENGTH = 16

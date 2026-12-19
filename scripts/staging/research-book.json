@@ -1,0 +1,68 @@
+{
+  "_provenance": {
+    "what_is_real": "Nothing in the `content` fields is a real investment view. The prices, cost bases and P&L the text refers to ARE real closes from production's price_history_cache (source yahoo_chart_v8), so the narrative agrees with the book rather than contradicting it.",
+    "why_it_is_aligned": "An investment case that says a position is working while the book shows it 30% underwater makes the demo look broken. Each thesis below is written to match the sign and rough size of that position's actual unrealised P&L on the 2026-12-11 marks.",
+    "marker": "Every row is written with supporting_detail beginning 'ILLUSTRATIVE DEMO CONTENT.' so the synthetic origin is recorded on the row itself, not only in a seeding log.",
+    "authored_as": "The analyst seat, because an analyst writes the case in this product's workflow. visibility 'firm' so the PM and CIO seats can both read it -- the default 'team' would leave the case invisible to the people the demo shows reading it.",
+    "written_on": "2026-12-13"
+  },
+  "sections": ["thesis", "where_different", "risks_to_thesis"],
+  "assets": [
+    {
+      "symbol": "AAPL",
+      "pnl_direction": "working, +35%",
+      "thesis": "Apple is a cash-compounding installed base, not a hardware cycle. The thesis is that services gross profit, now the majority of incremental profit, re-rates the multiple as the market stops pricing the company off unit growth. We underwrote a mid-single-digit revenue CAGR with services at a low-twenties growth rate and buybacks retiring roughly 3% of shares a year.",
+      "where_different": "Consensus still models Apple as a handset vendor and treats each cycle as the swing factor. We think replacement cycles have lengthened to the point where units are close to a maintenance number, which makes the installed base the asset and services the earnings driver. That reframing is what the multiple has not yet reflected.",
+      "risks_to_thesis": "The App Store take rate is the single largest exposure: regulatory action in Europe or an adverse US ruling would hit the highest-margin revenue line directly. A second risk is China, both as demand and as concentrated manufacturing. The position is above our cost basis, so the discipline question is whether to trim into strength rather than whether the case still holds."
+    },
+    {
+      "symbol": "MSFT",
+      "pnl_direction": "under pressure, -12%",
+      "thesis": "Microsoft is the default distribution channel for enterprise AI, and the case rests on Azure taking share of a workload migration that is still early. We underwrote Azure growth in the high twenties with operating margin holding despite the capital intensity, on the view that commercial bookings give unusual visibility.",
+      "where_different": "The consensus debate is about capex. We think the market is treating depreciation as if it were a permanent margin impairment, when the relevant question is the return on that capital and the attach rate of Copilot seats to an existing Office base. We are more willing than consensus to fund the build.",
+      "risks_to_thesis": "The position is roughly 12% below our cost basis and the capex concern is exactly what has driven that. If Azure growth decelerates while capex stays elevated, the thesis is wrong in the way that matters: we would be funding a build with no share gain to show for it. We are holding, and the next two quarters of bookings are the test."
+    },
+    {
+      "symbol": "NVDA",
+      "pnl_direction": "challenged, -32%",
+      "thesis": "The original case was that Nvidia's advantage is the software stack rather than the silicon, and that CUDA plus the networking assets make it the only credible full-system vendor for large-scale training. We underwrote a multi-year build cycle with Nvidia keeping the majority of accelerator value.",
+      "where_different": "We argued the market was underestimating switching costs and treating this as a commodity semiconductor cycle. That part of the view has not changed. What we did not weight heavily enough was customer concentration: a small number of hyperscalers fund most of the revenue, and each of them is actively developing an alternative.",
+      "risks_to_thesis": "This is the largest detractor in the book at roughly 32% below cost, and the case is genuinely challenged rather than merely out of favour. The specific risk that has played out is budget digestion at the largest buyers. A decision is needed: the thesis requires the build cycle to resume, and if the next cycle of hyperscaler guidance does not support that, the position should be cut rather than averaged down."
+    },
+    {
+      "symbol": "LLY",
+      "pnl_direction": "working, +28%",
+      "thesis": "Lilly's incretin franchise is a category-creating event rather than a drug launch, and the case is that manufacturing capacity, not demand, is the binding constraint. We underwrote the obesity indication reaching a far larger treated population than the market assumed, with Lilly and one competitor splitting it.",
+      "where_different": "Consensus underwrote a drug; we underwrote a chronic therapy with a decade of label expansion ahead of it, and we gave more credit than consensus to the capacity Lilly has already committed. Supply, in our framing, is the moat.",
+      "risks_to_thesis": "Reimbursement is the real risk: the economics depend on payers treating obesity as a chronic condition rather than a lifestyle benefit. Oral competition arriving earlier than expected would compress the duration we underwrote. The position is well above cost, which makes position sizing rather than conviction the live question."
+    },
+    {
+      "symbol": "CAT",
+      "pnl_direction": "working, +37%",
+      "thesis": "Caterpillar is the clearest listed way to own the electrical and infrastructure build-out, and the case is that the dealer network and aftermarket make the earnings far less cyclical than the market's framing allows. We underwrote mid-cycle margins well above the last cycle's, on pricing that has proved durable.",
+      "where_different": "The market prices Caterpillar off construction cycles. We think the mix has shifted: power generation and aftermarket parts are a growing share of profit and both behave more like annuities than like machine sales. That is why we were willing to pay a cyclical multiple for a less cyclical business.",
+      "risks_to_thesis": "The position is roughly 37% above cost, so the asymmetry has narrowed considerably. The risk now is that we are late in a cycle we correctly identified early: a construction slowdown with dealer inventories already restocked would hit both volume and pricing at once. This is a trimming candidate on valuation, not a thesis break."
+    },
+    {
+      "symbol": "NFLX",
+      "pnl_direction": "worst position, -36%",
+      "thesis": "The case was that Netflix had completed its transition from a growth-funded content business to a self-funding one, and that the advertising tier plus paid sharing would add a second revenue stream at very high incremental margin.",
+      "where_different": "We argued that content spend had peaked as a share of revenue and that the market would re-rate the free cash flow. We also assumed competitive intensity would fall as other streamers retreated to profitability.",
+      "risks_to_thesis": "This is the worst position in the book at roughly 36% below cost, and the thesis has to be treated as broken rather than early. Content spend did not peak, the advertising tier has scaled more slowly than we underwrote, and competition did not rationalise. The honest reading is that we were wrong on the margin trajectory. This position is under formal review and the default action is to exit."
+    },
+    {
+      "symbol": "TSM",
+      "pnl_direction": "challenged, -31%",
+      "thesis": "TSMC is the single point of leverage on every advanced semiconductor, and the case is that leading-edge pricing power has structurally improved now that it is effectively the only supplier at the node. We underwrote gross margins holding in the mid fifties through the capex cycle.",
+      "where_different": "Consensus applies a geopolitical discount to the whole business. We argued the discount was too broad: the fabs outside Taiwan are real and growing, and the customer base has every incentive to fund that diversification. We were willing to own the risk at the price offered.",
+      "risks_to_thesis": "The position is about 31% below cost, and the geopolitical discount we called too broad has widened rather than narrowed. That is the risk doing exactly what it says on the label, and it is not a risk we can research our way out of. The position is held at a reduced weight and the case rests on overseas capacity ramping on schedule."
+    },
+    {
+      "symbol": "META",
+      "pnl_direction": "roughly flat, -7%",
+      "thesis": "Meta's case is that AI-driven ranking improves advertising return on spend enough to take share of a slow-growing budget, and that the company has become disciplined about the cost of its long-dated bets. We underwrote high-single-digit revenue growth with the Reality Labs loss flat rather than growing.",
+      "where_different": "We gave more credit than consensus to measurable advertiser return as the share-shift mechanism, rather than to user growth, which is close to saturated in the markets that pay.",
+      "risks_to_thesis": "The position is modestly below cost. The live risk is capital allocation: the discipline we underwrote is a management choice rather than a structural feature, and a renewed spending cycle on long-dated bets would break the earnings path without breaking the advertising case. Regulatory exposure on data use remains the tail risk."
+    }
+  ]
+}

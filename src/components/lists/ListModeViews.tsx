@@ -38,6 +38,7 @@
 import React, { useState, useEffect } from 'react'
 import {
   ExternalLink, Plus, Pencil, ArrowUpRight, ArrowRight, Check, Maximize2, Minimize2,
+  Sparkles,
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { formatDistanceToNow } from 'date-fns'
@@ -49,6 +50,7 @@ import { SECTION_LABEL } from '../../lib/desktop-research/model'
 import { stageLabel } from '../../lib/lists/work-state'
 import type { ListRowMode } from './listRowModes'
 import { richTextToPlain, richTextToPlainBlock } from '../../lib/text/rich-text-plain'
+import { formatScenarioProbability } from '../../lib/valuation/scenario-probability'
 
 // ── Shared vocabulary ──────────────────────────────────────────────────
 
@@ -219,79 +221,8 @@ export function VerdictBand(p: {
     ? (p.bookCount && p.bookCount > 1 ? `${p.bookName} +${p.bookCount - 1}` : p.bookName)
     : null
 
-  const clauses: React.ReactNode[] = []
-
-  if (p.ratingValue || p.conviction) {
-    clauses.push(
-      <span key="view" className="inline-flex items-baseline gap-1.5">
-        {p.ratingValue && <RatingPill value={p.ratingValue} color={p.ratingColor} />}
-        {p.conviction && (
-          <span className={quiet}>
-            {p.ratingValue ? 'at ' : ''}<span className="font-semibold text-gray-700 dark:text-gray-200">{p.conviction}</span> conviction
-          </span>
-        )}
-      </span>,
-    )
-  }
-
-  if (p.target != null) {
-    clauses.push(
-      <span key="tgt" className={quiet}>
-        worth <span className={num}>{money(p.target)}</span>
-        {p.upsidePct != null && (
-          <>
-            {', '}
-            <span className={clsx(
-              'font-semibold tabular-nums',
-              p.upsidePct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400',
-            )}>{pct(p.upsidePct)}</span>
-            {' from here'}
-          </>
-        )}
-      </span>,
-    )
-  }
-
-  /*
-   * "not held" is a clause, not a verdict.
-   *
-   * It only earns a place in the sentence when there is a sentence: a name
-   * with no rating, no target, no position and no open work should fall
-   * through to the empty state below rather than produce a two-word line
-   * reading "not held", which states the least interesting of the four
-   * absences and implies the other three were checked and omitted.
-   */
-  const stated = clauses.length > 0
-  if (position) {
-    clauses.push(
-      <span key="pos" className={quiet}>
-        <span className={num}>{position}</span>{book ? <> of {book}</> : ' held'}
-      </span>,
-    )
-  } else if (stated) {
-    clauses.push(<span key="pos" className={quiet}>not held</span>)
-  }
-
-  if (p.awaitingDecision) {
-    clauses.push(
-      <span key="work" className="font-semibold text-primary-700 dark:text-primary-300">
-        awaiting a decision
-        {p.workSince && (
-          <span className="font-normal text-primary-600/80 dark:text-primary-400/80">
-            {' '}since {formatDistanceToNow(new Date(p.workSince))} ago
-          </span>
-        )}
-      </span>,
-    )
-  } else if (p.workLabel) {
-    clauses.push(<span key="work" className="font-medium text-amber-700 dark:text-amber-300">{p.workLabel}</span>)
-  } else if (p.ideaLabel) {
-    // An open recommendation is part of the stance even where no work signal
-    // reached this caller — mobile, and the fixture gallery.
-    clauses.push(<span key="work" className="font-medium text-gray-700 dark:text-gray-200">{p.ideaLabel}</span>)
-  }
-
-  if (!clauses.length) {
+  if (!p.ratingValue && !p.conviction && p.target == null && !position
+    && !p.awaitingDecision && !p.workLabel && !p.ideaLabel) {
     return (
       <p className="text-[13.5px] italic text-gray-400 dark:text-gray-500" data-testid="verdict-band">
         Not yet rated, and not held. Nothing has been decided about this name.
@@ -299,23 +230,131 @@ export function VerdictBand(p: {
     )
   }
 
+  /*
+   * Facts under labels, not clauses joined by dots.
+   *
+   * This was one sentence: "worth $720.00, +1.1% from here \u00B7 5.30% of
+   * Brightwater Global Equity \u00B7 awaiting a decision since about 2 months
+   * ago \u00B7 case written 5 days ago". Every fact in it is one a reader
+   * scans for by name -- the target, the weight, whether a decision is owed --
+   * and prose makes each of them something you have to read past the others
+   * to reach. Under labels they are found at a glance and they align down the
+   * panel instead of wrapping at whatever width the sentence happens to need.
+   *
+   * Deliberately NOT cards: no borders, no tinted boxes, no large numerals.
+   * The label is 9.5px and the value sits at the panel's body size, so the
+   * strip stays one line tall on a populated name.
+   *
+   * The empty state below keeps its sentence. A name with nothing rated,
+   * nothing held and nothing decided is a real state, and the honest
+   * rendering of it is a sentence rather than five headings over five
+   * em-dashes -- which is a decision an existing test pins, not a detail.
+   */
+  const facts: Array<{ key: string; label: string; node: React.ReactNode }> = []
+
+  if (p.ratingValue || p.conviction) {
+    facts.push({
+      key: 'view',
+      label: 'View',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          {p.ratingValue && <RatingPill value={p.ratingValue} color={p.ratingColor} />}
+          {p.conviction && (
+            <span className={quiet}>
+              <span className="font-semibold text-gray-700 dark:text-gray-200">{p.conviction}</span>
+              {' conviction'}
+            </span>
+          )}
+        </span>
+      ),
+    })
+  }
+
+  if (p.target != null) {
+    facts.push({
+      key: 'tgt',
+      label: 'Target',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className={num}>{money(p.target)}</span>
+          {p.upsidePct != null && (
+            <span className={clsx(
+              'font-semibold tabular-nums text-[12px]',
+              p.upsidePct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400',
+            )}>{pct(p.upsidePct)}</span>
+          )}
+        </span>
+      ),
+    })
+  }
+
+  if (position) {
+    facts.push({
+      key: 'pos',
+      label: 'Exposure',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className={num}>{position}</span>
+          {book && <span className={clsx(quiet, 'text-[11.5px]')}>{book}</span>}
+        </span>
+      ),
+    })
+  } else if (facts.length > 0) {
+    facts.push({ key: 'pos', label: 'Exposure', node: <span className={quiet}>not held</span> })
+  }
+
+  if (p.awaitingDecision) {
+    facts.push({
+      key: 'work',
+      label: 'Status',
+      node: (
+        <span className="inline-flex items-baseline gap-1.5">
+          <span className="font-semibold text-primary-700 dark:text-primary-300">awaiting a decision</span>
+          {p.workSince && (
+            <span className={clsx(quiet, 'text-[11.5px]')}>
+              {formatDistanceToNow(new Date(p.workSince))}
+            </span>
+          )}
+        </span>
+      ),
+    })
+  } else if (p.workLabel) {
+    facts.push({
+      key: 'work', label: 'Status',
+      node: <span className="font-medium text-amber-700 dark:text-amber-300">{p.workLabel}</span>,
+    })
+  } else if (p.ideaLabel) {
+    facts.push({
+      key: 'work', label: 'Status',
+      node: <span className="font-medium text-gray-700 dark:text-gray-200">{p.ideaLabel}</span>,
+    })
+  }
+
+  if (p.caseWrittenAt) {
+    facts.push({
+      key: 'case', label: 'Case written',
+      node: (
+        <span className={quiet}>
+          {formatDistanceToNow(new Date(p.caseWrittenAt), { addSuffix: true })}
+        </span>
+      ),
+    })
+  }
+
   return (
-    <p
-      className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1 text-[13.5px] leading-relaxed"
+    <div
+      className="flex flex-wrap items-start gap-x-7 gap-y-2.5 text-[13.5px]"
       data-testid="verdict-band"
     >
-      {clauses.map((c, i) => (
-        <React.Fragment key={i}>
-          {i > 0 && <span className="text-gray-300 dark:text-gray-600" aria-hidden>·</span>}
-          {c}
-        </React.Fragment>
+      {facts.map(f => (
+        <div key={f.key} className="min-w-0">
+          <div className="text-[9.5px] font-[650] uppercase tracking-[0.055em] text-[#6b7b91] dark:text-gray-500 leading-none">
+            {f.label}
+          </div>
+          <div className="mt-[5px] leading-none">{f.node}</div>
+        </div>
       ))}
-      {p.caseWrittenAt && (
-        <span className="ml-1 text-[11.5px] text-gray-400 dark:text-gray-500">
-          case written {formatDistanceToNow(new Date(p.caseWrittenAt), { addSuffix: true })}
-        </span>
-      )}
-    </p>
+    </div>
   )
 }
 
@@ -455,37 +494,65 @@ export function ModeLayout({
    * plot with width to spare and the narrower rail just made the chart wider
    * without making it taller.
    */
-  railWidth?: 'sm' | 'md' | 'lg'
+  railWidth?: 'sm' | 'md' | 'lg' | 'paired'
 }) {
   return (
-    <div className="flex flex-col h-full min-h-0">
+    /*
+     * `min-h-full`, not `h-full`.
+     *
+     * The panel used to be a fixed-height region and this layout clipped to
+     * it. That premise is gone: the expanded row measures what it renders
+     * (`measureExpandedRows` in AssetTableView), so the panel is now as tall
+     * as its content and this container states a floor instead of a ceiling.
+     */
+    <div className="flex flex-col min-h-full">
       <div className={clsx(
-        'flex-1 min-h-0 grid gap-x-7',
+        'flex-1 grid gap-x-7',
         rail
           ? railWidth === 'sm'
             ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,196px)]'
             : railWidth === 'lg'
               ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,320px)]'
-              : 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,236px)]'
+              /*
+               * `paired` is a rail laid out ACROSS rather than down.
+               *
+               * Overview stacked three blocks into a 236px column: 239px of
+               * rail beside three main columns whose content was 102, 106 and
+               * 61. The grid takes the taller side, so the panel was 239px
+               * tall to hold a rail, and the 1,337px of main beside it carried
+               * a 133px band of nothing under its text. The reader saw the
+               * void, not the reason for it.
+               *
+               * Two of the three blocks are tall (latest research, the
+               * list-scoped fields) and one is short (the coverage chips). Put
+               * the tall pair side by side and let the short one run underneath
+               * them, and the rail is 162px instead of 239 -- measured in the
+               * running list, not estimated. Main keeps 369px per column,
+               * which its content never came close to filling.
+               */
+              : railWidth === 'paired'
+                ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,420px)]'
+                : 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,236px)]'
           : 'grid-cols-1',
       )}>
         {/*
-          * `overflow-hidden`, never `auto`.
+          * Neither `overflow-hidden` nor `auto`: the column simply grows.
           *
-          * An inspector is a fixed-height region inside a virtualised row, so
-          * overflowing content used to grow a scrollbar — which put a second
-          * scroll surface inside the one the reader is already scrolling, and
-          * meant a mode could silently hide half its content behind a
-          * 4px-wide bar nobody looks for.
+          * The old rule here was to CLIP, and it was right for a fixed-height
+          * panel -- a scrollbar inside the surface the reader is already
+          * scrolling hides content behind a 4px bar nobody looks for. But
+          * clipping only avoids that by cutting the content instead, which is
+          * what the research lens was doing: sliced mid-paragraph, no
+          * scrollbar, nothing to say more existed.
           *
-          * The honest alternative is to CLAMP: every mode states as much as
-          * fits and links to the workspace for the rest. So the containers
-          * clip, and each mode is responsible for not overrunning its budget
-          * (see the `line-clamp` rules and the per-mode heights in
-          * `ListTableView`). A clipped line is a bug to fix in the mode, not
-          * a scrollbar to add here.
+          * Now the row measures itself, so there is a third option that was
+          * not available before: let the panel be the height of its content
+          * and let the table's own scrollport do the scrolling. No nested
+          * scroll surface, and nothing cut. Per-mode heights survive as the
+          * MINIMUM a panel may occupy, so a thin mode still reads as a panel
+          * rather than collapsing to a strip.
           */}
-        <div className="min-w-0 min-h-0 overflow-hidden sm:pr-1">{main}</div>
+        <div className="min-w-0 sm:pr-1">{main}</div>
         {rail && (
           // One hairline, not a card. The rail is the same surface as the
           // workspace; it is separated by alignment, not by a container.
@@ -499,7 +566,15 @@ export function ModeLayout({
              * (two research items, two coverage chips). Tightening the gaps is
              * the composition fix; the panel height did not move.
              */
-          <aside className="min-w-0 min-h-0 overflow-hidden sm:border-l border-gray-900/[0.07] dark:border-white/10 sm:pl-6 space-y-2.5">
+          <aside className={clsx(
+            'min-w-0 min-h-0 overflow-hidden sm:border-l border-gray-900/[0.07] dark:border-white/10 sm:pl-6',
+            /* A paired rail is a grid; the blocks place themselves with
+               `sm:col-span-2` / `sm:order-*` at the call site, because only
+               the lens knows which of its blocks are the tall ones. */
+            railWidth === 'paired'
+              ? 'space-y-2.5 sm:space-y-0 sm:grid sm:grid-cols-2 sm:gap-x-[18px] sm:gap-y-2.5 sm:content-start'
+              : 'space-y-2.5',
+          )}>
             {rail}
           </aside>
         )}
@@ -523,9 +598,24 @@ export function ModeLayout({
  * opened row read as a workbench attached to the row rather than a div dropped
  * into a table.
  */
+/**
+ * What "Ask ACT AI" means in each lens, for the control's own tooltip.
+ *
+ * Kept beside the shell rather than in the prompt builder because this is
+ * the PROMISE the button makes; the prompt that fulfils it is built by the
+ * caller, which is the only place that holds the security's figures.
+ */
+const ASK_AI_LENS_HINT: Record<string, string> = {
+  overview: 'what changed and what it means',
+  market: 'price against the stored scenarios',
+  research: 'challenge the thesis on file',
+  position: 'the exposure we hold',
+  work: 'what this decision is still missing',
+}
+
 export function ExpansionShell({
   symbol, companyName, state, lead, modes, activeMode, onModeChange, action, children,
-  maximized, onToggleMaximize,
+  maximized, onToggleMaximize, onOpenAssetPage, onAskAi,
 }: {
   symbol: string
   companyName?: string | null
@@ -548,15 +638,66 @@ export function ExpansionShell({
    */
   maximized?: boolean
   onToggleMaximize?: () => void
+  /**
+   * The way out to the full Asset Page, from every lens.
+   *
+   * Previously the only route to the asset was "Open full case" in the
+   * Overview footer -- one lens, one phrasing, and it lands on Research
+   * rather than on the asset itself. A reader three lenses deep in Position
+   * or Work had no door at all and had to collapse the row and find the
+   * ticker again. This sits in the header, so it is in the same place
+   * whatever the reader is looking at.
+   */
+  onOpenAssetPage?: () => void
+  /*
+   * Ask ACT AI about THIS security, from the lens the reader is in.
+   *
+   * One control, not a row of them. The brief asks for contextual access to
+   * what ACT AI already does, and specifically not for every lens to grow a
+   * cluster of buttons -- so the entry point sits in the same place in every
+   * lens, beside the way out to the asset page, and the QUESTION it carries
+   * changes with the lens. Market asks about price against the scenarios,
+   * Research asks what would falsify the thesis, Work asks what the decision
+   * is still missing.
+   *
+   * It seeds the existing composer through the existing engagement seam and
+   * stops there. Nothing is sent, no request is constructed, and no provider
+   * is called until the reader presses send in the pane they already use --
+   * which is also why clicking it during an acceptance pass costs nothing.
+   */
+  onAskAi?: () => void
 }) {
   return (
-    <div className="h-full min-h-0 flex flex-col px-6 pt-3.5 pb-3.5">
+    /*
+      * Tightened from pt-3.5/pb-3.5 and px-6. On a 260px panel the shell was
+      * spending 28px of vertical padding before anything was drawn; the
+      * reader came here for the content, not the margin.
+      */
+    <div className="h-full min-h-0 flex flex-col px-5 pt-2.5 pb-3">
       {/* ── Identity, state, navigation ──────────────────────────────── */}
       <header className="flex-shrink-0 flex items-start justify-between gap-6 pb-3">
         <div className="min-w-0 flex items-baseline gap-2.5">
-          <span className="text-[19px] font-semibold tracking-[-0.02em] text-gray-900 dark:text-white tabular-nums">
-            {symbol}
-          </span>
+          {/*
+            * The ticker is the door, here as in the table.
+            *
+            * Same gesture in both places: the name of the security takes you
+            * to the security. Falls back to plain text when there is nowhere
+            * to go, rather than rendering a button that does nothing.
+            */}
+          {onOpenAssetPage ? (
+            <button
+              type="button"
+              onClick={onOpenAssetPage}
+              title={`Open the ${symbol} asset page`}
+              className="text-[19px] font-semibold tracking-[-0.02em] text-gray-900 dark:text-white tabular-nums rounded hover:underline underline-offset-[3px] focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+            >
+              {symbol}
+            </button>
+          ) : (
+            <span className="text-[19px] font-semibold tracking-[-0.02em] text-gray-900 dark:text-white tabular-nums">
+              {symbol}
+            </span>
+          )}
           {companyName && (
             <span className="text-[12.5px] text-gray-400 dark:text-gray-500 truncate max-w-[260px]">
               {companyName}
@@ -607,6 +748,37 @@ export function ExpansionShell({
           * segmented control. `data-testid` because the control is the thing
           * the acceptance pass clicks.
           */}
+        {/*
+          * Named, not an icon. "Open NVDA" says where it goes; an arrow
+          * glyph beside a maximize glyph would be two unlabelled squares.
+          */}
+        {onOpenAssetPage && (
+          <button
+            type="button"
+            data-testid="expansion-open-asset"
+            onClick={onOpenAssetPage}
+            title={`Open the full ${symbol} asset page`}
+            className="flex-shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+          >
+            <ExternalLink className="h-[13px] w-[13px]" aria-hidden />
+            Open {symbol}
+          </button>
+        )}
+
+        {onAskAi && (
+          <button
+            type="button"
+            data-testid="expansion-ask-ai"
+            onClick={onAskAi}
+            title={`Ask ACT AI about ${symbol} \u2014 ${ASK_AI_LENS_HINT[activeMode] ?? 'this security'}`}
+            aria-label={`Ask ACT AI about ${symbol}`}
+            className="flex-shrink-0 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium text-gray-500 transition-colors hover:bg-gray-900/[0.06] hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/10 dark:hover:text-gray-100"
+          >
+            <Sparkles className="h-[13px] w-[13px]" aria-hidden />
+            Ask ACT AI
+          </button>
+        )}
+
         {onToggleMaximize && (
           <button
             type="button"
@@ -641,9 +813,14 @@ export function ExpansionShell({
           {lead}
         </div>
       )}
-      {lead && <div className="h-3 flex-shrink-0" />}
-
-      <div className="flex-1 min-h-0">{children}</div>
+      {/*
+        * The gap belongs to the body, not to an element of its own.
+        *
+        * This was `<div className="h-3" />` -- a spacer with no content,
+        * costing 12px of a 260px panel where 43% was already chrome. Padding
+        * on the body does the same job and takes no row of its own.
+        */}
+      <div className={clsx('flex-1 min-h-0', lead && 'pt-2.5')}>{children}</div>
 
       {action && <div className="flex-shrink-0 pt-3">{action}</div>}
     </div>
@@ -784,6 +961,17 @@ export function OverviewMode(p: {
    * entry to the mode that can be. Absent on callers with no mode switcher.
    */
   onOpenMarket?: () => void
+  /**
+   * Switch to Work mode.
+   *
+   * "What is owed" NAMED the outstanding decision and offered no way to reach
+   * it -- the section that tells a reader something is waiting on them was
+   * the one place in the panel with nothing to click. Work is where the
+   * recommendation, its stage and its evidence already live, so the heading
+   * becomes the door to them, exactly as the price thumbnail is the door to
+   * Market. Absent on callers with no mode switcher.
+   */
+  onOpenWork?: () => void
   /** The live idea's proposed weight, where one exists. A stored field. */
   proposedWeightPct?: number | null
   /** `workStateFor`'s own words, so Overview names the work as the row does. */
@@ -835,7 +1023,7 @@ export function OverviewMode(p: {
   return (
     <ModeLayout
       footer={p.footer}
-      railWidth="md"
+      railWidth="paired"
       main={
         /*
          * Three questions, three columns.
@@ -925,6 +1113,22 @@ export function OverviewMode(p: {
               ) : (
                 <Quiet>Nothing outstanding.</Quiet>
               )}
+              {/*
+                * The way through to the work itself.
+                *
+                * Only when there IS something owed -- an empty state does not
+                * need a door -- and only when the caller has a mode switcher
+                * to drive.
+                */}
+              {p.onOpenWork && (p.awaitingDecision || p.workLabel || p.ideaLabel) && (
+                <button
+                  type="button"
+                  onClick={p.onOpenWork}
+                  className="self-start rounded text-[11.5px] font-medium text-blue-600 underline-offset-2 hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:text-blue-400"
+                >
+                  {p.awaitingDecision ? 'Open the decision' : 'Open the work'}
+                </button>
+              )}
               {p.workSecondary && (
                 <span className="text-gray-500 dark:text-gray-400">{p.workSecondary}</span>
               )}
@@ -955,7 +1159,8 @@ export function OverviewMode(p: {
             * middle. The counts are the budget, and the full set is one
             * click away in Research.
             */}
-          <div>
+          {/* Tall. Pairs with the list-scoped fields; see `railWidth`. */}
+          <div className="sm:order-1">
             <Label>{unread.length > 0 ? 'Changed since review' : 'Latest research'}</Label>
             <div className="mt-1.5 space-y-1.5">
               {p.changes.length > 0
@@ -964,8 +1169,11 @@ export function OverviewMode(p: {
             </div>
           </div>
 
+          {/* Short, and the one that must not be squeezed into half a rail:
+              a name wrapped onto two lines costs more height than the pairing
+              saves. It runs the full width underneath the tall pair. */}
           {p.coverage && p.coverage.length > 0 && (
-            <div>
+            <div className="sm:order-2 sm:col-span-2">
               <Label>Covered by</Label>
               <div className="mt-1 space-y-0.5">
                 {p.coverage.slice(0, 2).map((c, i) => (
@@ -986,6 +1194,7 @@ export function OverviewMode(p: {
             */}
           {p.listFieldsSlot && (
             <div className={clsx(
+              'sm:order-1',
               'border-t border-gray-900/[0.05] pt-2.5 dark:border-white/[0.06]',
               /*
                * Subordinate by construction, not by discipline.
@@ -1100,7 +1309,7 @@ export function MarketMode(p: {
     <ModeLayout
       footer={p.footer}
       main={
-        <div className="flex flex-col h-full min-h-0 gap-3">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-stretch xl:gap-5">
           {/*
             * The chart takes the panel. Nothing stands above it and nothing
             * stands beside it.
@@ -1139,8 +1348,23 @@ export function MarketMode(p: {
             * loses anything: a name with no dated history now falls to the
             * scenario axis, or says it has none.
             */}
+          {/*
+            * The chart's box needs HEIGHT to be allowed width.
+            *
+            * `PriceChart` caps its aspect at 4:1 until the box clears 240px,
+            * so that a short box is not stretched into a ribbon. The box here
+            * was 200px, so a 1,641px panel drew an 800x200 plot centred with
+            * 420px of blank on each side -- which is the "chart occupies
+            * about half the available width" report. The clamp was doing its
+            * job; the box was too short.
+            *
+            * It was too short because the panel's height was fixed, so every
+            * pixel the chart took came off something else. That is no longer
+            * true -- the panel measures its content now -- so the box can ask
+            * for the height it needs and the panel simply grows.
+            */}
           {p.series && p.series.length > 1 ? (
-            <div className="flex-1 min-h-0">
+            <div className="min-w-0 flex-1 min-h-[300px]">
               <PriceChart
                 symbol={p.symbol ?? ''}
                 series={p.series}
@@ -1199,19 +1423,43 @@ export function MarketMode(p: {
             * one object, separated by alignment rather than by a box. The
             * chart above carries the shape; this carries the numbers.
             */}
+          {/*
+            * Beside the chart where there is width, stacked where there is
+            * not.
+            *
+            * The note this replaces argued the scenarios had to be one
+            * horizontal line because "in a fixed-height panel those five
+            * lines come out of the chart". True then, not true now: the
+            * panel measures its content.
+            *
+            * The column is ordered HIGH TO LOW, to agree with the axis it
+            * stands next to. Rendered in source order it read BEAR, BASE,
+            * BULL downwards beside a chart whose Bull line is at the top and
+            * whose Bear line is at the bottom -- the same three numbers in
+            * opposite orders, side by side. They are not aligned to their
+            * levels (the group is centred), so the ordering is the only
+            * thing carrying the correspondence; it has to be right.
+            *
+            * Below `xl` it falls back to exactly the old strip: wrapping,
+            * ruled off above, one line per scenario-set. Nothing is dropped
+            * at any width.
+            */}
           {p.rungs.length > 0 && (
-            <div className="flex-shrink-0 flex items-stretch flex-wrap gap-x-6 gap-y-2 pt-2.5 border-t border-gray-900/[0.06] dark:border-white/[0.07]">
-              {p.rungs.map(r => {
+            <div className="flex-shrink-0 flex items-stretch flex-wrap gap-x-6 gap-y-2 pt-2.5 border-t border-gray-900/[0.06] dark:border-white/[0.07] xl:w-[196px] xl:flex-col xl:flex-nowrap xl:justify-center xl:gap-y-4 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-5">
+              {[...p.rungs].sort((a, b) => b.price - a.price).map(r => {
                 const up = p.spot != null && p.spot > 0
                   ? ((r.price - p.spot) / p.spot) * 100
                   : null
                 return (
-                  <div key={r.id} className="min-w-0 max-w-[190px]" title={r.reasoning ?? undefined}>
+                  <div key={r.id} className="min-w-0 max-w-[190px] xl:max-w-none xl:w-full" title={r.reasoning ?? undefined}>
                     <div className="text-[9.5px] font-semibold uppercase tracking-[0.07em] text-gray-400 dark:text-gray-500 truncate">
                       {r.name}
-                      {r.probability != null && (
+                      {/* Stored in whole percentage points, so the multiply
+                          by 100 that used to live here turned a 20% bear case
+                          into 2000% and a set summing to 100 into 10,000. */}
+                      {formatScenarioProbability(r.probability) && (
                         <span className="ml-1.5 font-medium normal-case tracking-normal tabular-nums">
-                          {Math.round(r.probability * 100)}%
+                          {formatScenarioProbability(r.probability)}
                         </span>
                       )}
                     </div>
@@ -1349,43 +1597,84 @@ export function ResearchMode(p: {
   footer?: React.ReactNode
 }) {
   /*
-   * The whole argument as one strip: VIEW | THESIS | WHERE WE DIFFER | RISKS |
-   * CHANGED SINCE.
+   * A briefing, not a document grid.
    *
-   * It was a hero paragraph over a two-up grid with the evidence in a rail,
-   * which meant the three parts of the case were read in three different
-   * places and at two different sizes. They are one argument. Side by side at
-   * one size, a reader takes the position in seconds and sees immediately
-   * which part is missing — and an unwritten `risks` column is the single most
-   * useful thing this mode can show a reviewer.
+   * This was five equal-height columns -- VIEW | THESIS | WHERE WE DIFFER |
+   * RISKS | CHANGED SINCE -- each with a divider, each as tall as the
+   * tallest. The note it replaces was right that the three parts of the case
+   * are ONE argument and belong at one size. It was wrong that equal columns
+   * are how you show that: the thesis got a 340px measure, about 45
+   * characters, so the argument that matters most was the hardest thing on
+   * the panel to read, and every section was padded to the height of
+   * whichever happened to be longest.
+   *
+   * The structure now follows what each part IS:
+   *
+   *   the conclusion   a compact strip across the top -- rating, target,
+   *                    upside, who wrote it and when. It is a headline, so
+   *                    it reads as one line rather than as a column.
+   *   the argument     the thesis, at a real measure. It is the case.
+   *   the challenge    "where we differ" and "risks to thesis" share a row
+   *                    beneath it. Both are shorter, both answer a question
+   *                    about the thesis above them, and side by side is what
+   *                    makes a variant view and its own counter legible as
+   *                    a pair.
+   *   what changed     moves to the rail, where Overview already puts it --
+   *                    it is context on the argument, not part of it.
+   *
+   * Nothing is hidden and nothing is clamped: every section renders in full,
+   * because a research section that silently truncates is worse than one
+   * that is plainly absent.
    */
   const [thesis, differ, risks] = p.caseSections
   const unread = p.changes.filter(c => c.isNewSinceReview)
-  const band = 'min-w-0 border-l border-gray-900/[0.06] dark:border-white/[0.07] pl-4 first:border-0 first:pl-0'
 
   return (
     <ModeLayout
       footer={p.footer}
+      rail={
+        <>
+          {/* Context on the argument, not part of it -- the same place
+              Overview already puts "changed since review". */}
+          <RailBlock label={unread.length > 0 ? `Changed since review · ${unread.length}` : 'Since review'}>
+            <div className="space-y-2">
+              {p.changes.length > 0
+                ? p.changes.slice(0, 3).map(c => <EvidenceItemView key={c.id} item={c} />)
+                : <Quiet>Nothing new on file.</Quiet>}
+            </div>
+          </RailBlock>
+          {p.coverage && p.coverage.length > 0 && (
+            <div className="mt-3">
+              <Label>Covered by</Label>
+              <div className="mt-1 space-y-0.5">
+                {p.coverage.slice(0, 2).map((c, i) => (
+                  <CoverageChip key={`${c.analyst}-${i}`} analyst={c.analyst} team={c.team} isLead={c.isLead} />
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      }
       main={
-        <div className="grid grid-cols-[150px_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.78fr)_minmax(0,0.95fr)] gap-x-4">
+        <div className="min-w-0 space-y-4">
 
-          {/* ── View: the conclusion the argument reaches ───────── */}
-          <div className={band}>
-            <Label>View</Label>
-            <div className="mt-2">
+          {/* The conclusion, as a headline rather than a column. */}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-3 border-b border-gray-900/[0.07] dark:border-white/[0.07]">
+            <div className="flex items-center gap-2.5">
+              <Label>View</Label>
               <ViewControl
                 value={p.ratingValue} color={p.ratingColor} conviction={p.conviction}
                 scaleValues={p.scaleValues} onRate={p.onRate} onConviction={p.onConviction}
                 busy={p.busy} symbol={p.symbol} size="lg"
               />
+              {p.conviction && (
+                <span className="text-[10.5px] text-gray-400 dark:text-gray-500">
+                  {p.conviction} conviction
+                </span>
+              )}
             </div>
-            {p.conviction && (
-              <div className="mt-1.5 text-[10.5px] text-gray-400 dark:text-gray-500">
-                {p.conviction} conviction
-              </div>
-            )}
             {p.target != null && (
-              <div className="mt-3 flex items-baseline gap-2 tabular-nums">
+              <div className="flex items-baseline gap-2 tabular-nums">
                 <span className="text-[15px] font-semibold text-gray-900 dark:text-gray-50">{money(p.target)}</span>
                 {p.upsidePct != null && (
                   <span className={clsx(
@@ -1395,54 +1684,51 @@ export function ResearchMode(p: {
                 )}
               </div>
             )}
-            <div className="mt-2 text-[10.5px] text-gray-400 dark:text-gray-500 leading-snug">
-              {thesis?.row?.authorName && <>{thesis.row.authorName}<br /></>}
+            {/* Attribution signs the conclusion, so it sits with it and reads
+                as one clause instead of three stacked lines. */}
+            <span className="text-[10.5px] text-gray-400 dark:text-gray-500">
+              {thesis?.row?.authorName ? `${thesis.row.authorName} · ` : ''}
               {p.caseWrittenAt
                 ? `written ${formatDistanceToNow(new Date(p.caseWrittenAt), { addSuffix: true })}`
                 : 'never written'}
-            </div>
+            </span>
           </div>
 
-          {/* ── The three sections, side by side and at one size ── */}
-          {[thesis, differ, risks].map((s, i) => s && (
-            <div key={s.key} className={band}>
+          {/* The argument, at a measure someone can actually read. */}
+          {thesis && (
+            <div className="min-w-0 max-w-[78ch]">
               <CaseSectionEditor
-                sectionKey={s.key}
-                label={SECTION_LABEL[s.key] ?? s.key}
-                content={s.row?.content ?? ''}
-                authorName={i === 0 ? null : s.row?.authorName}
+                sectionKey={thesis.key}
+                label={SECTION_LABEL[thesis.key] ?? thesis.key}
+                content={thesis.row?.content ?? ''}
+                authorName={null}
                 onSave={p.onSaveSection}
               />
-              {/* The gap a reviewer reaches for first, named as a gap. */}
-              {s.key === 'risks_to_thesis' && !(s.row?.content ?? '').trim() && (
-                <div className="mt-2 text-[10.5px] text-gray-400 dark:text-gray-500 leading-snug">
-                  The one section a reviewer would reach for first.
-                </div>
-              )}
             </div>
-          ))}
+          )}
 
-          {/* ── What has happened to the argument since ─────────── */}
-          <div className={band}>
-            <Label>
-              {unread.length > 0 ? `Changed since review · ${unread.length}` : 'Since review'}
-            </Label>
-            <div className="mt-2 space-y-2">
-              {p.changes.length > 0
-                ? p.changes.slice(0, 3).map(c => <EvidenceItemView key={c.id} item={c} />)
-                : <Quiet>Nothing new on file.</Quiet>}
-            </div>
-            {p.coverage && p.coverage.length > 0 && (
-              <div className="mt-3">
-                <Label>Covered by</Label>
-                <div className="mt-1 space-y-0.5">
-                  {p.coverage.slice(0, 2).map((c, i) => (
-                    <CoverageChip key={`${c.analyst}-${i}`} analyst={c.analyst} team={c.team} isLead={c.isLead} />
-                  ))}
+          {/* The variant view and its counter, as a pair. */}
+          {(differ || risks) && (
+            <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+              {[differ, risks].map(sec => sec && (
+                <div key={sec.key} className="min-w-0">
+                  <CaseSectionEditor
+                    sectionKey={sec.key}
+                    label={SECTION_LABEL[sec.key] ?? sec.key}
+                    content={sec.row?.content ?? ''}
+                    authorName={sec.row?.authorName}
+                    onSave={p.onSaveSection}
+                  />
+                  {/* The gap a reviewer reaches for first, named as a gap. */}
+                  {sec.key === 'risks_to_thesis' && !(sec.row?.content ?? '').trim() && (
+                    <div className="mt-2 text-[10.5px] text-gray-400 dark:text-gray-500 leading-snug">
+                      The one section a reviewer would reach for first.
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       }
     />
@@ -1571,18 +1857,24 @@ export function PositionMode(p: {
   const proposing = p.proposedWeightPct != null
 
   /*
-   * The books list is clamped, because its length is the DATA's.
+   * The books list is clamped for COMPACTNESS, not because it would be cut.
    *
-   * The panel is a fixed-height region inside a virtualised row and
-   * `ModeLayout` clips rather than scrolls — so an unbounded list does not
-   * grow the panel, it gets cut. A name in two books overflowed by 46px and
-   * the second book was sliced through the middle of its own row: half a
-   * number, with no scrollbar and nothing to say more existed.
+   * The reason this clamp used to give is no longer true. It said the panel
+   * was "a fixed-height region inside a virtualised row" where "an unbounded
+   * list does not grow the panel, it gets cut" -- which was the honest
+   * description of a surface that measured its rows against a per-mode
+   * budget. The panel measures its CONTENT now, so a fourth book makes the
+   * panel taller instead of being sliced through the middle of its own row.
    *
-   * Three is what the budget holds beside the heroes. The rest are counted,
-   * not hidden — and the full set is one click away in the case.
+   * A bound is still right: this lens is meant to be a compact exposure
+   * view, and a name held in fifteen books should not produce a panel taller
+   * than the table it sits in. But three was the old budget's number, and
+   * holding to it now would hide books for a reason that has stopped
+   * existing. Six shows every multi-book name in the corpus in full; beyond
+   * that the remainder is counted, as it already was, and the full set is
+   * one click away in the case.
    */
-  const BOOKS_SHOWN = 3
+  const BOOKS_SHOWN = 6
   const shownRows = rows.slice(0, BOOKS_SHOWN)
   const hiddenCount = rows.length - shownRows.length
 
@@ -1610,7 +1902,26 @@ export function PositionMode(p: {
            * It collapses back to a stack below `sm`, where two 26px figures and
            * a four-column table cannot share a line.
            */
-          <div className="h-full min-h-0 grid gap-x-7 gap-y-3 grid-cols-1 sm:grid-cols-[minmax(0,300px)_minmax(0,1fr)] sm:items-start">
+          /*
+           * 380, not 300 -- and the books table's cap moved with it.
+           *
+           * At 1,656px the panel allocated 1,392px to main for about 860px of
+           * content: the heroes at 300, the books table pinned to 560, and
+           * then FIVE HUNDRED PIXELS of nothing before the price rail. The
+           * void sat between two things that belong together, which is why it
+           * read as broken rather than as margin.
+           *
+           * Widening both sides closes it to a 220px gutter, measured in the
+           * running list. The table's name column goes to 414px, which is
+           * room for a book name and no more -- stretching it to the rail
+           * instead (654px for a 200px name) would have moved the slack
+           * inside the table rather than removing it, scattering the numbers
+           * away from the names they belong to.
+           *
+           * Both are `minmax(0, ...)` ceilings, so a narrow panel still
+           * shrinks them instead of overflowing.
+           */
+          <div className="h-full min-h-0 grid gap-x-7 gap-y-3 grid-cols-1 sm:grid-cols-[minmax(0,380px)_minmax(0,1fr)] sm:items-start">
             {/*
               * When a recommendation is live, the CHANGE leads — that is what the
               * reader is being asked about. Otherwise the holding does.
@@ -1629,9 +1940,21 @@ export function PositionMode(p: {
               <Figure label="Largest weight"
                 value={largest?.weightPct != null ? `${largest.weightPct.toFixed(2)}%` : null}
                 size="hero" sub={largest?.portfolioName} />
+              {/*
+                * The basis is named, because two prices are on screen at once.
+                *
+                * The table's LAST column is a live quote and ticks; this is
+                * the book's valuation mark. For META that is 713.87 against
+                * 709.71, and shares x LAST does not reach this figure -- 18,186
+                * x 713.87 is $12,982,459, not $12,906,786. Neither number is
+                * wrong; they are different as-of times, and saying so is the
+                * fix. The mark itself now appears in the table below so the
+                * arithmetic closes on screen.
+                */}
               <Figure label="Market value" size="hero"
                 value={total > 0 ? `$${Math.round(total).toLocaleString()}` : null}
-                sub={`${rows.length} book${rows.length === 1 ? '' : 's'}`} />
+                title="Valued at the book's mark, not at the live quote in the table's LAST column. Shares x Mark."
+                sub={`${rows.length} book${rows.length === 1 ? '' : 's'} · at mark`} />
             </div>
             )}
 
@@ -1639,21 +1962,76 @@ export function PositionMode(p: {
                 when there is nothing held — a recommendation to OPEN a position
                 would otherwise render a header over no rows. */}
             {rows.length > 0 && (
-            <div className="min-w-0 min-h-0">
-              <div className="grid grid-cols-[minmax(0,1fr)_72px_72px_84px] gap-x-3 pb-1">
-                {['Book', 'Shares', 'Weight', 'Unrealised'].map((h, i) => (
+            /*
+             * Capped, so the exposure reads as a table rather than a spread.
+             *
+             * The book name started in a `1fr` column that absorbed the whole
+             * panel: "Brightwater Global Equity" at the far left and its own
+             * share count 640px away at the right edge, with nothing between
+             * them. A reader should not have to saccade across empty space to
+             * pair a book with its numbers, so the column is capped rather
+             * than free.
+             *
+             * 560 was that cap, and it over-corrected. It held the longest
+             * book name and all four figures, but it also left 500px between
+             * this table and the price rail -- the slack moved out of the
+             * name column and into the middle of the panel, which is where
+             * the "excessive horizontal slack" in this lens came from. 760
+             * pairs with the 380px hero column above it (see the note there)
+             * and closes that to a 220px gutter, with the name column at
+             * 414px: room for a book name and not much more.
+             */
+            <div className="min-w-0 min-h-0 max-w-[760px]">
+              <div className="grid grid-cols-[minmax(0,1fr)_72px_76px_66px_84px] gap-x-3 pb-1">
+                {['Book', 'Shares', 'Mark', 'Weight', 'Unrealised'].map((h, i) => (
                   <div key={h} className={i === 0 ? '' : 'text-right'}><Label>{h}</Label></div>
                 ))}
               </div>
               <div className="divide-y divide-gray-150 dark:divide-gray-800">
                 {shownRows.map((r, i) => (
                   <div key={r.portfolioId ?? i}
-                    className="grid grid-cols-[minmax(0,1fr)_72px_72px_84px] gap-x-3 py-1.5 text-[12.5px] tabular-nums">
-                    <span className="truncate text-gray-700 dark:text-gray-300">
-                      {r.portfolioName ?? 'Unnamed book'}
-                    </span>
+                    className="grid grid-cols-[minmax(0,1fr)_72px_76px_66px_84px] gap-x-3 py-1.5 text-[12.5px] tabular-nums">
+                    {/*
+                      * The book name is the way into the book.
+                      *
+                      * Position told the reader this security is 5.30% of
+                      * Brightwater Global Equity and then offered no route
+                      * there -- the one surface that could answer the next
+                      * question ("what else is in it, and how is it doing")
+                      * was dead text. `open-portfolio` is the listener
+                      * DashboardPage already runs for this; it needs the id,
+                      * so a row without one stays plain rather than becoming
+                      * a button that goes nowhere.
+                      */}
+                    {r.portfolioId ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          window.dispatchEvent(new CustomEvent('open-portfolio', {
+                            detail: { id: r.portfolioId, name: r.portfolioName },
+                          }))
+                        }}
+                        title={`Open ${r.portfolioName ?? 'this book'}`}
+                        className="truncate text-left text-gray-700 dark:text-gray-300 rounded hover:text-blue-600 hover:underline underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+                      >
+                        {r.portfolioName ?? 'Unnamed book'}
+                      </button>
+                    ) : (
+                      <span className="truncate text-gray-700 dark:text-gray-300">
+                        {r.portfolioName ?? 'Unnamed book'}
+                      </span>
+                    )}
                     <span className="text-right text-gray-500 dark:text-gray-400">
                       {r.shares?.toLocaleString() ?? '—'}
+                    </span>
+                    {/* Derived from the book's own figures rather than fetched:
+                        marketValue is shares x mark by construction, so this
+                        divides back to exactly the price the value was struck
+                        at. It cannot drift from the number beside it. */}
+                    <span className="text-right text-gray-500 dark:text-gray-400"
+                      title="The price this book marks the position at">
+                      {r.marketValue != null && r.shares ? `$${(r.marketValue / r.shares).toFixed(2)}` : '—'}
                     </span>
                     <span className="text-right font-semibold text-gray-900 dark:text-gray-100">
                       {r.weightPct != null ? `${r.weightPct.toFixed(2)}%` : '—'}
@@ -1775,17 +2153,96 @@ export function WorkMode(p: {
     </>
   )
 
+  /*
+   * The decision, beside the news rather than instead of it.
+   *
+   * `workShape` resolves to exactly one shape, and `unread` is tested before
+   * `idea` -- so any security with new evidence showed a feed of research
+   * developments and said NOTHING about the recommendation outstanding on
+   * it. META sat at "Recommendation ready" while its Work lens was a list of
+   * three notes. That is the whole of the complaint that Work reads as a
+   * feed: not that the feed is wrong, but that it was the only thing there.
+   *
+   * So when an idea exists, the rail carries the decision context -- what is
+   * proposed, how far along it is, who owns it, and what it would change --
+   * and the main column keeps the developments. Nothing here is new data:
+   * every field is one the lens was already handed and the `idea` shape
+   * already renders. When there is no idea the rail stays as it was.
+   */
+  const decisionRail = p.idea ? (
+    <>
+      <div>
+        <Label>{p.awaitingDecision ? 'Decision owed' : 'In the pipeline'}</Label>
+        <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap">
+          {(p.idea.action ?? '') && (
+            <span className={clsx(
+              'text-[13px] font-bold tracking-wide tabular-nums',
+              (p.idea.action ?? '').toUpperCase() === 'BUY'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-rose-600 dark:text-rose-400',
+            )}>
+              {(p.idea.action ?? '').toUpperCase()}
+            </span>
+          )}
+          <span className="text-[13px] font-semibold tracking-[-0.01em] text-gray-900 dark:text-gray-50">
+            {p.idea.stage ? stageLabel(p.idea.stage) : null}
+          </span>
+        </div>
+        {(p.idea.portfolioName || p.idea.authorName) && (
+          <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400 leading-snug">
+            {[p.idea.portfolioName, p.idea.authorName].filter(Boolean).join(' \u00B7 ')}
+          </p>
+        )}
+      </div>
+      {/* The ask, against what we hold. Both stored; neither inferred. */}
+      {p.idea.proposedWeight != null && (
+        <div>
+          <Label>Exposure</Label>
+          <div className="mt-1.5 flex items-baseline gap-1.5 text-[12.5px] tabular-nums">
+            <span className="font-semibold text-gray-700 dark:text-gray-200">
+              {p.weightPct != null ? `${p.weightPct.toFixed(2)}%` : '\u2014'}
+            </span>
+            <ArrowRight className="h-3 w-3 text-gray-400 flex-shrink-0" />
+            <span className={clsx(
+              'font-semibold',
+              (p.idea.action ?? '').toUpperCase() === 'BUY'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-rose-600 dark:text-rose-400',
+            )}>
+              {p.idea.proposedWeight.toFixed(2)}%
+            </span>
+          </div>
+        </div>
+      )}
+      <Figure label="Target" size="md"
+        value={p.target != null ? money(p.target) : null}
+        tone={p.upsidePct == null ? 'flat' : p.upsidePct >= 0 ? 'up' : 'down'}
+        sub={p.upsidePct != null ? `${pct(p.upsidePct)} upside` : null} />
+    </>
+  ) : null
+
   if (p.shape === 'unread') {
     const unread = p.changes.filter(c => c.isNewSinceReview)
     return (
       <ModeLayout
         footer={p.footer}
-        rail={stateRail}
+        rail={decisionRail ?? stateRail}
         main={
           <div className="space-y-3">
             <div className="flex items-baseline gap-2">
+              {/*
+                * The headline counts the list beneath it.
+                *
+                * It used to print `newSinceReview`, which is computed from
+                * `evidence`, above a list filtered from `changes` -- two
+                * different collections. META read "2 new since the case was
+                * written" and then showed one item. A count a reader can
+                * disprove by looking directly under it is worse than no
+                * count, so the heading now states what is rendered and any
+                * remainder is named separately rather than silently folded in.
+                */}
               <h3 className="text-[15px] font-semibold tracking-tight text-gray-900 dark:text-gray-50">
-                {p.newSinceReview} new since the case was written
+                {unread.length} new since the case was written
               </h3>
               {p.caseWrittenAt && (
                 <span className="text-[10.5px] text-gray-400 dark:text-gray-500">
@@ -1798,6 +2255,21 @@ export function WorkMode(p: {
                 <EvidenceItemView key={c.id} item={c} prominent />
               ))}
             </div>
+            {/* Clamped, and said so. Five is the budget; the rest are counted
+                here and reachable in the case rather than dropped. */}
+            {unread.length > 5 && (
+              <p className="text-[11.5px] text-gray-400 dark:text-gray-500">
+                {unread.length - 5} more in the case.
+              </p>
+            )}
+            {/* The wider evidence file can legitimately hold more than the
+                change feed shows. Naming the difference keeps both numbers
+                true instead of making one of them wrong. */}
+            {p.newSinceReview > unread.length && (
+              <p className="text-[11.5px] text-gray-400 dark:text-gray-500">
+                {p.newSinceReview} new items on the evidence file in total.
+              </p>
+            )}
           </div>
         }
       />

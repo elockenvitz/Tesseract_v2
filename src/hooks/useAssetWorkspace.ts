@@ -51,6 +51,21 @@ import {
   targetFreshness, scenarioFreshness,
   type TargetFreshness, type FreshnessTargetInput, type FreshnessOutcomeInput,
 } from '../lib/outcomes/target-freshness'
+/* WHICH number the header publishes, and what it means. Extracted and tested
+   in `lib/asset-workspace/published-target`, because the defect it fixes --
+   an arbitrary official case printed as "firm target" -- was a selection
+   rule, and a selection rule inside a queryFn cannot be tested. */
+import {
+  otherAuthorsOf,
+  selectPublishedTarget,
+  type OfficialTargetRow,
+  type TargetBasis,
+} from '../lib/asset-workspace/published-target'
+
+import type { CaseAuthority } from '../lib/valuation/case-resolution'
+
+export type { TargetBasis }
+export type { CaseAuthority }
 import {
   CORE_SECTIONS, type ThesisSection, type EvidenceItem,
 } from '../lib/desktop-research/model'
@@ -197,6 +212,59 @@ export interface AssetWorkspaceData {
   rungs: LadderCase[]
   target: number | null
   /**
+   * WHAT the number in `target` is, which is not always the same thing.
+   *
+   * Every asset in this book with an official target has several -- Bull,
+   * Base and Bear are each `is_official`. "Officially the firm's cases" is
+   * not "officially the firm's number", and publishing one of them as the
+   * firm target is how the header strip came to show $NVDA's bull case, 240,
+   * at "+94.1%", against a weighted value of 159.50.
+   *
+   * - probability_weighted: the cases carry weights summing to 100 and this
+   *   is their blend. The honest single number, and what a PM should size
+   *   against.
+   * - one_of_many: several official cases, not weighted, so there is no
+   *   blend to publish. `caseName` names the one on screen, so the strip can
+   *   say which rather than implying there is only one.
+   * - single: one official case. The old behaviour, now the narrow case it
+   *   always should have been.
+   *
+   * Null when there is no target at all.
+   *
+   * OPTIONAL on purpose. Nine test fixtures build an `AssetWorkspaceData` as
+   * an object literal, and a required field would make every one of them a
+   * type error -- nine files edited to add `targetBasis: null`, in a change
+   * about which number the header prints. The strip reads it as
+   * `ws?.targetBasis ?? null` and falls back to the old label, so an older
+   * fixture renders exactly as it did.
+   */
+  targetBasis?: TargetBasis | null
+  /**
+   * What the published number is entitled to be called, and how many people
+   * have published against the name.
+   *
+   * Optional for the same reason `targetBasis` is: this interface is consumed
+   * by nine literal fallbacks and a required field is nine edits in a change
+   * about something else. `AssetContextStrip` reads `?? null` and degrades to
+   * the lower authority, which is the safe direction.
+   */
+  targetAuthority?: CaseAuthority | null
+  targetAuthorCount?: number
+  /**
+   * The OTHER analysts on the record, by name, de-duplicated.
+   *
+   * Optional for the same reason `targetBasis` is. Empty where nobody else has
+   * published, and an entry may be `authorNameOf`'s sentinel where the author
+   * has left the organisation and their row is no longer readable.
+   */
+  targetOtherAuthors?: string[]
+  /**
+   * Scenario ids on which more than one analyst is marked official. Empty on
+   * a coherent asset. Non-empty means the reader is looking at a number
+   * chosen by precedence from contradictory data, and should be told so.
+   */
+  targetOfficialConflicts?: string[]
+  /**
    * Whether the number in `target` still stands, and as of when.
    *
    * From `price_target_outcomes` through the shared `targetFreshness` rule,
@@ -211,7 +279,8 @@ export interface AssetWorkspaceData {
 
 const EMPTY: AssetWorkspaceData = {
   sections: [], evidence: [], caseWrittenAt: null, coreSections: [],
-  history: [], spot: null, ladder: null, rungs: [], target: null, targetStanding: null,
+  history: [], spot: null, ladder: null, rungs: [], target: null, targetBasis: null,
+  targetStanding: null,
   positions: [], liveIdeas: [], decisions: [],
 }
 
@@ -314,7 +383,7 @@ export function useAssetWorkspace(
      */
     gcTime: ASSET_SURFACE_GC_TIME,
     queryFn: async () => {
-      const [contribs, notes, mine, targets, outcomes, ideas, decisions] = await Promise.all([
+      const [contribs, notes, mine, targets, outcomes, ideas, decisions, covering] = await Promise.all([
         supabase.from('asset_contributions')
           .select('section, content, supporting_detail, updated_at, users:created_by(first_name, last_name, email)')
           .eq('organization_id', currentOrgId!)
@@ -340,8 +409,24 @@ export function useAssetWorkspace(
              never named HERE, so every rung arrived `probability: null` and
              the Overview could only ever draw a bear and a bull. One column
              on a select this hook already issues: no new request, no
-             waterfall. See `lib/asset-workspace/valuation`. */
-          .select('id, asset_id, price, probability, is_official, created_at, updated_at, target_date, is_rolling, timeframe, timeframe_type, scenarios(name), assets(id, symbol, company_name)')
+             waterfall. See `lib/asset-workspace/valuation`.
+
+             `scenario_id` and `user_id` are what make the de-duplication in
+             `selectCurrentLadders` and `selectPublishedTarget` actually run.
+             Both key one rung per `scenario_id`; neither column was named
+             here, so every row fell back to `row:<id>` and keyed to itself --
+             the collapse was a no-op on this surface. $AMZN therefore drew
+             FOUR rungs for three cases, because a stale official Bear from
+             the PM's 2025 coverage sat beside the analyst's current one.
+             Without `user_id` the header also cannot say how many people have
+             published against the name. */
+          /* `users` is an EMBED on a select this hook already issues, so
+             naming the other analyst costs no extra request and no waterfall
+             -- the same shape #612 used to let ACT AI name a case's author.
+             The strip could previously only say "1 other analyst on record",
+             which tells a reader a disagreement exists and withholds who
+             holds it. See `authorNameOf` for the departed-member case. */
+          .select('id, asset_id, scenario_id, user_id, price, probability, is_official, created_at, updated_at, target_date, is_rolling, timeframe, timeframe_type, scenarios(name), assets(id, symbol, company_name), users:user_id(first_name, last_name, email)')
           .eq('organization_id', currentOrgId!)
           .eq('asset_id', assetId!),
         /*
@@ -385,6 +470,35 @@ export function useAssetWorkspace(
           .select('id, status, requested_action, reviewed_at, decision_note, portfolio_id, portfolios(name), trade_queue_items!inner(id, asset_id)')
           .eq('trade_queue_items.asset_id', assetId!)
           .order('created_at', { ascending: false }).limit(8),
+        /*
+         * WHO currently covers this asset.
+         *
+         * Needed to tell the current coverage analyst's cases from a previous
+         * coverer's, which is the distinction the whole valuation contract
+         * turns on. Without it, `resolveValuationCases` still picks the right
+         * rows -- precedence resolves to the most current author -- but it
+         * cannot say the set IS the current coverer's, and reports the lower
+         * `individual_analyst` authority rather than claiming the higher one
+         * on an assumption.
+         *
+         * One more request in a batch this hook already issues in parallel,
+         * so it adds a request and no waterfall.
+         *
+         * RLS: `coverage` SELECT is `organization_id = current_org_id()`, so
+         * the server already scopes these rows. The explicit filter is kept
+         * anyway -- unlike `price_target_outcomes` above, a zero-row result
+         * here is harmless: "nobody covers this" and "we cannot tell" both
+         * land on the lower `individual_analyst` authority, which weakens a
+         * label rather than blanking a number. So the org filter costs
+         * nothing and the read stays inside the tenant scan without an
+         * exemption.
+         */
+        supabase.from('coverage')
+          .select('user_id')
+          .eq('organization_id', currentOrgId!)
+          .eq('asset_id', assetId!)
+          .eq('is_active', true)
+          .limit(1),
       ])
 
       if (contribs.error) throw new Error(contribs.error.message)
@@ -425,8 +539,85 @@ export function useAssetWorkspace(
       const ladder = ladders.find(l => l.valid && l.cases.length >= 2)
       if (ladder) out.ladder = ladder
       out.rungs = ladders[0]?.cases ? [...ladders[0].cases] : []
-      const official = targetRows.find((t: any) => t.is_official && Number((t as any).price) > 0)
-      if (official) out.target = Number((official as any).price)
+      /*
+       * ── "Firm target" was an ARBITRARY CASE ────────────────────────────
+       *
+       * This used to be `targetRows.find(t => t.is_official)`. One row, taken
+       * from an unordered query, labelled "firm target" in the header strip
+       * with its implied upside beside it.
+       *
+       * Every asset the book carries a target for has MORE than one official
+       * row. Measured on staging, Brightwater: 22 assets with an official
+       * target, 22 of them with several, 20 of those fully weighted. Bull,
+       * Base and Bear are each `is_official` -- officially the firm's cases,
+       * not officially the firm's number.
+       *
+       * So the strip published whichever row Postgres happened to return
+       * first. On $NVDA that was the BULL case: 240, "+94.1%", "firm target",
+       * against a weighted value of 159.50 and a 123.62 price. Across the 20
+       * weighted assets the bull case sits an average of $129.75 above the
+       * weighted value. A PM reading the strip was reading the best case and
+       * being told it was the firm's.
+       *
+       * Now: where the cases carry weights that sum to 100, the number is the
+       * probability-weighted value, computed by the same rule ACT AI uses so
+       * the two surfaces cannot disagree. Where they do not, there is no
+       * blend to publish, and `targetBasis` says which case is on screen
+       * instead of implying there is only one.
+       *
+       * `official` still drives the freshness verdict: the horizon belongs to
+       * a case, not to a blend. Where the number IS a blend, the whole ladder
+       * is judged, and `scenarioFreshness` reports `mixed` rather than
+       * picking a winner when its rungs disagree.
+       */
+      /* A coverage read that FAILED is not "nobody covers this": it is "we do
+         not know". Both land on the same conservative authority, so the error
+         is not thrown -- a coverage outage must not blank the valuation. */
+      const coveringUserId = covering.error
+        ? null
+        : ((covering.data as Array<{ user_id?: string | null }> | null)?.[0]?.user_id ?? null)
+
+      const published = selectPublishedTarget(
+        targetRows as OfficialTargetRow[],
+        { coveringUserId },
+      )
+      out.target = published.value
+      out.targetBasis = published.basis
+      out.targetAuthority = published.authority
+      out.targetAuthorCount = published.authorCount
+      /*
+       * WHO else is on the record, not merely how many.
+       *
+       * Derived from `published.superseded`, which the contract preserves
+       * precisely so a conflicting or previous analyst can be surfaced rather
+       * than deleted to tidy the arithmetic. De-duplicated by name, because
+       * one analyst's superseded LADDER is three rows and naming them three
+       * times would overstate the disagreement.
+       *
+       * A departed author resolves to the prose sentinel from `authorNameOf`
+       * rather than an empty string or a user id -- the reader is told the
+       * name is not readable, which is true, instead of being shown a UUID.
+       */
+      out.targetOtherAuthors = otherAuthorsOf(published.superseded, coveringUserId)
+      /*
+       * Whether the data CONTRADICTS ITSELF about who holds a case, which is
+       * a different and worse fact than `targetOtherAuthors`.
+       *
+       * "Also on record: Dana" means a colleague published a view. This means
+       * two people are both flagged as the official holder of the SAME
+       * scenario and precedence quietly chose one. 7 such scenarios across 4
+       * assets on production, 2026-12-16.
+       *
+       * Surfaced rather than resolved, deliberately: the cause is a trigger
+       * that never clears `is_official` when coverage moves, and deciding
+       * what becomes of a previous coverer's row is a product question about
+       * the record (backlog J.2), not something a selector may decide.
+       */
+      out.targetOfficialConflicts = published.conflictingOfficialScenarioIds
+      /* Null where the number is a blend: a horizon belongs to a case, and
+         three cases with three dates have no single answer to "does this
+         still stand". The ladder is judged instead, just below. */
+      const official = published.freshnessRow
 
       /*
        * Does the number above still stand?

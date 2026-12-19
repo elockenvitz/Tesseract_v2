@@ -40,8 +40,6 @@
 import { clsx } from 'clsx'
 import { askAI } from '../../lib/engagement'
 import { workspaceAskDraft, type BriefingContext } from '../../lib/ai/briefing'
-import { scrollToSection } from '../../lib/asset-workspace/scroll-to-section'
-import { EXPOSURE_ANCHOR_ID } from '../../lib/asset-workspace/strip-targets'
 import type { AssetSubPage } from '../../lib/asset-workspace/modes'
 import type { WorkspaceEntryMode } from '../../lib/asset-workspace/entry'
 
@@ -108,7 +106,7 @@ interface Action {
 }
 
 export function WorkspaceActions({
-  mode, assetId, symbol, companyName, held, hasCase, hasProcess, onOpenSubPage, className,
+  mode, assetId, symbol, companyName, hasProcess, onOpenSubPage, className,
 }: WorkspaceActionsProps) {
   const ask = () => {
     const reason = ASK_REASON[mode]
@@ -134,22 +132,41 @@ export function WorkspaceActions({
     })
   }
 
-  const caseAction: Action = {
-    key: 'case',
-    /* The label states which of the two it is, because a reader who cannot
-       tell "read what we wrote" from "write something" will click neither. */
-    label: hasCase ? 'Review the case' : 'Start the case',
-    onClick: () => onOpenSubPage('research'),
-  }
-  const exposureAction: Action | null = held
-    ? {
-        key: 'exposure',
-        label: 'Where we are exposed',
-        /* Already on this surface, so this is a scroll rather than a
-           navigation. The anchor is the Exposure block's own. */
-        onClick: () => scrollToSection(EXPOSURE_ANCHOR_ID),
-      }
-    : null
+  /*
+   * ── Two actions retired, because their own sections already carry them ──
+   *
+   * The founder's report was "multiple disconnected navigation buttons": a
+   * row of destinations detached from the content each one concerns. The
+   * question asked of every button was whether the section it points at can
+   * carry it instead. For two of them the section ALREADY did, on the same
+   * screen, a few hundred pixels away.
+   *
+   * THE CASE. `Review the case` / `Start the case` went to `research`. The
+   * Our View block's own header action goes to `research` too -- rendered
+   * unconditionally, reading "Open Research" or "Update the case" when the
+   * case is stale, which is the better label because it names the job. That
+   * block is now ALWAYS on the page: it moved into the reading column of the
+   * detail grid, so it is no longer conditional on a lead composition. Two
+   * buttons, one destination, and the surviving one sits inside the thing it
+   * opens.
+   *
+   * THE EXPOSURE. `Where we are exposed` was never navigation -- its own
+   * comment said so, it was a scroll to an anchor on this same page. It
+   * earned its place when the exposure sat far below a full-width argument.
+   * It no longer does: the exposure is in the figures column BESIDE the
+   * case. A button that scrolls to something already level with it is not a
+   * destination, and `held` gated it anyway, so on an unheld name it was
+   * already absent.
+   *
+   * What is NOT retired, and why. `process` and `decision` are genuine
+   * cross-tab navigations to Work and Decisions. `WorkAtHand` and
+   * `DecisionAtHand` do each carry an equivalent button, but whether those
+   * blocks are on the page in every state that sets `hasProcess` or the
+   * decision mode is not something I could establish by reading, and losing
+   * the only route to a tab is worse than one surplus button. Checked rather
+   * than assumed, and left alone until it can be.
+   */
+  const exposureAction: Action | null = null
   const processAction: Action | null = hasProcess
     ? {
         key: 'process',
@@ -163,14 +180,13 @@ export function WorkspaceActions({
     if (mode === 'decision') {
       return [
         { key: 'decision', label: 'Open the recommendation', onClick: () => onOpenSubPage('decisions'), primary: true },
-        caseAction,
         ...(processAction ? [processAction] : []),
       ]
     }
     if (mode === 'work') {
-      return [...(processAction ? [processAction] : []), caseAction]
+      return [...(processAction ? [processAction] : [])]
     }
-    return [caseAction, ...(exposureAction ? [exposureAction] : []), ...(processAction ? [processAction] : [])]
+    return [...(exposureAction ? [exposureAction] : []), ...(processAction ? [processAction] : [])]
   })()
 
   return (

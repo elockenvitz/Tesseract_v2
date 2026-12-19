@@ -16,6 +16,35 @@ import {
   writeColumnContentSource,
   clearColumnContentSource,
 } from '../lib/lists/column-content-source-write'
+import { sectionReadKeys } from '../lib/research/contribution-sections'
+
+/*
+ * A column names a SECTION, and a section has had more than one name. Every
+ * read below matched `section` exactly, so a Lists column pointed at "where
+ * we differ" came back empty on the 14 of 22 staging assets whose prose is
+ * filed under the older `differentiated_view`. An empty cell in a table
+ * states that an analyst wrote nothing, which was not true.
+ *
+ * `sectionReadKeys` is the same alias table the Research tab and the
+ * Overview resolve through, canonical key first.
+ *
+ * One author can hold rows under both names. Picking by this order rather
+ * than by recency keeps the canonical row, and keeps it per AUTHOR, so one
+ * analyst's older prose can never displace another's current prose.
+ */
+const preferCanonical = <T extends { section?: string | null }>(rows: T[], keys: string[]): T[] => {
+  const best = new Map<string, T>()
+  for (const r of rows) {
+    const who = String((r as { created_by?: string }).created_by ?? '')
+    const held = best.get(who)
+    const rank = (x: T) => {
+      const i = keys.indexOf(String(x.section ?? ''))
+      return i === -1 ? keys.length : i
+    }
+    if (!held || rank(r) < rank(held)) best.set(who, r)
+  }
+  return [...best.values()]
+}
 
 export type ContentSourceType = 'default' | 'our_view' | 'individual' | 'combined'
 
@@ -199,32 +228,40 @@ export function useColumnContent(
 
       if (sourceType === 'individual' && sourceUserIds.length > 0) {
         // Fetch specific analyst's contribution
-        const { data: contribution, error } = await supabase
+        /* `.single()` would now be a 406 whenever this analyst holds a row
+           under both the current and the older name, which is the ordinary
+           shape on 8 of the 22 staging assets. Fetch both and choose. */
+        const keys = sectionReadKeys(columnId)
+        const { data: contributions, error } = await supabase
           .from('asset_contributions')
-          .select('content')
+          .select('content, section, created_by')
           .eq('asset_id', assetId)
-          .eq('section', columnId)
+          .in('section', keys)
           .eq('created_by', sourceUserIds[0])
-          .single()
 
         if (error && error.code !== 'PGRST116') throw error
-        return contribution?.content || null
+        return preferCanonical(contributions ?? [], keys)[0]?.content || null
       }
 
       if (sourceType === 'combined' && sourceUserIds.length > 0) {
         // For combined, we need to generate AI summary - return contributions for now
+        const keys = sectionReadKeys(columnId)
         const { data: contributions, error } = await supabase
           .from('asset_contributions')
-          .select('content, created_by')
+          .select('content, section, created_by')
           .eq('asset_id', assetId)
-          .eq('section', columnId)
+          .in('section', keys)
           .in('created_by', sourceUserIds)
 
         if (error) throw error
 
-        // Return combined content (could be AI-summarized in the future)
-        if (contributions && contributions.length > 0) {
-          return contributions.map(c => c.content).join('\n\n---\n\n')
+        /* One paragraph per analyst, as before. Without the collapse an
+           analyst holding both names would appear twice in the joined
+           text -- the superseded prose printed beside its replacement,
+           which is the defect this change exists to avoid. */
+        const chosen = preferCanonical(contributions ?? [], keys)
+        if (chosen.length > 0) {
+          return chosen.map(c => c.content).join('\n\n---\n\n')
         }
         return null
       }
@@ -261,7 +298,11 @@ export function useContributingAnalysts(assetId: string, columnId: string) {
           )
         `)
         .eq('asset_id', assetId)
-        .eq('section', columnId)
+        /* An analyst who wrote under the older name is still an analyst who
+           contributed to this section, and was being offered as though they
+           had written nothing. The Map below already dedupes, so a person
+           holding both names still appears once. */
+        .in('section', sectionReadKeys(columnId))
 
       if (error) throw error
 

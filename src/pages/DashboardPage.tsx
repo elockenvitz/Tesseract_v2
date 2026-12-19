@@ -1031,6 +1031,28 @@ export function DashboardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /*
+   * Listen for a request to open All Assets — the second entry point.
+   *
+   * All Assets is reachable from the global Assets tab group and, now, from
+   * the Lists organisation pane. Both must land on the SAME workspace: one
+   * canonical security universe, one tab identity.
+   *
+   * `handleTabChange('assets-list')` focuses the existing tab when it is
+   * open and creates the canonical one from `parentTypes` when it is not, so
+   * this adds no tab type, no grouping concept and no route. It is the same
+   * bridge as `open-portfolios-list` directly above, for the same reason:
+   * a local pane needs to reach a global workspace without owning one.
+   */
+  useEffect(() => {
+    const handleOpenAssetsList = () => {
+      handleTabChange('assets-list')
+    }
+    window.addEventListener('open-assets-list', handleOpenAssetsList as EventListener)
+    return () => window.removeEventListener('open-assets-list', handleOpenAssetsList as EventListener)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // Listen for custom event to open a shared simulation
   useEffect(() => {
     const handleOpenSharedSimulation = (event: CustomEvent) => {
@@ -1317,6 +1339,20 @@ export function DashboardPage() {
               if (t.type !== 'trade-queue' || !t.data?.openDecisionDrawer) return t
               const data = { ...t.data }
               delete data.openDecisionDrawer
+              return { ...t, data }
+            }))}
+            /* The flag `openIdeaDetail` already puts on this tab, now read on
+               desktop too. `MobilePipeline` above has honoured it since it was
+               added; the desktop board was still waiting for the companion
+               `openTradeIdeaModal` event, which arrives 50ms after the tab is
+               created and therefore before its listener exists. That is why
+               "Open the idea" on a pending decision landed on the board
+               rather than on the idea. */
+            openIdeaDetail={activeTab.data?.openIdeaDetail === true}
+            onIdeaDetailConsumed={() => setTabs(prev => prev.map(t => {
+              if (t.type !== 'trade-queue' || !t.data?.openIdeaDetail) return t
+              const data = { ...t.data }
+              delete data.openIdeaDetail
               return { ...t, data }
             }))}
           />

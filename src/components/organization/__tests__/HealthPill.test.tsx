@@ -67,3 +67,37 @@ describe('getHealthColorClass', () => {
     expect(getHealthColorClass(49)).toContain('red')
   })
 })
+
+/*
+ * ── The unscored state ────────────────────────────────────────────────────
+ *
+ * `overallHealth` is null when an organization has no governance structure.
+ * It used to be 100, so an empty org rendered a green "100%" telling the
+ * reader everything was in order. These assert the pill shows the absence
+ * instead, and in particular that it never shows a number or a health
+ * colour for null.
+ */
+describe('HealthPill with no score', () => {
+  it('says it is not set up rather than showing a percentage', () => {
+    render(<HealthPill score={null} />)
+    expect(screen.getByText('Not set up')).toBeInTheDocument()
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument()
+  })
+
+  it('never renders 100% for an unscored structure', () => {
+    render(<HealthPill score={null} showLabel showTooltip />)
+    expect(screen.queryByText('100%')).not.toBeInTheDocument()
+  })
+
+  it('uses a neutral colour, not the healthy green', () => {
+    const { container } = render(<HealthPill score={null} />)
+    const pill = container.firstElementChild as HTMLElement
+    expect(pill.className).not.toMatch(/emerald/)
+    expect(pill.className).toMatch(/gray/)
+  })
+
+  it('still renders a real score normally', () => {
+    render(<HealthPill score={72} />)
+    expect(screen.getByText(/72%/)).toBeInTheDocument()
+  })
+})

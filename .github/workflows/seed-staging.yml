@@ -1,0 +1,198 @@
+name: Seed STAGING demo data
+
+# Same shape, and the same reasoning, as deploy-staging-functions.yml: it
+# runs from the `staging` branch because `workflow_dispatch` is only
+# available for workflows already on the default branch, and the reviewed
+# route is still in review.
+#
+# It fires only when .github/seed-staging.request changes, so an ordinary
+# push to staging seeds nothing and every run is a diff.
+#
+# Staging only, structurally:
+#   - the ref is a literal here and asserted against the production ref
+#   - the script decodes the service-role key's `ref` claim and refuses if it
+#     is not this project, so a key in the wrong secret cannot seed the wrong
+#     database
+#   - it only runs on refs/heads/staging
+#
+# No credential is ever printed: see the header of scripts/staging/seed-staging.mjs.
+
+on:
+  push:
+    branches:
+      - staging
+    paths:
+      - .github/seed-staging.request
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    environment: staging
+    runs-on: ubuntu-latest
+    env:
+      STAGING_REF: pdajkwtrrjcqnjsyvyqt
+      PROD_REF: wfcebeagznzgeuyysbnt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse unless this is the staging branch and the staging ref
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/staging" ]; then
+            echo "::error::This workflow only runs on refs/heads/staging (got $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$STAGING_REF" = "$PROD_REF" ]; then
+            echo "::error::STAGING_REF equals the production ref. Refusing."
+            exit 1
+          fi
+          echo "Target project ref: $STAGING_REF (staging)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm install --legacy-peer-deps --no-audit --no-fund --no-progress
+
+      - name: Seed
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Body comes from the request file: everything after the comments.
+          SEED_BODY="$(grep -vE '^\s*(#|$)' .github/seed-staging.request | tr -d '\r' | tr -d '\n')"
+          if [ -z "$SEED_BODY" ]; then SEED_BODY='{}'; fi
+          echo "request body: $SEED_BODY"
+          SEED_BODY="$SEED_BODY" node scripts/staging/seed-staging.mjs
+
+      # The 45-day history. Runs AFTER the base seed and never creates the
+      # organisation, people or portfolio itself -- it resolves them and fails
+      # if they are absent, so the two scripts cannot disagree about who the
+      # team is. Every id it writes is derived from a fixed namespace, so a
+      # re-run upserts rather than duplicating and it cannot touch a row a
+      # real person created.
+      #
+      # A dry run first, every time. It asserts the chronology of all 31
+      # decision chains and the weight reconciliation against the live
+      # holdings snapshot before a single row is written, and a failure there
+      # means the narrative is wrong rather than the database.
+      # Prove the vocabulary check is not decoration BEFORE trusting the clean
+      # plan. A dry run does not write, so a CHECK constraint can never teach
+      # it anything -- without this step, "the plan passed" and "the plan
+      # checked nothing" look identical. This corrupts one value on purpose
+      # and fails the job if the check lets it through.
+      - name: Prove the vocabulary check catches a bad value
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VOCAB_INJECT: '1'
+        run: |
+          if node scripts/staging/seed-brightwater-history.mjs --dry-run; then
+            echo "::error::The vocabulary check passed a deliberately invalid value. The gate is vacuous."
+            exit 1
+          fi
+          echo "The vocabulary check refused the injected value, as it must."
+
+      - name: Plan the Brightwater 45-day history
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/seed-brightwater-history.mjs --dry-run
+
+      # Prove the two case-store gates are not decoration.
+      #
+      # These cannot be proven by a dry run, unlike the vocabulary check: they
+      # read what was WRITTEN, so with no write they read the existing correct
+      # state and pass for the wrong reason. The only honest proof is to
+      # commit the regression and watch them catch it.
+      #
+      # STORE_INJECT writes the cases to the LEGACY `price_targets` ladder --
+      # the exact defect that left 66 bull/base/bear cases invisible to every
+      # surface showing a case -- and skips the legacy cleanup, so both
+      # "every researched name has its cases in the store the product reads"
+      # and "the legacy price_targets ladder holds nothing for this org" must
+      # fail. The seeder exits non-zero when any check fails, so a SUCCESS
+      # here means a gate let the regression through.
+      #
+      # Safe to run against staging: the apply step immediately after writes
+      # the canonical store and removes the legacy rows, so the injected state
+      # does not outlive this job. Verified by the normal verification that
+      # follows it.
+      - name: Prove the case-store gates catch cases in the wrong table
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          STORE_INJECT: '1'
+        run: |
+          set +e
+          node scripts/staging/seed-brightwater-history.mjs --reset > inject.log 2>&1
+          status=$?
+          set -e
+          cat inject.log
+
+          if [ "$status" -eq 0 ]; then
+            echo "::error::Cases were written to the legacy ladder and the gates passed. They are vacuous."
+            exit 1
+          fi
+
+          # A non-zero exit is NOT proof on its own. The first version of this
+          # step accepted one, and the seeder had died on "ON CONFLICT DO
+          # UPDATE command cannot affect row a second time" -- a bug in the
+          # injection itself, before verification ran. The step reported the
+          # gates had refused the regression. They had never executed.
+          #
+          # So require the two gates to appear BY NAME as failures.
+          missing=0
+          grep -q "FAIL  every researched name has its cases in the store the product reads" inject.log \
+            || { echo "::error::The canonical-store gate did not report a failure."; missing=1; }
+          grep -q "FAIL  the legacy price_targets ladder holds nothing for this org" inject.log \
+            || { echo "::error::The legacy-ladder gate did not report a failure."; missing=1; }
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::The seeder exited non-zero for some OTHER reason. This proves nothing."
+            exit 1
+          fi
+          echo "Both case-store gates reported failure by name, as they must."
+
+      # --reset removes THIS SIMULATION'S OWN rows before rewriting them,
+      # addressed by derived id only. It is needed because authorship can
+      # change between versions: a row written by one seat cannot be updated
+      # by another, and RLS refuses the upsert rather than silently
+      # reassigning it. A row a real person created has a random id that no
+      # key maps onto, so it cannot be addressed by this at all.
+      - name: Apply the Brightwater 45-day history
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/seed-brightwater-history.mjs --reset
+
+      # The seeder asserts what it wrote. This asserts what the CAMERA will
+      # see, which is a different question: prices present for every symbol,
+      # the book's arithmetic closing, the AI cap at the approved figure, and
+      # no residue from a destructive acceptance run. Run after seeding so a
+      # seed that "succeeded" into a demo nobody can record still fails.
+      - name: Is staging camera-ready
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/recording-readiness.mjs
+
+      - name: Report what is now in the database
+        if: always()
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          # Reads back rather than trusting the seeder's exit code. Counts
+          # only -- no row contents, so nothing personal reaches the log.
+          # `trade_queue_items`, not `ideas`: there is no `ideas` relation on
+          # this database, and this loop printed nothing for it for weeks.
+          for t in organizations users portfolios assets trade_queue_items accepted_trades; do
+            n=$(curl -s --max-time 30 \
+              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Prefer: count=exact" \
+              -H "Range: 0-0" \
+              -o /dev/null -D - \
+              "https://$STAGING_REF.supabase.co/rest/v1/$t?select=id" \
+              | grep -i '^content-range' | tr -d '\r' | sed 's#.*/##' || true)
+            echo "  $t: ${n:-unknown}"
+          done

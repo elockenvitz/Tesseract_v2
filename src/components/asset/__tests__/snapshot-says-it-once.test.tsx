@@ -145,6 +145,9 @@ function withLadder() {
     ladder: {
       assetId: 'a-1', symbol: 'AMZN', companyName: null, updatedAt: WRITTEN,
       valid: true, reason: '',
+      // Single-author fixture: one analyst's framework, which is the only
+      // shape selectCurrentLadders can now produce.
+      authorId: null, otherAuthorIds: [], authorCount: 1, conflictingOfficial: false,
       cases,
     },
   }
@@ -300,7 +303,10 @@ describe('nothing the strip already states is restated', () => {
     renderSnapshot({ currentUserId: 'me' })
     const names = screen.getAllByTestId('valuation-rung')
       .map(n => n.getAttribute('data-scenario'))
-    expect(names).toEqual(['Bear', 'Base', 'Bull'])
+    /* Bull first. The ladder sorts by price DESCENDING so that the Overview
+       and the Research tab's price-target cards run the same direction --
+       the same three cases used to read upward here and downward there. */
+    expect(names).toEqual(['Bull', 'Base', 'Bear'])
   })
 
   it('leaves no empty rule across the block when there is no spread at all', () => {
@@ -376,8 +382,8 @@ describe('every book is stated the same way', () => {
        so the day can shift by one west of Greenwich. The YEAR is what
        distinguishes the two as-ofs and is immune to that. */
     const exposure = screen.getByTestId('snapshot-exposure')
-    expect(exposure).toHaveTextContent(/position as of .*2026/)
-    expect(exposure).not.toHaveTextContent(/position as of .*2025/)
+    expect(exposure).toHaveTextContent(/holdings as of .*2026/)
+    expect(exposure).not.toHaveTextContent(/holdings as of .*2025/)
   })
 })
 
@@ -709,5 +715,324 @@ describe('the stale case states its rule', () => {
       within(screen.getByTestId('snapshot-our-view'))
         .getByRole('button', { name: /Open Research/ }),
     ).toBeTruthy()
+  })
+})
+
+/**
+ * The figures sit BESIDE the argument, not below it.
+ *
+ * ── What was wrong ───────────────────────────────────────────────────────
+ *
+ * `ourView` rendered full-width directly above the detail grid, so the
+ * exposure and the valuation -- the only hard figures on the page -- were
+ * pushed below an argument that runs several hundred words per section. On
+ * the surface whose job is to answer "how are we positioned" quickly, that
+ * answer took a long scroll. It also left the row below lopsided, a short
+ * "Work in progress" card beside a tall "Exposure & valuation" one, and it
+ * forced the argument's internal three-track split, which orphaned its
+ * fourth section.
+ *
+ * ── Why this asserts the DOM relationship, not a class name ──────────────
+ *
+ * jsdom does no layout, so there is no rendered geometry to measure and a
+ * `toHaveClass('xl:grid-cols-...')` check would only restate the source. The
+ * structural claim is testable without layout: the case and the figures must
+ * live in two DIFFERENT children of ONE common parent -- which is what "two
+ * columns, side by side" means in the DOM, whatever the class is called.
+ *
+ * The assertion that carries it is `children.length === 2`. If `ourView`
+ * went back to being a full-width sibling, the nearest common ancestor
+ * becomes the snapshot root, whose children are the lead row, the action
+ * row, the case, the grid and the briefing -- five, not two.
+ */
+describe('Overview column composition', () => {
+  it('puts the case and the figures in two columns of one grid', () => {
+    /* `withLadder` replaces `data` wholesale, so the case has to be layered
+       ON TOP of it -- called the other way round it drops `caseWrittenAt`
+       and the whole Our View block never renders, which is the vacuity this
+       fixture pair has caught before. Both blocks must be on screen for the
+       question "are they side by side" to mean anything. */
+    withLadder()
+    const ladderData = data
+    oneAuthorCase()
+    data = { ...ladderData, ...data }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const caseEl = screen.getByTestId('our-view-business')
+    const figures = screen.getByTestId('snapshot-exposure')
+
+    const caseAncestors = new Set<Element>()
+    for (let e: Element | null = caseEl; e; e = e.parentElement) caseAncestors.add(e)
+
+    let common: Element | null = figures
+    while (common && !caseAncestors.has(common)) common = common.parentElement
+    expect(common, 'the case and the figures must share an ancestor').toBeTruthy()
+
+    const tracks = Array.from(common!.children)
+    const caseTrack = tracks.find(t => t.contains(caseEl))
+    const figuresTrack = tracks.find(t => t.contains(figures))
+
+    expect(caseTrack, 'the case must sit in a track of the shared grid').toBeTruthy()
+    expect(figuresTrack, 'the figures must sit in a track of the shared grid').toBeTruthy()
+    expect(
+      caseTrack === figuresTrack,
+      'the case and the figures must be in DIFFERENT tracks, not stacked in one',
+    ).toBe(false)
+    expect(
+      tracks.length,
+      'their shared parent must be the two-track grid, not the snapshot root',
+    ).toBe(2)
+  })
+
+  it('reads the argument in two tracks, so four sections do not orphan one', () => {
+    /*
+     * `argumentSections` is at least the three CORE_SECTIONS, and the
+     * business model renders beside them, so the count is never below four.
+     * Four across three tracks is a full row and a lone card; four across
+     * two is a 2x2. Asserted on the section COUNT, because that is the fact
+     * the track count has to be chosen against.
+     */
+    oneAuthorCase()
+    renderSnapshot({ currentUserId: 'me' })
+
+    const sections = [
+      screen.getByTestId('our-view-business'),
+      ...screen.getAllByTestId(/^our-view-section-/),
+    ]
+    expect(
+      sections.length,
+      'the case always renders at least four sections',
+    ).toBeGreaterThanOrEqual(4)
+  })
+
+  it('keeps the decision history with the case, not with the figures', () => {
+    /*
+     * Measured in a browser, not inferred: with the history in the figures
+     * column the two tracks ran 576px and 895px on NVDA, 478px and 841px on
+     * MSFT -- 319px and 363px of white space beside content. Moving it to
+     * the reads column took those to 105px and 61px and shortened the page
+     * by 107px and 151px.
+     *
+     * jsdom does no layout, so this CANNOT assert the heights that justify
+     * the change. It asserts the arrangement that produced them, which is
+     * the part a future edit would undo. Asserted as "same track as the
+     * case" rather than by class name, because a track is a DOM
+     * relationship and a class string is only a restatement of the source.
+     */
+    withLadder()
+    const ladderData = data
+    oneAuthorCase()
+    data = { ...ladderData, ...data }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const history = screen.queryByTestId('snapshot-decision-history')
+    if (!history) return // this fixture owes no decision history
+
+    const caseEl = screen.getByTestId('our-view-business')
+    const figures = screen.getByTestId('snapshot-exposure')
+
+    const caseAncestors = new Set<Element>()
+    for (let e: Element | null = caseEl; e; e = e.parentElement) caseAncestors.add(e)
+    let common: Element | null = figures
+    while (common && !caseAncestors.has(common)) common = common.parentElement
+
+    const tracks = Array.from(common!.children)
+    const caseTrack = tracks.find(t => t.contains(caseEl))
+    const figuresTrack = tracks.find(t => t.contains(figures))
+
+    expect(
+      caseTrack?.contains(history),
+      'the decision history belongs in the reading column, beside the case',
+    ).toBe(true)
+    expect(
+      figuresTrack?.contains(history),
+      'the decision history must NOT be stacked under the valuation ladder',
+    ).toBe(false)
+  })
+})
+
+describe('research stored under an older section name', () => {
+  /*
+   * On staging, 14 of 22 assets read "Nobody has written where we differ"
+   * over paragraphs sitting in the very query result the page had already
+   * fetched, under `differentiated_view` and `risks` -- older names for
+   * `where_different` and `risks_to_thesis`.
+   *
+   * The equivalence is taken from the seeder that wrote those rows, not from
+   * the names looking alike: it fills `differentiated_view` from
+   * `r.differentiated` and titles that same string "where we differ from
+   * consensus". `valuation` is deliberately NOT equivalent to anything here
+   * -- it restates the ladder, which has its own card.
+   */
+  const row = (section: string, content: string, authorName: string) =>
+    ({ section, content, supportingDetail: null, updatedAt: WRITTEN, authorName })
+
+  it('shows the older prose when it is the only prose', () => {
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('differentiated_view', 'CONSENSUS IS WRONG ABOUT CLOUD.', 'Eric'),
+        row('risks', 'THE REMEDIES RULING.', 'Eric'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const differ = screen.getByTestId('our-view-section-where_different')
+    expect(
+      differ.textContent,
+      'prose under the older key must be readable, not reported as absent',
+    ).toContain('CONSENSUS IS WRONG ABOUT CLOUD.')
+    expect(differ.textContent).not.toMatch(/Nobody has written/i)
+
+    expect(
+      screen.getByTestId('our-view-section-risks_to_thesis').textContent,
+    ).toContain('THE REMEDIES RULING.')
+  })
+
+  it('does not print the older prose beside its replacement', () => {
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('where_different', 'THE CURRENT VIEW.', 'Eric'),
+        row('differentiated_view', 'THE SUPERSEDED VIEW.', 'Eric'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const differ = screen.getByTestId('our-view-section-where_different')
+    expect(differ.textContent).toContain('THE CURRENT VIEW.')
+    expect(
+      differ.textContent,
+      'one author with both keys keeps the canonical one only',
+    ).not.toContain('THE SUPERSEDED VIEW.')
+  })
+
+  it('keeps two analysts who happened to use different names', () => {
+    /* The resolution is per author. Collapsing to one row per SECTION would
+       silently drop a second analyst's view, which is a different and worse
+       defect than the one being fixed. */
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('where_different', 'ERIC CURRENT.', 'Eric'),
+        row('differentiated_view', 'DANA OLDER KEY.', 'Dana'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+
+    const differ = screen.getByTestId('our-view-section-where_different')
+    expect(differ.textContent).toContain('ERIC CURRENT.')
+    expect(
+      differ.textContent,
+      "a second analyst's paragraph must survive, whichever key it is under",
+    ).toContain('DANA OLDER KEY.')
+  })
+
+  it('does not pull the valuation prose into the written case', () => {
+    /* `valuation` is a prose restatement of the ladder, and the ladder has
+       its own card on this page. Aliasing it in would print it twice. */
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis'],
+      sections: [
+        row('thesis', 'The thesis itself.', 'Eric'),
+        row('valuation', 'BULL 430 BASE 355 BEAR 240.', 'Eric'),
+      ],
+    }
+    renderSnapshot({ currentUserId: 'me' })
+    expect(
+      screen.getByTestId('snapshot-our-view').textContent,
+      'the ladder is a card, not a paragraph of the case',
+    ).not.toContain('BULL 430 BASE 355 BEAR 240.')
+  })
+})
+
+/**
+ * A link that offers to write must land somewhere you can write.
+ *
+ * The research surface remembers which perspective you last read for an
+ * asset. That is right for reading and wrong for these two controls: a
+ * reader who once opened the firm's aggregated view was sent back to it by a
+ * link whose own words are "Nobody has written what this company does", and
+ * the firm view is read-only. The page restated the absence and offered no
+ * way to end it.
+ *
+ * Asserted at the seam -- what the component ASKS FOR -- rather than by
+ * driving the research surface, because the destination is the contract and
+ * the research surface's own landing rules have their own tests.
+ */
+describe('a control that offers to write asks to compose', () => {
+  /* `data` is the module fixture the useAssetWorkspace mock returns, not a
+     prop: passing it to renderSnapshot does nothing. */
+  const withoutBusinessModel = () => {
+    data = {
+      ...BASE,
+      caseWrittenAt: WRITTEN,
+      coreSections: ['thesis', 'business_model'],
+      sections: [
+        {
+          section: 'thesis', content: 'Jeff Bezos has a sick yacht.',
+          supportingDetail: null, updatedAt: WRITTEN, authorName: 'Eric',
+        },
+      ],
+    }
+  }
+
+  it('sends the business-model prompt to the reader\'s own research', () => {
+    withoutBusinessModel()
+    const calls: Array<[string, string | undefined]> = []
+    renderSnapshot({ onOpenSubPage: (page, intent) => calls.push([page, intent]) })
+
+    const link = screen.getByRole('button', {
+      name: /nobody has written what this company does/i,
+    })
+    link.click()
+
+    expect(calls, 'the prompt must navigate at all').toHaveLength(1)
+    expect(
+      calls[0],
+      'a link that says nobody has written this must land where you can write it',
+    ).toEqual(['research', 'compose'])
+  })
+
+  it('sends the empty-case prompt to the reader\'s own research', () => {
+    data = { ...BASE }
+    const calls: Array<[string, string | undefined]> = []
+    renderSnapshot({ onOpenSubPage: (page, intent) => calls.push([page, intent]) })
+
+    const link = screen.queryByRole('button', { name: /write the investment case/i })
+    /* If the fixture ever stops producing the empty case this test would
+       pass by not running, so the control's presence is asserted first. */
+    expect(link, 'the empty-case prompt must be on screen for this test to mean anything').toBeTruthy()
+    link!.click()
+
+    expect(calls[0]).toEqual(['research', 'compose'])
+  })
+
+  it('does not put a compose intent on a plain read link', () => {
+    /* `Open Research` is a reading destination and must keep honouring the
+       perspective the reader last chose. If every link asked to compose, the
+       intent would carry no information. */
+    /* The empty case, where the read link and the write link sit side by
+       side: the sharpest place to show the intent distinguishes them. */
+    data = { ...BASE }
+    const calls: Array<[string, string | undefined]> = []
+    renderSnapshot({ onOpenSubPage: (page, intent) => calls.push([page, intent]) })
+
+    const read = screen.getAllByRole('button', { name: /^open research/i })[0]
+    expect(read, 'a read link must exist for this test to mean anything').toBeTruthy()
+    read.click()
+
+    expect(calls[0]?.[1], 'a read link must not claim a write intent').toBeUndefined()
   })
 })

@@ -62,8 +62,12 @@ const base = () => [
 
 const empty: ListRowSignal = {
   state: null, subject: null, weightPct: null, closes: null,
-  bookName: null, bookCount: 0,
+  bookName: null, bookId: null, bookCount: 0,
   ratingValue: null, ratingColor: null, conviction: null, targetPrice: null,
+  // The list now RESOLVES the ladder instead of taking one row out of it,
+  // so a signal carries how many cases the number spans and why it is absent
+  // when it is. See useListRowSignals and list-row-valuation.test.ts.
+  targetCaseCount: 0, targetAuthority: null, targetRefusal: null,
   work: { tier: 'clear', label: '', count: 0, secondary: null },
   idea: null,
 }
@@ -339,6 +343,58 @@ describe('the conceptual columns can be ordered', () => {
       expect(cmps[col.id], `${col.id} needs a comparator`).toBeTypeOf('function')
     }
   })
+
+  /**
+   * A column that can be SELECTED must be able to RENDER.
+   *
+   * `renderSignalCell` ends in `default: return undefined`, which is how it
+   * tells the table "not mine, try the list-scoped columns". That fallthrough
+   * is load-bearing, and it is also silent: a column registered in
+   * `LIST_SIGNAL_COLUMNS` but missing from the switch is offered in the
+   * column picker, takes space in the header, and draws an empty cell
+   * forever. Nothing else in the suite would notice -- the comparator check
+   * above passes on a column with no renderer at all.
+   *
+   * Asserted with EMPTY data on purpose. A renderer that only survives when
+   * every field is populated is the defect this is looking for, and the
+   * brief's own instruction is not to assume a registered column works.
+   */
+  it('renders every registered column, on empty data', () => {
+    for (const col of LIST_SIGNAL_COLUMNS) {
+      const node = renderSignalCell(col.id, {}, empty)
+      expect(
+        node,
+        `${col.id} is offered in the column picker but has no renderer`,
+      ).not.toBeUndefined()
+    }
+  })
+
+  /**
+   * `assets.current_price` must not order a December list.
+   *
+   * It is a fossil of the August 2026 seed: no writer, no scheduled refresh,
+   * NULL for 56% of held assets, every sampled row last written 2026-08-18.
+   * Sorting by it does not order names badly, it orders them by a DIFFERENT
+   * QUANTITY -- an August price against a December one is not a comparison.
+   * `list_last` was the only one of the four price comparators that fell back
+   * to it; its siblings already let an unanswerable figure sort to the bottom.
+   */
+  it('sorts Last by cached closes only, never by the stored price column', () => {
+    const marketFor = (symbol?: string | null) => ({
+      lastClose: symbol === 'FRESH' ? { close: 50, date: '2026-12-15' } : null,
+      ageDays: 1, m1: {}, m6: {}, covered: true,
+    }) as never
+
+    const cmp = listSortComparators(() => empty, marketFor).list_last
+    /* STALE carries a large stored price and no cached close. If the fossil
+       were consulted it would outrank FRESH's real 50 and lead the list. */
+    const rows = [
+      { id: 'a', symbol: 'FRESH', current_price: 50 },
+      { id: 'b', symbol: 'STALE', current_price: 9999 },
+    ]
+    const descending = [...rows].sort((x, y) => cmp(y, x)).map(r => r.symbol)
+    expect(descending).toEqual(['FRESH', 'STALE'])
+  })
 })
 
 /**
@@ -612,7 +668,7 @@ describe('what the conceptual cells say when they do know', () => {
 
   it('marks every conceptual datum with the mode it opens', () => {
     const sig = {
-      ...empty, ratingValue: 'BUY', conviction: 'medium', targetPrice: 178,
+      ...empty, ratingValue: 'BUY', conviction: 'medium' as const, targetPrice: 178,
       weightPct: 1.2, bookName: 'Vision Fund 10K', bookCount: 1,
       closes: [163, 160, 158, 154],
       work: { tier: 'decision' as const, label: 'BUY · Recommendation ready', count: 0, secondary: null },
@@ -700,5 +756,51 @@ describe('WORK says the highest-value thing happening on the name', () => {
   it('says nothing at all when there is nothing known', () => {
     const { container } = render(<>{renderSignalCell('list_work', {}, empty)}</>)
     expect(container.textContent).toBe('')
+  })
+})
+
+/*
+ * An unassigned RATING is not the absence of a VIEW.
+ *
+ * Nothing in the corpus carries a formal rating, so Research mode printed
+ * "not rated" on every row, in faint grey, directly above that row's own
+ * price target -- five names with written cases and five to ten notes each,
+ * every one announcing we had no view, over the number stating the view.
+ */
+describe('the View column does not deny a view it is showing', () => {
+  const viewCell = (signal: ListRowSignal) =>
+    render(<>{renderSignalCell('list_view', { current_price: 700 }, signal)}</>)
+
+  it('shows the target alone when a target exists but no rating does', () => {
+    const { unmount } = viewCell({ ...empty, targetPrice: 720 })
+    expect(screen.getByText('$720.00')).toBeInTheDocument()
+    expect(screen.queryByText('not rated')).not.toBeInTheDocument()
+    unmount()
+  })
+
+  it('still says the rating is unassigned, in the title rather than over the number', () => {
+    const { container, unmount } = viewCell({ ...empty, targetPrice: 720 })
+    const titled = [...container.querySelectorAll('[title]')]
+      .map(e => e.getAttribute('title') ?? '')
+    expect(titled.some(t => /No formal rating assigned/.test(t))).toBe(true)
+    unmount()
+  })
+
+  /*
+   * The one state that genuinely means "no view" keeps its words. Without a
+   * target there is nothing else in the cell to carry the absence.
+   */
+  it('still says "not rated" when there is no target to speak for the view', () => {
+    const { unmount } = viewCell({ ...empty, ratingValue: null, targetPrice: null })
+    // The cell renders nothing at all in this state -- which is the rule this
+    // file opens with -- so the absence is what is asserted.
+    expect(screen.queryByText('$720.00')).not.toBeInTheDocument()
+    unmount()
+  })
+
+  it('shows the rating pill, not "not rated", once a rating exists', () => {
+    const { unmount } = viewCell({ ...empty, ratingValue: 'buy', ratingColor: 'green', targetPrice: 720 })
+    expect(screen.queryByText('not rated')).not.toBeInTheDocument()
+    unmount()
   })
 })

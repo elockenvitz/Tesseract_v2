@@ -77,6 +77,50 @@ export interface ListPermissions {
   listType: 'mutual' | 'collaborative'
 }
 
+/**
+ * The canonical security universe: readable by anyone signed in, writable
+ * by no one.
+ *
+ * All Assets behaves like a system-managed list and shares the Lists
+ * surface, so it needs a `ListPermissions` to hand that surface. It is not
+ * a row in `asset_lists` and must never become one: there is no membership
+ * to add to or remove from, no settings to edit, no collaborators and
+ * nothing to delete. Every write verb is false, and `canRemoveItem` is
+ * false for every item rather than for some — a security cannot be taken
+ * out of the universe, only out of a list built from it.
+ *
+ * `canView` is true because this is reference data every member can read.
+ * That is a statement about the UI surface only; row visibility is still
+ * whatever the `assets` table's own policy allows.
+ */
+export const SYSTEM_UNIVERSE_ACCESS: ListPermissions = {
+  canView: true,
+  canWrite: false,
+  isOwner: false,
+  isCollaborator: false,
+  canEditListSettings: false,
+  canDeleteList: false,
+  canManageCollaborators: false,
+  canChangeListType: false,
+  canAddAnyItem: false,
+  canRemoveAnyItem: false,
+  canAddToOwnSection: false,
+  canRemoveFromOwnSection: false,
+  canSuggestChanges: false,
+  canRemoveItem: () => false,
+  canEditItemNotes: () => false,
+  listType: 'mutual',
+}
+
+/**
+ * The id the universe surface persists its working context under.
+ *
+ * Not a UUID, deliberately: it can never collide with a real
+ * `asset_lists.id`, so a mutation that mistakes the universe for a list
+ * fails to find a row rather than writing to someone's list.
+ */
+export const ALL_ASSETS_SURFACE_ID = 'system:all-assets'
+
 /** Nothing is permitted. The answer for an absent list or an absent reader. */
 export const NO_LIST_ACCESS: ListPermissions = {
   canView: false,

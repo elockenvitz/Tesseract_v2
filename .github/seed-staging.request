@@ -1,0 +1,144 @@
+# Body posted to seed-pilot-data. One JSON object, comments ignored.
+#
+# organization_id and portfolio_id are supplied by the script.
+#
+# 2026-12-13 run 20 (288acb6d): two changes land with this run.
+#   1. ACT AI is entitled for the demo org at the approved $2 / 40 requests.
+#      The readback fails the run if the cap comes back wider, if the demo
+#      org is not enabled, or if any OTHER org became entitled.
+#   2. yahoo-chart-proxy now maps BRK.B -> BRK-B when it builds the upstream
+#      URL, so the price warm-up should report 38/38 symbols covered rather
+#      than 37/38. The proxy was deployed first (run 49118410247).
+# The run now ends with recording-readiness.mjs, which asserts what the
+# camera will see rather than what the seeder wrote.
+#
+# 2026-12-13 run 21 (190daf2f): run 20 did everything right and then failed
+# its own readiness gate on `ideas: 0 rows`. There is no `ideas` relation on
+# this database -- the trade ideas are `trade_queue_items`. The read came
+# back 0 with no error, so only the minimum-count assertion caught it. Run
+# 20's substance stands: BRK.B is covered (38/38 symbols) and ACT AI is
+# entitled at $2 / 40. This run re-checks readiness with the right names.
+{}
+
+# 2026-12-13 run 22: writes the investment case (8 names x 3 sections)
+# and shares the seeded research notes. The readiness gate just proved
+# both assertions fail without this step.
+
+
+# 2026-12-13 run 23: corpus written through an analyst session.
+
+
+# 2026-12-13 run 24: corpus step moved after seed-pilot-data.
+
+
+# 2026-12-13 run 25: populates the organization hierarchy (6 nodes, 10
+# node members, 2 legacy team rows, portfolio link, 38 coverage rows
+# attached) and repairs the member with no display name.
+
+
+# 2026-12-13 run 26: restores the founder's profile to his own name and
+# removes the seeder's ability to rename any real account.
+# 2026-12-14 run 27: adds the Brightwater 45-day historical simulation as
+# two new steps after the base seed -- a dry run that asserts the
+# chronology of all 31 decision chains and the weight reconciliation
+# against the live holdings snapshot, then the apply. The base seed is
+# unchanged; the history attaches to the people and the portfolio it
+# creates rather than creating its own.
+# 2026-12-14 run 28: re-run after the first attempt failed in the dry run.
+# makeOrgGuard takes {id, slug} objects because it re-checks the slug
+# against the frozen allowlist itself; it was handed a bare id, resolved
+# nothing and refused to construct. Correct failure, caught before any
+# write. Fixed in cff90ba5.
+
+# 2026-12-14 run 29: re-run after paging the price history. The 1000-row
+# PostgREST default had truncated the 19,038-row cache to its oldest
+# slice, so the first trade price lookup failed on a covered date.
+# 2026-12-14 run 30: the history now writes as each authors own seat.
+# service_role carries no auth.uid(), so every set_*_org_id trigger
+# refused the insert outright. Authenticated sessions mean RLS is
+# enforced rather than bypassed and authorship is server-set.
+# 2026-12-14 run 31: asset_lists rows were missing their seat tag; the
+# writer refused them rather than falling back to a server identity.
+# 2026-12-14 run 32: apply now passes --reset. Residue from the earlier
+# service_role runs had the wrong authorship, so RLS refused the upsert
+# UPDATE path for a seat that did not own those rows.
+# 2026-12-14 run 33: adds a column-vocabulary check to the plan, with an
+# injected bad value proving it is not vacuous, plus three real fixes:
+# visibility, thesis direction/conviction and coverage change_type.
+# 2026-12-14 run 34: three tables now upsert on their natural key. The
+# base seeder had already written rows satisfying those unique indexes
+# under different ids, so conflicting on id was refused.
+# 2026-12-14 run 35: asset_contributions and price_targets no longer send
+# id on their natural-key upsert; rewriting the id broke the history FK.
+# 2026-12-14 run 36: numeric-column checking added to the plan.
+# trade_queue_items.conviction is TEXT and .priority is INTEGER; the
+# banded label had been going into the integer column.
+# 2026-12-14 run 37: sharing_visibility is private|team|public, and a
+# withdrawal no longer records an outcome; the stage constraint says a
+# withdrawn idea has no ruling to report.
+# 2026-12-14 run 38: the request-to-trade back-reference is now written
+# after the trades exist. The FK is circular in both directions.
+# 2026-12-14 run 39: accepted_trades has no organization_id column; the
+# tenant declaration is checked against the allowlist then dropped.
+# 2026-12-14 run 40: verifier fixed. It was filtering accepted_trades on
+# a column that does not exist, swallowing the error, and reporting four
+# relationship checks as PASS over an empty array.
+# 2026-12-14 run 41: --reset no longer touches asset_lists or its items.
+# The cascade fired the item activity trigger against a vanishing list.
+# 2026-12-14 run 42: the authorising-record check now recognises a Trade
+# Lab promotion as a second legitimate path, with a narrower check kept
+# for inbox-sourced trades so nothing is quietly excused.
+# 2026-12-14 run 43: adds a per-seat visibility read. service_role
+# bypasses RLS, so existing rows and visible rows are different claims.
+# 2026-12-14 run 44: trade_queue_items.origin_metadata now carries the
+# illustrative marker. It was {} on all 36 rows while every other table
+# carried it, and a check now fails the run if a seeded idea is unmarked.
+# 2026-12-14 run 45: processes populated (13 stages, 36 requirements, 19
+# instances), research expanded to 22 names, legacy pipeline stages mapped
+# to the canonical four, Trade Lab residue removed.
+# 2026-12-14 run 46: takeaway_updated_at moved to the asset-only branch.
+# 2026-12-14 run 47: workflows excluded from --reset; its children hold
+# foreign keys into it and reset runs in write order.
+# 2026-12-14 run 48: process templates and runs written as service_role.
+# The base seeder owns the template shells, so the CIO could not update
+# them and RLS refused the upserts UPDATE path.
+# 2026-12-14 run 49: look-ahead check compares dates not timestamps; the
+# process checks scope by run id; the cost/mark divergence is reported
+# without asserting a cause it cannot know.
+# 2026-12-14 run 50: retire duplicate template shells (25 accumulated
+# where 5 were wanted) after proving each is empty.
+# 2026-12-14 run 51: prompt assignee tags written; the base seeders five
+# legacy-stage ideas normalised; checks rescoped to the org.
+# 2026-12-14 run 52: prompt checks scoped by the derived id.
+# 2026-12-14 run 53: FIRST run against the converging seed-pilot-data
+# (ezbr_sha256 93739213...). The churn gate fails here if the deploy did
+# not take: it asserts the base seed wrote zero actorless coverage rows.
+# 2026-12-14 run 54: against the redeployed converging seed-pilot-data.
+# 2026-12-14 run 55: against the redeployed converging seed-pilot-data.
+# 2026-12-14 run 56: the convergence proof. Run 55 wrote 38 dates_changed
+# rows because start_date moved off the clock ONCE. If the fix holds, this
+# run writes zero and the churn gate passes.
+# 2026-12-14 run 57: the NFLX corpus correction. The split claim was false
+# and is replaced by the checked conclusion; a gate now fails any seeded
+# corporate-action claim the price series does not support.
+# 2026-12-14 run 58: completed_day on the closed split-hypothesis project.
+# 2026-12-14 run 59: asset_lists upserts on the primary key.
+# 2026-12-14 run 60: the cases move to analyst_price_targets, the store the
+# product actually reads. The legacy price_targets rows for this org are
+# removed rather than left as a second disagreeing source. Two new gates:
+# every researched name has three cases in the canonical store, and the
+# legacy ladder holds nothing. The split gate no longer claims a symbol has
+# no split -- an adjusted series cannot answer that -- and a new gate asserts
+# the sound invariant instead: every cost basis is a close from the same
+# series as the mark.
+# 2026-12-14 run 61: prove the two case-store gates are not decoration. A new
+# step writes the cases to the LEGACY ladder on purpose (STORE_INJECT=1) and
+# fails the job if the seeder succeeds. A dry run cannot prove these two --
+# they read what was written, so with no write they pass for the wrong
+# reason. The apply step immediately after heals the injected state.
+# 2026-12-14 run 62: the run 61 gate proof was FALSE. The seeder exited
+# non-zero on an ON CONFLICT error inside the injection itself, before
+# verification ran, and the step read any non-zero exit as the gates working.
+# The step now requires both gates to appear BY NAME as failures, and the
+# injection clears this simulation's canonical rows (derived ids only, so
+# Thompson's two preserved rows survive) to reproduce the whole regression.

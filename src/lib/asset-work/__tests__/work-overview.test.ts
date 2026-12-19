@@ -112,3 +112,67 @@ describe('progressOf', () => {
       .toEqual({ label: '2 of 5', fraction: 0.4 })
   })
 })
+
+/**
+ * NVDA's Work tab said "2 of 9 requirements done · 7 open" while the Overview
+ * said "2 of 3 requirements complete, 1 still owed" about the same run.
+ *
+ * Both were computed correctly and neither was reporting the same thing. The
+ * cycle has nine template requirements across three stages; the asset has
+ * three rows, all in the stage the process is on, two of them done. Six of
+ * the "open" seven belonged to stages not yet reached -- no row, no owner,
+ * nothing to do about them.
+ */
+describe('open means open where the reader can act', () => {
+  const run = (over: Partial<OverviewRunInput> = {}): OverviewRunInput => ({
+    workflowId: 'wf-1',
+    name: 'Pre-earnings review',
+    cycle: 'Q4 2026',
+    currentStageId: 'pe-restate',
+    currentStageLabel: 'Restate the case',
+    isStarted: true,
+    isCompleted: false,
+    requirementsTotal: 9,
+    requirementsDone: 2,
+    nextRequirementId: null,
+    nextRequirementText: null,
+    assigneeName: null,
+    dueDate: null,
+    updatedAt: null,
+    ...over,
+  })
+
+  it('counts the current stage, not the stages not yet reached', () => {
+    const { runs } = buildWorkOverview([run({ openNow: 1 })], {
+      lastOpenedWorkflowId: 'wf-1', hasIdeas: false, hasInvestigations: false,
+    })
+    expect(
+      runs[0].outstanding,
+      'NVDA has one requirement a reader can act on, not seven',
+    ).toBe(1)
+  })
+
+  it('still reports the whole cycle as the total, which is true', () => {
+    const { runs } = buildWorkOverview([run({ openNow: 1 })], {
+      lastOpenedWorkflowId: 'wf-1', hasIdeas: false, hasInvestigations: false,
+    })
+    expect(runs[0].requirementsTotal).toBe(9)
+    expect(runs[0].requirementsDone).toBe(2)
+  })
+
+  it('falls back to the cycle-wide figure when the caller cannot say', () => {
+    /* A caller that has not worked out its stage must behave as it always
+       did, not report zero open and look finished. */
+    const { runs } = buildWorkOverview([run()], {
+      lastOpenedWorkflowId: 'wf-1', hasIdeas: false, hasInvestigations: false,
+    })
+    expect(runs[0].outstanding).toBe(7)
+  })
+
+  it('does not go negative when more is done than the stage defines', () => {
+    const { runs } = buildWorkOverview([run({ openNow: 0 })], {
+      lastOpenedWorkflowId: 'wf-1', hasIdeas: false, hasInvestigations: false,
+    })
+    expect(runs[0].outstanding).toBe(0)
+  })
+})

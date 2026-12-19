@@ -1,0 +1,1275 @@
+{
+  "note": "A PREDETERMINED PUBLIC securities universe: large-cap US constituents and major international equities. Logos are acquired for this list and nothing else. It is deliberately NOT derived from customer holdings, watchlists, coverage or navigation -- if it were, the acquisition run would transmit that interest to the provider, which is the exact leak the local-serving design prevents. Public information, identical for every customer. `name` is the mismatch guard: a mistyped domain returns ANOTHER COMPANY'S logo with a healthy 200, and the script rejects the download when the brand name the provider reports does not resemble this one.",
+  "securities": [
+    {
+      "ticker": "AAPL",
+      "domain": "apple.com",
+      "name": "Apple"
+    },
+    {
+      "ticker": "MSFT",
+      "domain": "microsoft.com",
+      "name": "Microsoft"
+    },
+    {
+      "ticker": "NVDA",
+      "domain": "nvidia.com",
+      "name": "NVIDIA"
+    },
+    {
+      "ticker": "AMZN",
+      "domain": "amazon.com",
+      "name": "Amazon"
+    },
+    {
+      "ticker": "GOOGL",
+      "domain": "abc.xyz",
+      "name": "Alphabet"
+    },
+    {
+      "ticker": "META",
+      "domain": "meta.com",
+      "name": "Meta"
+    },
+    {
+      "ticker": "TSLA",
+      "domain": "tesla.com",
+      "name": "Tesla"
+    },
+    {
+      "ticker": "AVGO",
+      "domain": "broadcom.com",
+      "name": "Broadcom"
+    },
+    {
+      "ticker": "LLY",
+      "domain": "lilly.com",
+      "name": "Eli Lilly"
+    },
+    {
+      "ticker": "JPM",
+      "domain": "jpmorganchase.com",
+      "name": "JPMorgan Chase"
+    },
+    {
+      "ticker": "V",
+      "domain": "visa.com",
+      "name": "Visa"
+    },
+    {
+      "ticker": "UNH",
+      "domain": "unitedhealthgroup.com",
+      "name": "UnitedHealth"
+    },
+    {
+      "ticker": "XOM",
+      "domain": "exxonmobil.com",
+      "name": "Exxon Mobil"
+    },
+    {
+      "ticker": "COST",
+      "domain": "costco.com",
+      "name": "Costco"
+    },
+    {
+      "ticker": "PG",
+      "domain": "pg.com",
+      "name": "Procter & Gamble"
+    },
+    {
+      "ticker": "HD",
+      "domain": "homedepot.com",
+      "name": "Home Depot"
+    },
+    {
+      "ticker": "CAT",
+      "domain": "caterpillar.com",
+      "name": "Caterpillar"
+    },
+    {
+      "ticker": "TMO",
+      "domain": "thermofisher.com",
+      "name": "Thermo Fisher"
+    },
+    {
+      "ticker": "DHR",
+      "domain": "danaher.com",
+      "name": "Danaher"
+    },
+    {
+      "ticker": "ABBV",
+      "domain": "abbvie.com",
+      "name": "AbbVie"
+    },
+    {
+      "ticker": "TSM",
+      "domain": "tsmc.com",
+      "name": "TSMC"
+    },
+    {
+      "ticker": "ASML",
+      "domain": "asml.com",
+      "name": "ASML"
+    },
+    {
+      "ticker": "NFLX",
+      "domain": "netflix.com",
+      "name": "Netflix"
+    },
+    {
+      "ticker": "CRM",
+      "domain": "salesforce.com",
+      "name": "Salesforce"
+    },
+    {
+      "ticker": "AMD",
+      "domain": "amd.com",
+      "name": "AMD"
+    },
+    {
+      "ticker": "BRK.B",
+      "domain": "berkshirehathaway.com",
+      "name": "Berkshire Hathaway"
+    },
+    {
+      "ticker": "JNJ",
+      "domain": "jnj.com",
+      "name": "Johnson & Johnson"
+    },
+    {
+      "ticker": "WMT",
+      "domain": "walmart.com",
+      "name": "Walmart"
+    },
+    {
+      "ticker": "MA",
+      "domain": "mastercard.com",
+      "name": "Mastercard"
+    },
+    {
+      "ticker": "ORCL",
+      "domain": "oracle.com",
+      "name": "Oracle"
+    },
+    {
+      "ticker": "CVX",
+      "domain": "chevron.com",
+      "name": "Chevron"
+    },
+    {
+      "ticker": "MRK",
+      "domain": "merck.com",
+      "name": "Merck"
+    },
+    {
+      "ticker": "KO",
+      "domain": "coca-colacompany.com",
+      "name": "Coca-Cola"
+    },
+    {
+      "ticker": "PEP",
+      "domain": "pepsico.com",
+      "name": "PepsiCo"
+    },
+    {
+      "ticker": "BAC",
+      "domain": "bankofamerica.com",
+      "name": "Bank of America"
+    },
+    {
+      "ticker": "ADBE",
+      "domain": "adobe.com",
+      "name": "Adobe"
+    },
+    {
+      "ticker": "MCD",
+      "domain": "mcdonalds.com",
+      "name": "McDonald's"
+    },
+    {
+      "ticker": "ABT",
+      "domain": "abbott.com",
+      "name": "Abbott"
+    },
+    {
+      "ticker": "ACN",
+      "domain": "accenture.com",
+      "name": "Accenture"
+    },
+    {
+      "ticker": "LIN",
+      "domain": "linde.com",
+      "name": "Linde"
+    },
+    {
+      "ticker": "CSCO",
+      "domain": "cisco.com",
+      "name": "Cisco"
+    },
+    {
+      "ticker": "INTC",
+      "domain": "intel.com",
+      "name": "Intel"
+    },
+    {
+      "ticker": "VZ",
+      "domain": "verizon.com",
+      "name": "Verizon"
+    },
+    {
+      "ticker": "DIS",
+      "domain": "thewaltdisneycompany.com",
+      "name": "Disney"
+    },
+    {
+      "ticker": "WFC",
+      "domain": "wellsfargo.com",
+      "name": "Wells Fargo"
+    },
+    {
+      "ticker": "TXN",
+      "domain": "ti.com",
+      "name": "Texas Instruments"
+    },
+    {
+      "ticker": "QCOM",
+      "domain": "qualcomm.com",
+      "name": "Qualcomm"
+    },
+    {
+      "ticker": "AMGN",
+      "domain": "amgen.com",
+      "name": "Amgen"
+    },
+    {
+      "ticker": "NEE",
+      "domain": "nexteraenergy.com",
+      "name": "NextEra Energy"
+    },
+    {
+      "ticker": "PM",
+      "domain": "pmi.com",
+      "name": "Philip Morris"
+    },
+    {
+      "ticker": "IBM",
+      "domain": "ibm.com",
+      "name": "IBM"
+    },
+    {
+      "ticker": "GE",
+      "domain": "ge.com",
+      "name": "GE"
+    },
+    {
+      "ticker": "NOW",
+      "domain": "servicenow.com",
+      "name": "ServiceNow"
+    },
+    {
+      "ticker": "INTU",
+      "domain": "intuit.com",
+      "name": "Intuit"
+    },
+    {
+      "ticker": "SPGI",
+      "domain": "spglobal.com",
+      "name": "S&P Global"
+    },
+    {
+      "ticker": "RTX",
+      "domain": "rtx.com",
+      "name": "RTX"
+    },
+    {
+      "ticker": "HON",
+      "domain": "honeywell.com",
+      "name": "Honeywell"
+    },
+    {
+      "ticker": "UNP",
+      "domain": "up.com",
+      "name": "Union Pacific"
+    },
+    {
+      "ticker": "BKNG",
+      "domain": "booking.com",
+      "name": "Booking Holdings"
+    },
+    {
+      "ticker": "GS",
+      "domain": "goldmansachs.com",
+      "name": "Goldman Sachs"
+    },
+    {
+      "ticker": "LOW",
+      "domain": "lowes.com",
+      "name": "Lowe's"
+    },
+    {
+      "ticker": "AMAT",
+      "domain": "appliedmaterials.com",
+      "name": "Applied Materials"
+    },
+    {
+      "ticker": "BLK",
+      "domain": "blackrock.com",
+      "name": "BlackRock"
+    },
+    {
+      "ticker": "ELV",
+      "domain": "elevancehealth.com",
+      "name": "Elevance Health"
+    },
+    {
+      "ticker": "SYK",
+      "domain": "stryker.com",
+      "name": "Stryker"
+    },
+    {
+      "ticker": "PLD",
+      "domain": "prologis.com",
+      "name": "Prologis"
+    },
+    {
+      "ticker": "TJX",
+      "domain": "tjx.com",
+      "name": "TJX"
+    },
+    {
+      "ticker": "VRTX",
+      "domain": "vrtx.com",
+      "name": "Vertex Pharmaceuticals"
+    },
+    {
+      "ticker": "SCHW",
+      "domain": "schwab.com",
+      "name": "Charles Schwab"
+    },
+    {
+      "ticker": "C",
+      "domain": "citigroup.com",
+      "name": "Citigroup"
+    },
+    {
+      "ticker": "MS",
+      "domain": "morganstanley.com",
+      "name": "Morgan Stanley"
+    },
+    {
+      "ticker": "AXP",
+      "domain": "americanexpress.com",
+      "name": "American Express"
+    },
+    {
+      "ticker": "BSX",
+      "domain": "bostonscientific.com",
+      "name": "Boston Scientific"
+    },
+    {
+      "ticker": "DE",
+      "domain": "deere.com",
+      "name": "Deere"
+    },
+    {
+      "ticker": "ADP",
+      "domain": "adp.com",
+      "name": "ADP"
+    },
+    {
+      "ticker": "GILD",
+      "domain": "gilead.com",
+      "name": "Gilead Sciences"
+    },
+    {
+      "ticker": "MDT",
+      "domain": "medtronic.com",
+      "name": "Medtronic"
+    },
+    {
+      "ticker": "LRCX",
+      "domain": "lamresearch.com",
+      "name": "Lam Research"
+    },
+    {
+      "ticker": "REGN",
+      "domain": "regeneron.com",
+      "name": "Regeneron"
+    },
+    {
+      "ticker": "CB",
+      "domain": "chubb.com",
+      "name": "Chubb"
+    },
+    {
+      "ticker": "MMC",
+      "domain": "marshmclennan.com",
+      "name": "Marsh McLennan"
+    },
+    {
+      "ticker": "ETN",
+      "domain": "eaton.com",
+      "name": "Eaton"
+    },
+    {
+      "ticker": "PGR",
+      "domain": "progressive.com",
+      "name": "Progressive"
+    },
+    {
+      "ticker": "KLAC",
+      "domain": "kla.com",
+      "name": "KLA"
+    },
+    {
+      "ticker": "CI",
+      "domain": "cigna.com",
+      "name": "Cigna"
+    },
+    {
+      "ticker": "SO",
+      "domain": "southerncompany.com",
+      "name": "Southern Company"
+    },
+    {
+      "ticker": "ZTS",
+      "domain": "zoetis.com",
+      "name": "Zoetis"
+    },
+    {
+      "ticker": "MU",
+      "domain": "micron.com",
+      "name": "Micron"
+    },
+    {
+      "ticker": "BA",
+      "domain": "boeing.com",
+      "name": "Boeing"
+    },
+    {
+      "ticker": "DUK",
+      "domain": "duke-energy.com",
+      "name": "Duke Energy"
+    },
+    {
+      "ticker": "SLB",
+      "domain": "slb.com",
+      "name": "SLB"
+    },
+    {
+      "ticker": "EQIX",
+      "domain": "equinix.com",
+      "name": "Equinix"
+    },
+    {
+      "ticker": "ITW",
+      "domain": "itw.com",
+      "name": "Illinois Tool Works"
+    },
+    {
+      "ticker": "APD",
+      "domain": "airproducts.com",
+      "name": "Air Products"
+    },
+    {
+      "ticker": "NOC",
+      "domain": "northropgrumman.com",
+      "name": "Northrop Grumman"
+    },
+    {
+      "ticker": "CL",
+      "domain": "colgatepalmolive.com",
+      "name": "Colgate-Palmolive"
+    },
+    {
+      "ticker": "WM",
+      "domain": "wm.com",
+      "name": "Waste Management"
+    },
+    {
+      "ticker": "FDX",
+      "domain": "fedex.com",
+      "name": "FedEx"
+    },
+    {
+      "ticker": "GD",
+      "domain": "gd.com",
+      "name": "General Dynamics"
+    },
+    {
+      "ticker": "MCK",
+      "domain": "mckesson.com",
+      "name": "McKesson"
+    },
+    {
+      "ticker": "TGT",
+      "domain": "target.com",
+      "name": "Target"
+    },
+    {
+      "ticker": "CME",
+      "domain": "cmegroup.com",
+      "name": "CME Group"
+    },
+    {
+      "ticker": "EMR",
+      "domain": "emerson.com",
+      "name": "Emerson"
+    },
+    {
+      "ticker": "MAR",
+      "domain": "marriott.com",
+      "name": "Marriott"
+    },
+    {
+      "ticker": "PNC",
+      "domain": "pnc.com",
+      "name": "PNC"
+    },
+    {
+      "ticker": "USB",
+      "domain": "usbank.com",
+      "name": "U.S. Bancorp"
+    },
+    {
+      "ticker": "ORLY",
+      "domain": "oreillyauto.com",
+      "name": "O'Reilly Automotive"
+    },
+    {
+      "ticker": "NSC",
+      "domain": "norfolksouthern.com",
+      "name": "Norfolk Southern"
+    },
+    {
+      "ticker": "SHW",
+      "domain": "sherwin-williams.com",
+      "name": "Sherwin-Williams"
+    },
+    {
+      "ticker": "HCA",
+      "domain": "hcahealthcare.com",
+      "name": "HCA Healthcare"
+    },
+    {
+      "ticker": "CSX",
+      "domain": "csx.com",
+      "name": "CSX"
+    },
+    {
+      "ticker": "FCX",
+      "domain": "fcx.com",
+      "name": "Freeport-McMoRan"
+    },
+    {
+      "ticker": "PSX",
+      "domain": "phillips66.com",
+      "name": "Phillips 66"
+    },
+    {
+      "ticker": "AON",
+      "domain": "aon.com",
+      "name": "Aon"
+    },
+    {
+      "ticker": "ROP",
+      "domain": "ropertech.com",
+      "name": "Roper"
+    },
+    {
+      "ticker": "APH",
+      "domain": "amphenol.com",
+      "name": "Amphenol"
+    },
+    {
+      "ticker": "NXPI",
+      "domain": "nxp.com",
+      "name": "NXP Semiconductors"
+    },
+    {
+      "ticker": "TT",
+      "domain": "trane.com",
+      "name": "Trane"
+    },
+    {
+      "ticker": "ECL",
+      "domain": "ecolab.com",
+      "name": "Ecolab"
+    },
+    {
+      "ticker": "MSI",
+      "domain": "motorolasolutions.com",
+      "name": "Motorola Solutions"
+    },
+    {
+      "ticker": "PCAR",
+      "domain": "paccar.com",
+      "name": "PACCAR"
+    },
+    {
+      "ticker": "AJG",
+      "domain": "ajg.com",
+      "name": "Arthur J. Gallagher"
+    },
+    {
+      "ticker": "CARR",
+      "domain": "corporate.carrier.com",
+      "name": "Carrier"
+    },
+    {
+      "ticker": "ADSK",
+      "domain": "autodesk.com",
+      "name": "Autodesk"
+    },
+    {
+      "ticker": "AFL",
+      "domain": "aflac.com",
+      "name": "Aflac"
+    },
+    {
+      "ticker": "TFC",
+      "domain": "truist.com",
+      "name": "Truist"
+    },
+    {
+      "ticker": "SPG",
+      "domain": "simon.com",
+      "name": "Simon Property"
+    },
+    {
+      "ticker": "MET",
+      "domain": "metlife.com",
+      "name": "MetLife"
+    },
+    {
+      "ticker": "TRV",
+      "domain": "travelers.com",
+      "name": "Travelers"
+    },
+    {
+      "ticker": "SRE",
+      "domain": "sempra.com",
+      "name": "Sempra"
+    },
+    {
+      "ticker": "DHI",
+      "domain": "drhorton.com",
+      "name": "D.R. Horton"
+    },
+    {
+      "ticker": "OXY",
+      "domain": "oxy.com",
+      "name": "Occidental Petroleum"
+    },
+    {
+      "ticker": "AEP",
+      "domain": "aep.com",
+      "name": "American Electric Power"
+    },
+    {
+      "ticker": "COF",
+      "domain": "capitalone.com",
+      "name": "Capital One"
+    },
+    {
+      "ticker": "ALL",
+      "domain": "allstate.com",
+      "name": "Allstate"
+    },
+    {
+      "ticker": "KMB",
+      "domain": "kimberly-clark.com",
+      "name": "Kimberly-Clark"
+    },
+    {
+      "ticker": "GM",
+      "domain": "gm.com",
+      "name": "General Motors"
+    },
+    {
+      "ticker": "F",
+      "domain": "ford.com",
+      "name": "Ford"
+    },
+    {
+      "ticker": "STZ",
+      "domain": "cbrands.com",
+      "name": "Constellation Brands"
+    },
+    {
+      "ticker": "PRU",
+      "domain": "prudential.com",
+      "name": "Prudential Financial"
+    },
+    {
+      "ticker": "LEN",
+      "domain": "lennar.com",
+      "name": "Lennar"
+    },
+    {
+      "ticker": "DOW",
+      "domain": "dow.com",
+      "name": "Dow"
+    },
+    {
+      "ticker": "GIS",
+      "domain": "generalmills.com",
+      "name": "General Mills"
+    },
+    {
+      "ticker": "SYY",
+      "domain": "sysco.com",
+      "name": "Sysco"
+    },
+    {
+      "ticker": "KHC",
+      "domain": "kraftheinzcompany.com",
+      "name": "Kraft Heinz"
+    },
+    {
+      "ticker": "EXC",
+      "domain": "exeloncorp.com",
+      "name": "Exelon"
+    },
+    {
+      "ticker": "HLT",
+      "domain": "hilton.com",
+      "name": "Hilton"
+    },
+    {
+      "ticker": "YUM",
+      "domain": "yum.com",
+      "name": "Yum! Brands"
+    },
+    {
+      "ticker": "CTSH",
+      "domain": "cognizant.com",
+      "name": "Cognizant"
+    },
+    {
+      "ticker": "IQV",
+      "domain": "iqvia.com",
+      "name": "IQVIA"
+    },
+    {
+      "ticker": "A",
+      "domain": "agilent.com",
+      "name": "Agilent"
+    },
+    {
+      "ticker": "IDXX",
+      "domain": "idexx.com",
+      "name": "IDEXX Laboratories"
+    },
+    {
+      "ticker": "ON",
+      "domain": "onsemi.com",
+      "name": "ON Semiconductor"
+    },
+    {
+      "ticker": "ROST",
+      "domain": "rossstores.com",
+      "name": "Ross Stores"
+    },
+    {
+      "ticker": "VLO",
+      "domain": "valero.com",
+      "name": "Valero"
+    },
+    {
+      "ticker": "MPC",
+      "domain": "marathonpetroleum.com",
+      "name": "Marathon Petroleum"
+    },
+    {
+      "ticker": "EOG",
+      "domain": "eogresources.com",
+      "name": "EOG Resources"
+    },
+    {
+      "ticker": "WELL",
+      "domain": "welltower.com",
+      "name": "Welltower"
+    },
+    {
+      "ticker": "O",
+      "domain": "realtyincome.com",
+      "name": "Realty Income"
+    },
+    {
+      "ticker": "AMT",
+      "domain": "americantower.com",
+      "name": "American Tower"
+    },
+    {
+      "ticker": "CCI",
+      "domain": "crowncastle.com",
+      "name": "Crown Castle"
+    },
+    {
+      "ticker": "DLR",
+      "domain": "digitalrealty.com",
+      "name": "Digital Realty"
+    },
+    {
+      "ticker": "PSA",
+      "domain": "publicstorage.com",
+      "name": "Public Storage"
+    },
+    {
+      "ticker": "BDX",
+      "domain": "bd.com",
+      "name": "Becton Dickinson"
+    },
+    {
+      "ticker": "HUM",
+      "domain": "humana.com",
+      "name": "Humana"
+    },
+    {
+      "ticker": "CNC",
+      "domain": "centene.com",
+      "name": "Centene"
+    },
+    {
+      "ticker": "BIIB",
+      "domain": "biogen.com",
+      "name": "Biogen"
+    },
+    {
+      "ticker": "MRNA",
+      "domain": "modernatx.com",
+      "name": "Moderna"
+    },
+    {
+      "ticker": "ILMN",
+      "domain": "illumina.com",
+      "name": "Illumina"
+    },
+    {
+      "ticker": "EBAY",
+      "domain": "ebay.com",
+      "name": "eBay"
+    },
+    {
+      "ticker": "UBER",
+      "domain": "uber.com",
+      "name": "Uber"
+    },
+    {
+      "ticker": "ABNB",
+      "domain": "airbnb.com",
+      "name": "Airbnb"
+    },
+    {
+      "ticker": "PYPL",
+      "domain": "paypal.com",
+      "name": "PayPal"
+    },
+    {
+      "ticker": "SQ",
+      "domain": "block.xyz",
+      "name": "Block"
+    },
+    {
+      "ticker": "SHOP",
+      "domain": "shopify.com",
+      "name": "Shopify"
+    },
+    {
+      "ticker": "SNOW",
+      "domain": "snowflake.com",
+      "name": "Snowflake"
+    },
+    {
+      "ticker": "PANW",
+      "domain": "paloaltonetworks.com",
+      "name": "Palo Alto Networks"
+    },
+    {
+      "ticker": "CRWD",
+      "domain": "crowdstrike.com",
+      "name": "CrowdStrike"
+    },
+    {
+      "ticker": "DDOG",
+      "domain": "datadoghq.com",
+      "name": "Datadog"
+    },
+    {
+      "ticker": "ZS",
+      "domain": "zscaler.com",
+      "name": "Zscaler"
+    },
+    {
+      "ticker": "TEAM",
+      "domain": "atlassian.com",
+      "name": "Atlassian"
+    },
+    {
+      "ticker": "WDAY",
+      "domain": "workday.com",
+      "name": "Workday"
+    },
+    {
+      "ticker": "VEEV",
+      "domain": "veeva.com",
+      "name": "Veeva Systems"
+    },
+    {
+      "ticker": "ANET",
+      "domain": "arista.com",
+      "name": "Arista Networks"
+    },
+    {
+      "ticker": "FTNT",
+      "domain": "fortinet.com",
+      "name": "Fortinet"
+    },
+    {
+      "ticker": "MDB",
+      "domain": "mongodb.com",
+      "name": "MongoDB"
+    },
+    {
+      "ticker": "NET",
+      "domain": "cloudflare.com",
+      "name": "Cloudflare"
+    },
+    {
+      "ticker": "TTD",
+      "domain": "thetradedesk.com",
+      "name": "The Trade Desk"
+    },
+    {
+      "ticker": "SPOT",
+      "domain": "spotify.com",
+      "name": "Spotify"
+    },
+    {
+      "ticker": "PLTR",
+      "domain": "palantir.com",
+      "name": "Palantir"
+    },
+    {
+      "ticker": "COIN",
+      "domain": "coinbase.com",
+      "name": "Coinbase"
+    },
+    {
+      "ticker": "RBLX",
+      "domain": "roblox.com",
+      "name": "Roblox"
+    },
+    {
+      "ticker": "DASH",
+      "domain": "doordash.com",
+      "name": "DoorDash"
+    },
+    {
+      "ticker": "LYFT",
+      "domain": "lyft.com",
+      "name": "Lyft"
+    },
+    {
+      "ticker": "PINS",
+      "domain": "pinterest.com",
+      "name": "Pinterest"
+    },
+    {
+      "ticker": "SNAP",
+      "domain": "snap.com",
+      "name": "Snap"
+    },
+    {
+      "ticker": "ZM",
+      "domain": "zoom.com",
+      "name": "Zoom"
+    },
+    {
+      "ticker": "OKTA",
+      "domain": "okta.com",
+      "name": "Okta"
+    },
+    {
+      "ticker": "TWLO",
+      "domain": "twilio.com",
+      "name": "Twilio"
+    },
+    {
+      "ticker": "DOCU",
+      "domain": "docusign.com",
+      "name": "DocuSign"
+    },
+    {
+      "ticker": "HOOD",
+      "domain": "robinhood.com",
+      "name": "Robinhood"
+    },
+    {
+      "ticker": "SOFI",
+      "domain": "sofi.com",
+      "name": "SoFi"
+    },
+    {
+      "ticker": "NVO",
+      "domain": "novonordisk.com",
+      "name": "Novo Nordisk"
+    },
+    {
+      "ticker": "AZN",
+      "domain": "astrazeneca.com",
+      "name": "AstraZeneca"
+    },
+    {
+      "ticker": "SHEL",
+      "domain": "shell.com",
+      "name": "Shell"
+    },
+    {
+      "ticker": "HSBC",
+      "domain": "hsbc.com",
+      "name": "HSBC"
+    },
+    {
+      "ticker": "TM",
+      "domain": "toyota.com",
+      "name": "Toyota"
+    },
+    {
+      "ticker": "SONY",
+      "domain": "sony.com",
+      "name": "Sony"
+    },
+    {
+      "ticker": "SAP",
+      "domain": "sap.com",
+      "name": "SAP"
+    },
+    {
+      "ticker": "BABA",
+      "domain": "alibabagroup.com",
+      "name": "Alibaba"
+    },
+    {
+      "ticker": "TTE",
+      "domain": "totalenergies.com",
+      "name": "TotalEnergies"
+    },
+    {
+      "ticker": "UL",
+      "domain": "unilever.com",
+      "name": "Unilever"
+    },
+    {
+      "ticker": "BTI",
+      "domain": "bat.com",
+      "name": "British American Tobacco"
+    },
+    {
+      "ticker": "RIO",
+      "domain": "riotinto.com",
+      "name": "Rio Tinto"
+    },
+    {
+      "ticker": "BHP",
+      "domain": "bhp.com",
+      "name": "BHP"
+    },
+    {
+      "ticker": "SAN",
+      "domain": "santander.com",
+      "name": "Banco Santander"
+    },
+    {
+      "ticker": "BBVA",
+      "domain": "bbva.com",
+      "name": "BBVA"
+    },
+    {
+      "ticker": "UBS",
+      "domain": "ubs.com",
+      "name": "UBS"
+    },
+    {
+      "ticker": "DB",
+      "domain": "db.com",
+      "name": "Deutsche Bank"
+    },
+    {
+      "ticker": "BCS",
+      "domain": "barclays.com",
+      "name": "Barclays"
+    },
+    {
+      "ticker": "GSK",
+      "domain": "gsk.com",
+      "name": "GSK"
+    },
+    {
+      "ticker": "SNY",
+      "domain": "sanofi.com",
+      "name": "Sanofi"
+    },
+    {
+      "ticker": "BP",
+      "domain": "bp.com",
+      "name": "BP"
+    },
+    {
+      "ticker": "EQNR",
+      "domain": "equinor.com",
+      "name": "Equinor"
+    },
+    {
+      "ticker": "ENB",
+      "domain": "enbridge.com",
+      "name": "Enbridge"
+    },
+    {
+      "ticker": "CNI",
+      "domain": "cn.ca",
+      "name": "Canadian National Railway"
+    },
+    {
+      "ticker": "RY",
+      "domain": "rbc.com",
+      "name": "Royal Bank of Canada"
+    },
+    {
+      "ticker": "TD",
+      "domain": "td.com",
+      "name": "TD Bank Group"
+    },
+    {
+      "ticker": "BNS",
+      "domain": "scotiabank.com",
+      "name": "Scotiabank"
+    },
+    {
+      "ticker": "MFC",
+      "domain": "manulife.com",
+      "name": "Manulife"
+    },
+    {
+      "ticker": "INFY",
+      "domain": "infosys.com",
+      "name": "Infosys"
+    },
+    {
+      "ticker": "WIT",
+      "domain": "wipro.com",
+      "name": "Wipro"
+    },
+    {
+      "ticker": "HDB",
+      "domain": "hdfcbank.com",
+      "name": "HDFC Bank"
+    },
+    {
+      "ticker": "IBN",
+      "domain": "icicibank.com",
+      "name": "ICICI Bank"
+    },
+    {
+      "ticker": "STLA",
+      "domain": "stellantis.com",
+      "name": "Stellantis"
+    },
+    {
+      "ticker": "RACE",
+      "domain": "ferrari.com",
+      "name": "Ferrari"
+    },
+    {
+      "ticker": "MC.PA",
+      "domain": "lvmh.com",
+      "name": "LVMH"
+    },
+    {
+      "ticker": "OR.PA",
+      "domain": "loreal.com",
+      "name": "L'Oreal"
+    },
+    {
+      "ticker": "NESN.SW",
+      "domain": "nestle.com",
+      "name": "Nestle"
+    },
+    {
+      "ticker": "ROG.SW",
+      "domain": "roche.com",
+      "name": "Roche"
+    },
+    {
+      "ticker": "NOVN.SW",
+      "domain": "novartis.com",
+      "name": "Novartis"
+    },
+    {
+      "ticker": "SIE.DE",
+      "domain": "siemens.com",
+      "name": "Siemens"
+    },
+    {
+      "ticker": "ALV.DE",
+      "domain": "allianz.com",
+      "name": "Allianz"
+    },
+    {
+      "ticker": "BAS.DE",
+      "domain": "basf.com",
+      "name": "BASF"
+    },
+    {
+      "ticker": "AIR.PA",
+      "domain": "airbus.com",
+      "name": "Airbus"
+    },
+    {
+      "ticker": "ADYEN.AS",
+      "domain": "adyen.com",
+      "name": "Adyen"
+    },
+    {
+      "ticker": "PRX.AS",
+      "domain": "prosus.com",
+      "name": "Prosus"
+    },
+    {
+      "ticker": "7203.T",
+      "domain": "toyota.com",
+      "name": "Toyota"
+    },
+    {
+      "ticker": "6758.T",
+      "domain": "sony.com",
+      "name": "Sony"
+    },
+    {
+      "ticker": "9984.T",
+      "domain": "softbank.jp",
+      "name": "SoftBank Group"
+    },
+    {
+      "ticker": "005930.KS",
+      "domain": "samsung.com",
+      "name": "Samsung Electronics"
+    },
+    {
+      "ticker": "0700.HK",
+      "domain": "tencent.com",
+      "name": "Tencent"
+    },
+    {
+      "ticker": "1299.HK",
+      "domain": "aia.com",
+      "name": "AIA Group"
+    },
+    {
+      "ticker": "9988.HK",
+      "domain": "alibabagroup.com",
+      "name": "Alibaba"
+    }
+  ]
+}

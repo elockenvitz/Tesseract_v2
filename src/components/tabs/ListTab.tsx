@@ -10,8 +10,9 @@ import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Plus, X, Search, Loader2, Trash2, Check,
-  CheckCircle2, XCircle
+  CheckCircle2, XCircle, Copy, ArrowRight
 } from 'lucide-react'
+import { ListDestinationDialog } from '../lists/ListDestinationDialog'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
 import { Button } from '../ui/Button'
@@ -23,6 +24,7 @@ import { MobileListRows } from '../lists/MobileListRows'
 import { useIsMobile } from '../../hooks/useMediaQuery'
 import { AddTradeIdeaModal } from '../trading/AddTradeIdeaModal'
 import { ListHeaderStrip } from '../lists/ListHeaderStrip'
+import { ListsPane } from '../lists/ListsPane'
 import { ListBrief } from '../lists/ListBrief'
 import { ListFilterChipBar, EMPTY_FILTERS, type ListRowFilters } from '../lists/ListFilterChipBar'
 import { ListProgressStrip } from '../lists/ListProgressStrip'
@@ -39,6 +41,7 @@ import { useListSuggestions } from '../../hooks/lists/useListSuggestions'
 import { useListGroups } from '../../hooks/lists/useListGroups'
 import { useListReorder } from '../../hooks/lists/useListReorder'
 import { useListKanbanBoards, useKanbanBoard } from '../../hooks/lists/useListKanban'
+import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 import { useScreenResults } from '../../hooks/lists/useScreenResults'
 import { useUpdateScreenCriteria } from '../../hooks/lists/useUpdateScreenCriteria'
 import type { ScreenCriteria } from '../../lib/lists/screen-types'
@@ -108,6 +111,10 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
   const { user } = useAuth()
   const queryClient = useQueryClient()
   const isMobileViewport = useIsMobile()
+  /* The authorised organisation this workspace is showing. A list created
+     from a screen's matches is stamped with this rather than left to the
+     trigger's reading of mutable session state. */
+  const currentOrgId = useOrganizationOptional()?.currentOrgId ?? null
 
   // ── State ────────────────────────────────────────────────────────────
   const [showShareDialog, setShowShareDialog] = useState(false)
@@ -152,8 +159,6 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
       }
     })
   }, [])
-
-  const isCollaborative = list.list_type === 'collaborative'
 
   // ── Data queries ─────────────────────────────────────────────────────
 
@@ -208,7 +213,8 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
     assets: screenAssets,
     isLoading: isLoadingScreen,
     matchCount: screenMatchCount,
-    rawCount: screenUniverseCount
+    rawCount: screenUniverseCount,
+    counts: screenCounts
   } = useScreenResults({ enabled: isScreen, criteria: screenCriteria })
 
   const updateScreenCriteria = useUpdateScreenCriteria(list.id)
@@ -218,9 +224,45 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
   const snapshotScreenMutation = useMutation({
     mutationFn: async () => {
       if (!isScreen || !user?.id) throw new Error('Only screens can be snapshotted')
+      /*
+       * Fail closed on a missing organisation.
+       *
+       * Without this the insert would send `organization_id: null` and the
+       * trigger would stamp whatever `users.current_organization_id` held —
+       * creating exactly the organisation-ambiguous list record the
+       * preceding assignment ruled out. "No organisation" never means
+       * "whichever one the session last mentioned".
+       */
+      if (!currentOrgId) {
+        throw new Error('No organisation is selected, so there is nowhere to file this list.')
+      }
       const matchIds = screenAssets.map(a => a.id)
       if (matchIds.length === 0) throw new Error('No matching assets to snapshot')
+      /*
+       * A snapshot is a static membership, captured now.
+       *
+       * `screenAssets` is read once here rather than per statement below,
+       * so the list written is the set the reader was looking at when they
+       * pressed the button — not whatever the screen re-evaluated to while
+       * the two inserts were in flight.
+       */
 
+      /*
+       * ── The organisation is stamped here, not left to the trigger ──────
+       *
+       * This insert carried no `organization_id`. A BEFORE INSERT trigger
+       * (`set_asset_lists_org_id`) fills it from `users.current_organization_id`,
+       * so the row was not null — but that column is mutable session state,
+       * not the authorised organisation this workspace is showing. The two
+       * can differ, and when they do the snapshot is filed under whichever
+       * org the row happened to say last.
+       *
+       * Same defect as SaveAsListButton (36b0b7ce) and AddToListButton
+       * (288942e4), one more call site. The org-scope guard reads the call
+       * site rather than the schema, so stating it here is also what makes
+       * this query scoped as far as the lint can see — though per the
+       * standing finding, a green lint is not what establishes it.
+       */
       const { data: newList, error: createErr } = await supabase
         .from('asset_lists')
         .insert([{
@@ -229,7 +271,8 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
           color: listDetail?.color ?? null,
           list_type: listDetail?.list_type ?? 'mutual',
           content_mode: 'manual',
-          created_by: user.id
+          created_by: user.id,
+          organization_id: currentOrgId
         }])
         .select('id')
         .single()
@@ -243,9 +286,34 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
       const { error: itemsErr } = await supabase
         .from('asset_list_items')
         .insert(rows)
-      if (itemsErr) throw itemsErr
 
-      return newList.id as string
+      /*
+       * ── A half-created list is reported as a half-created list ─────────
+       *
+       * Creating the list and inserting its members are two statements with
+       * no transaction around them. When the second failed, this threw —
+       * and the caller showed an error while an EMPTY list sat in the
+       * sidebar carrying the screen's name and the word "snapshot". The
+       * reader was told the operation failed and could see something that
+       * looked like it had worked.
+       *
+       * It still throws, because the snapshot genuinely did not complete,
+       * but the error now names the list that exists and how many of the
+       * intended securities reached it. The list is deliberately NOT
+       * deleted: a cleanup delete here would be a destructive write running
+       * on an error path, against a row whose contents nobody has looked
+       * at, and the populated-list deletion trigger conflict means it could
+       * fail halfway too. The reader can see the list and decide.
+       */
+      if (itemsErr) {
+        throw new Error(
+          `The list "${listDetail?.name ?? list.name} (snapshot)" was created but none of its `
+          + `${matchIds.length} securities could be added, so it is empty. `
+          + `It has been left in place for you to review or delete. (${itemsErr.message})`,
+        )
+      }
+
+      return { id: newList.id as string, added: matchIds.length }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['asset-lists'] })
@@ -284,7 +352,31 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
 
   // ── Hooks ────────────────────────────────────────────────────────────
 
-  const permissions = useListPermissions({ list, collaborators })
+  /*
+   * ── Permissions must read the FETCHED list, not the prop ────────────────
+   *
+   * `useListPermissions` does no fetching: it trusts the object handed to it.
+   * The `list` prop "may only carry summary fields from upstream ListSurface
+   * queries" -- the comment on `listDetail` above says exactly this -- so a
+   * list opened from global search arrived without `created_by` or
+   * `list_type`. `isOwner` then computed false, `hasWriteAccess` false, and
+   * every write control vanished on a list the reader OWNS.
+   *
+   * Observed on "Work in Process": Emily owns it, the insert she had just
+   * made through Copy succeeded under RLS, and the selection bar still
+   * offered her no way to remove what she had added. The database and the
+   * toolbar disagreed, and the toolbar was the one that was wrong.
+   *
+   * `listDetail` is the same row from `asset_lists`, selected with `*`, so
+   * it carries both fields. Prop fields are kept underneath so nothing that
+   * upstream supplies and the row lacks is lost, and so the surface still
+   * renders before the fetch resolves.
+   */
+  const listForPermissions = useMemo(
+    () => (listDetail ? { ...list, ...listDetail } : list),
+    [list, listDetail],
+  )
+  const permissions = useListPermissions({ list: listForPermissions, collaborators })
 
   const {
     incomingCount: suggestionsIncomingCount,
@@ -558,6 +650,42 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
     setShowBulkRemoveConfirm({ isOpen: true, itemIds: removableItemIds, totalSelected: assetIds.length })
   }, [assets, permissions])
 
+  /*
+   * Copy and move, which had no control anywhere.
+   *
+   * The selection bar's only verb was "Remove from List", so a reader with
+   * five names selected could delete them and nothing else. Both of these are
+   * the same insert on `asset_list_items` that `AddToListButton` performs for
+   * one asset from the Asset Page -- there was no backend limitation, only a
+   * missing control.
+   *
+   * Asset ids in, `_rowId` resolved here, because the destination dialog
+   * needs both: the asset to insert, and the list-item row to delete when the
+   * operation is a move.
+   */
+  const [destination, setDestination] = useState<{
+    mode: 'copy' | 'move'
+    items: Array<{ rowId: string; assetId: string; symbol: string }>
+  } | null>(null)
+  const [destinationResult, setDestinationResult] = useState<string | null>(null)
+  useEffect(() => {
+    if (!destinationResult) return
+    const t = setTimeout(() => setDestinationResult(null), 4000)
+    return () => clearTimeout(t)
+  }, [destinationResult])
+
+  const openDestination = useCallback((mode: 'copy' | 'move') => (assetIds: string[]) => {
+    const picked = new Set(assetIds)
+    const items = assets
+      .filter(a => picked.has(a.id))
+      // A move removes from the source, so it needs the same permission the
+      // remove action needs. A copy only writes to the destination.
+      .filter(a => mode === 'copy' || permissions.canRemoveItem({ added_by: a._addedBy }))
+      .map(a => ({ rowId: a._rowId as string, assetId: a.id as string, symbol: (a.symbol ?? '') as string }))
+    if (items.length === 0) return
+    setDestination({ mode, items })
+  }, [assets, permissions])
+
   const handleRemoveFromList = useCallback((rowId: string) => {
     const item = rowIdToItemMap.get(rowId)
     if (!item) return
@@ -615,7 +743,46 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
   }, [listDetail])
 
   return (
-    <div className="h-full flex flex-col">
+    /*
+     * The workspace is now a row: lists on the left, the active list on the
+     * right. `min-h-0` on the row and `min-w-0` on the column are what stop a
+     * wide table from pushing the pane off its own edge — without them a flex
+     * child refuses to shrink below its content and the pane gets squeezed to
+     * nothing at narrow widths instead of the table scrolling.
+     */
+    <div className="h-full flex min-h-0">
+      {/* Desktop only for now. A phone has no room for a persistent 220px
+          rail beside a financial table, and the brief asks for a drawer
+          there instead — that is a later lane, so mobile keeps exactly the
+          layout it has today rather than getting half of a pane. */}
+      {!isMobileViewport && (
+        <ListsPane activeListId={list.id} activeListName={displayList?.name ?? list.name} />
+      )}
+      {/*
+        * The workspace now sets its own spacing.
+        *
+        * Dropping the shared wrapper's padding is what lets the pane reach
+        * the left edge and the bottom, but it also means this column inherits
+        * no inset and no scrolling of its own. Both are restated here: 20px
+        * down each side so the title never sits against the pane's divider,
+        * 14px above it, and `overflow-auto` because the wrapper stopped
+        * scrolling for full-width tabs.
+        */}
+      {/*
+        * `lists-workspace` carries the page tint for the WHOLE column.
+        *
+        * The tint first went on `.lists-surface`, which wraps only the table,
+        * and the result was a 307px grey band with the title, the mode
+        * switcher and the summary floating on white above it -- two planes
+        * that disagreed, which looked worse than no tint at all. The
+        * prototype tints the page and puts a white card on it, so the tint
+        * belongs to the column and the card belongs to the table.
+        *
+        * The class does nothing but set a background; all layout stays in the
+        * utilities beside it, and it is scoped to this file's stylesheet so
+        * no other workspace changes.
+        */}
+      <div className="lists-workspace h-full flex flex-col flex-1 min-w-0 overflow-auto px-5 pt-3.5 pb-4">
       <ListHeaderStrip
         list={displayList}
         onTitleClick={() => setBriefOpen(o => !o)}
@@ -653,6 +820,7 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
             canEdit={permissions.canWrite}
             matchCount={screenMatchCount}
             universeCount={screenUniverseCount}
+            insufficientCount={screenCounts.insufficient}
             isLoading={isLoadingScreen}
             onSave={(next) => updateScreenCriteria.mutate(next)}
             isSaving={updateScreenCriteria.isPending}
@@ -824,10 +992,21 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
             view={isScreen ? undefined : listView}
             onViewChange={setListView}
             onBulkAction={(!isScreen && (permissions.canRemoveAnyItem || permissions.canRemoveFromOwnSection)) ? handleBulkAction : undefined}
+            extraBulkActions={isScreen ? undefined : [
+              // Copy first: it is the reversible one.
+              { key: 'copy', label: 'Copy to list…', icon: <Copy className="h-3.5 w-3.5" />, onClick: openDestination('copy') },
+              ...(permissions.canRemoveAnyItem || permissions.canRemoveFromOwnSection
+                ? [{ key: 'move', label: 'Move to list…', icon: <ArrowRight className="h-3.5 w-3.5" />, onClick: openDestination('move') }]
+                : []),
+            ]}
             bulkActionLabel="Remove from List"
             bulkActionIcon={<Trash2 className="h-4 w-4 mr-1" />}
             onRemoveFromList={isScreen ? undefined : handleRemoveFromList}
-            canRemoveRow={(!isScreen && isCollaborative) ? canRemoveRow : undefined}
+            /* `permissions.listType`, not `list.list_type`: a list opened from
+               search arrives without `list_type`, so reading the prop directly
+               reports false for a list that IS collaborative and the per-row
+               removal gate is skipped. */
+            canRemoveRow={(!isScreen && permissions.listType === 'collaborative') ? canRemoveRow : undefined}
             onUpdateListNote={isScreen ? undefined : handleUpdateListNote}
             existingAssetIds={existingAssetIds}
             fillHeight
@@ -855,6 +1034,36 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
           )}
         </div>
       </div>
+
+      {/*
+        * Copy / move destination.
+        *
+        * Outside the table, like the confirm dialogs below it: a modal
+        * rendered from inside a virtualised row is unmounted the moment the
+        * row scrolls out of view, which is the same reason `AddTradeIdeaModal`
+        * is raised to this level.
+        */}
+      {destination && (
+        <ListDestinationDialog
+          isOpen
+          mode={destination.mode}
+          sourceListId={list.id}
+          sourceListName={list.name}
+          items={destination.items}
+          onClose={() => setDestination(null)}
+          onDone={(summary) => setDestinationResult(summary)}
+        />
+      )}
+      {destinationResult && (
+        /* What actually happened, in the words of the operation: how many
+           were added, how many were already there, how many were removed. */
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white shadow-lg dark:bg-gray-700"
+        >
+          {destinationResult}
+        </div>
+      )}
 
       {/* Confirmation Dialogs */}
       <ConfirmDialog
@@ -900,6 +1109,7 @@ export function ListTab({ list, onAssetSelect }: ListTabProps) {
         onSuccess={() => { setShowTradeIdeaModal(false); setTradeIdeaAssetId(undefined) }}
         preselectedAssetId={tradeIdeaAssetId}
       />
+      </div>
     </div>
   )
 }

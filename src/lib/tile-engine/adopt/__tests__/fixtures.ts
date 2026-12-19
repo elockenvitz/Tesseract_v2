@@ -280,11 +280,14 @@ export const targetBreachRow = (over: Partial<TargetBreach> = {}): TargetBreach 
   bookMark: 598.4,
   overshootPct: 0.18,
   caseName: 'Base',
+  // ONE analyst's ladder. See `allCases` in `usePortfolioLenses`: merging two
+  // analysts' cases is what let a Bear rung become a "target reached".
   cases: [
     { id: 'c-bear', name: 'Bear', price: 400 },
     { id: 'c-base', name: 'Base', price: 520 },
     { id: 'c-bull', name: 'Bull', price: 620 },
   ],
+  ladderAuthors: 1,
   conviction: 'high',
   heldIn: ['Core Equity'],
   heldInIds: ['p-core'],

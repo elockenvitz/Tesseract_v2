@@ -194,15 +194,22 @@ describe('the chart does not call a cached close live', () => {
     expect(CHART).toMatch(/liveSpot != null[\s\S]{0,60}spotLabel/)
   })
 
-  it('only claims live when the quote produced a real day\'s move', () => {
+  it('only claims an intraday price when the quote produced a real day\'s move', () => {
     /*
      * The quote layer hands back a zero-filled object when its providers
      * fail — a real-looking price with `changePercent: 0`. `ListRowCells`
      * already refuses to render a zero change from any source; the same
      * evidence has to govern the same claim here.
+     *
+     * The word is "intraday", not "live". The move test proves the price came
+     * off a tape; it proves nothing about DELAY, and nothing in the EODHD
+     * entitlement path establishes a real-time tier rather than the delayed
+     * feed its standard plans serve. This test used to pin the overclaim.
      */
     expect(EXPANSION).toMatch(/Number\.isFinite\(move\) && move !== 0/)
-    expect(EXPANSION).toMatch(/corroborated \? 'live' : 'undated'/)
+    expect(EXPANSION).toMatch(/corroborated \? 'intraday' : 'undated'/)
+    // The claim this surface must not make.
+    expect(EXPANSION).not.toMatch(/corroborated \? 'live'/)
   })
 
   it('names an undated price rather than leaving the stamp blank', () => {

@@ -25,15 +25,117 @@
   /* One accent for the whole surface, so interaction states agree. */
   --lists-accent: 15 23 42;          /* slate-900 */
   --lists-attention: 245 158 11;     /* amber-500 */
+
+  /*
+   * Measured off the running prototype, not eyeballed from the screenshot.
+   *
+   * The feedback was that this surface "still looks too much like the
+   * original application with a sidebar added". Reading the two side by side
+   * in the browser, the difference is not ornament -- it is five primitives:
+   *
+   *   heading colour   proto rgb(107,123,145)  app rgb(156,163,175)
+   *   heading weight   650                     600
+   *   heading track    0.45px                  0.7px
+   *   header band      #f6f8fb + 1px rule      transparent, NO rule
+   *   row rule         rgb(237,240,244)        rgb(241,245,249)
+   *   page behind      #f6f7f9                 transparent
+   *
+   * The app was fainter on every text primitive and had no figure/ground at
+   * all: a white table on a white page reads as a form, while a white surface
+   * on a tinted page reads as a workspace. These variables carry the
+   * prototype's values so the rules below state intent rather than hex.
+   */
+  --lists-page: 246 247 249;         /* --bg    behind the surface */
+  --lists-surface-bg: 255 255 255;   /* --surface */
+  --lists-head: 107 123 145;         /* --muted  column headings */
+  --lists-head-bg: 246 248 251;      /* the header band */
+  --lists-rule: 220 227 236;         /* --line   boundary hairline */
+  --lists-rule-soft: 237 240 244;    /* --line2  between rows */
+  --lists-faint: 135 147 163;        /* --faint  secondary text */
+}
+
+/*
+ * Figure and ground -- the single biggest reason this read as "the original
+ * with a sidebar". Everything was transparent over the page's white, so the
+ * table, the header strip and the page were one undifferentiated plane. The
+ * prototype puts a white surface on a tinted page; that one move is what
+ * makes a table of holdings look like a workspace rather than a form.
+ * Scoped to this surface, so no other table in the product changes.
+ */
+.lists-workspace {
+  background: rgb(var(--lists-page));
+  /* The variables live on `.lists-surface`, which is a descendant, so the
+     column needs its own copy of the one token it uses. */
+  --lists-page: 246 247 249;
+}
+.dark .lists-workspace {
+  background: rgb(10 14 22);
+}
+
+/*
+ * The table is a card on that page, matching the prototype's `.table-wrap`:
+ * white, 7px, a single hairline, no shadow. The shadow token exists in the
+ * prototype but its table does not use one -- a raised card in a dense
+ * workspace reads as a dialog.
+ */
+.lists-surface {
+  background: rgb(var(--lists-surface-bg));
+  border: 1px solid rgb(var(--lists-rule));
+  border-radius: 7px;
+  overflow: hidden;
+}
+.dark .lists-surface {
+  background: rgb(17 24 39);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/*
+ * The header is a band, not floating text.
+ *
+ * Without a tint and a closing rule the headings sat on the same plane as the
+ * first row, so the eye had nothing telling it where the data began. One
+ * hairline, once per boundary -- the rule this file already states.
+ */
+.lists-surface .pro-table-header {
+  background: rgb(var(--lists-head-bg));
+  border-bottom: 1px solid rgb(var(--lists-rule));
+}
+.dark .lists-surface .pro-table-header {
+  background: rgb(17 24 39);
+  border-bottom-color: rgba(255, 255, 255, 0.09);
+}
+
+/*
+ * The prototype's row rule, one step stronger than slate-100. A boundary the
+ * eye cannot find is not a boundary.
+ */
+.lists-surface .pro-table-row {
+  border-bottom-color: rgb(var(--lists-rule-soft));
+}
+.dark .lists-surface .pro-table-row {
+  border-bottom-color: rgba(255, 255, 255, 0.055);
 }
 
 /* ── Header row ──────────────────────────────────────────────────────── */
 
 .lists-surface .pro-table-header-cell {
-  @apply text-[10px] font-semibold uppercase text-gray-400 dark:text-gray-500;
-  letter-spacing: 0.07em;
+  @apply text-[10px] uppercase;
+  /*
+   * A column heading has to be readable to be a heading.
+   *
+   * gray-400 at 0.07em tracking was reported as "too faint" and measured
+   * three steps lighter than the prototype's. 650 is not a Tailwind step, so
+   * the weight is set directly; the tighter track is what lets the darker
+   * colour read as structure rather than as shouting.
+   */
+  color: rgb(var(--lists-head));
+  font-weight: 650;
+  letter-spacing: 0.045em;
   padding-top: 0.45rem;
   padding-bottom: 0.45rem;
+}
+.dark .lists-surface .pro-table-header-cell {
+  color: rgb(148 163 184);
 }
 
 .lists-surface .pro-table-header-cell.sorted {
@@ -174,13 +276,16 @@
   background-color: rgb(23 32 48) !important;
 }
 
+/* Paints, does not take layout — see the note in table-styles.css. A
+   border here moved every cell in a selected row 2px right, so the row's
+   checkbox left the header's column the moment it was ticked. */
 .lists-surface .pro-table-row.selected {
   background: rgba(15, 23, 42, 0.045) !important;
-  border-left: 2px solid rgb(15 23 42);
+  box-shadow: inset 2px 0 0 0 rgb(15 23 42);
 }
 .dark .lists-surface .pro-table-row.selected {
   background: rgba(255, 255, 255, 0.07) !important;
-  border-left-color: rgb(241 245 249);
+  box-shadow: inset 2px 0 0 0 rgb(241 245 249);
 }
 
 /*
@@ -213,14 +318,43 @@
  * Recessed rather than raised — the workbench sits inside the list, it does not
  * float above it.
  */
+/*
+ * The panel has to look like it belongs to the row above it.
+ *
+ * It did not. The row carries a 2px accent on its left edge; the panel
+ * carried none, so the accent stopped dead at the boundary and the panel
+ * read as a separate block that happened to appear underneath. And its tint
+ * -- rgb(250,251,253) -- was chosen when the table sat on a white page; now
+ * that the table is a white card, a tint one step off white is invisible.
+ *
+ * Two changes, both restrained: the accent CONTINUES down the panel's left
+ * edge as one unbroken line from the row into the content, and the tint
+ * steps far enough from the card to read as an inset region. The top edge is
+ * deliberately left open -- a rule there would cut the accent in half, which
+ * is the connection this is trying to make.
+ */
 .lists-surface .pro-expanded-row {
-  background: rgb(250 251 253);
-  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgb(246 248 251);
+  box-shadow: inset 2px 0 0 0 rgb(15 23 42);
+  border-bottom: 1px solid rgb(var(--lists-rule));
   padding: 0 !important;
 }
 .dark .lists-surface .pro-expanded-row {
   background: rgb(15 20 30);
+  box-shadow: inset 2px 0 0 0 rgb(241 245 249);
   border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+/*
+ * And the row's own bottom hairline goes, so the accent is ONE line rather
+ * than two segments with a rule across them. The row keeps its inset accent;
+ * only the 1px that separated it from its own panel is dropped.
+ */
+.lists-surface .pro-table-row.expanded {
+  box-shadow: inset 2px 0 0 0 rgb(15 23 42) !important;
+}
+.dark .lists-surface .pro-table-row.expanded {
+  box-shadow: inset 2px 0 0 0 rgb(241 245 249) !important;
 }
 
 /* ── Selection is a property of the CELL ──────────────────────────────────

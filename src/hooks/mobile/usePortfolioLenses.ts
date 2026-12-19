@@ -9,7 +9,7 @@ import { isPriceable, targetIsPlausible } from '../../lib/signals/instruments'
 import { fetchLatestBenchmarkWeightsFor } from '../../lib/holdings/benchmark-latest-query'
 import { currentBook, type CurrentBook } from '../../lib/holdings/portfolio-context'
 import { markFor, currentRows } from '../../lib/portfolio/holdings'
-import { marketObservationFor, reachedCase } from '../../lib/signals/target-basis'
+import { marketObservationFor, reachedCase, groupLaddersByAnalyst } from '../../lib/signals/target-basis'
 import { fetchLatestClosesForAssets } from '../../lib/market-data/latest-closes'
 
 /**
@@ -199,10 +199,25 @@ export interface TargetBreach {
    */
   caseName: string | null
   /**
-   * The whole ladder for this name, so the card can let the reader choose
+   * ONE analyst's ladder for this name, so the card can let the reader choose
    * which case they are editing rather than guess.
+   *
+   * One analyst's, not the asset's. `analyst_price_targets` is keyed per
+   * user, so merging two people's cases into a single price-sorted list
+   * destroys the bear < base < bull ordering every rule here assumes. See the
+   * note on `allCases` for the GOOGL card this produced.
    */
   cases: { id: string; name: string; price: number }[]
+  /**
+   * How many analysts hold a ladder on this name, this one included.
+   *
+   * Greater than 1 means the card is reporting ONE view among several, and
+   * the prose must not phrase it as the firm's. It is a count rather than a
+   * list of names on purpose: resolving names needs another query on the
+   * dashboard's critical path, and the count is enough to stop the card
+   * overclaiming.
+   */
+  ladderAuthors: number
   conviction: string | null
   heldIn: string[]
   /** Ids matching `heldIn`, so a context chip can route to the book. */
@@ -411,6 +426,16 @@ interface TargetInfo {
   timeframe: string | null
   rolling: boolean
   createdAt: string
+  /**
+   * The scenario this row belongs to — "Bear", "Base", "Bull".
+   *
+   * The writer below already set this and the interface did not declare it,
+   * so `tsc` was reporting it and nothing downstream could read it as typed.
+   * Declared rather than deleted: naming the case is the whole point of the
+   * Case-vs-price fix, and a card that says "target reached" without saying
+   * WHICH target asks the reader to guess among their own three numbers.
+   */
+  caseName: string | null
   /** `analyst_price_targets.user_id`. See `StaleTarget.authorId`. */
   authorId?: string | null
 }
@@ -995,14 +1020,48 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
        * a number whose identity they cannot see. Carrying the whole ladder is
        * what makes the case selectable on the card.
        */
-      const allCases = new Map<string, { id: string; name: string; price: number }[]>()
-      for (const t of (targets ?? []) as any[]) {
-        const p0 = Number(t.price)
-        if (!t.asset_id || !Number.isFinite(p0) || p0 <= 0) continue
-        const list = allCases.get(t.asset_id) ?? []
-        list.push({ id: t.id, name: (t.scenarios?.name ?? 'Target') as string, price: p0 })
-        allCases.set(t.asset_id, list)
-      }
+      /*
+       * ── Keyed by asset AND author, which it was not ──────────────────────
+       *
+       * A LADDER BELONGS TO ONE ANALYST. `analyst_price_targets` is keyed
+       * (organization_id, scenario_id, user_id), so two people can each hold a
+       * Bear, a Base and a Bull on the same name, and those are two ladders,
+       * not six rungs of one.
+       *
+       * This map was keyed on `asset_id` alone, so it merged them and then
+       * sorted the result by price. On a name where the analysts disagree, the
+       * merged list is no longer ordered bear < base < bull, and the rule
+       * below -- "the lowest case is the floor, not a goal" -- silently
+       * discards whichever row happens to be cheapest regardless of which
+       * scenario it is.
+       *
+       * Measured on Brightwater, GOOGL at $269.72 with four official rows:
+       *
+       *     $185  Base  Emily Thompson
+       *     $190  Bear  David Mitchell
+       *     $285  Base  David Mitchell
+       *     $340  Bull  David Mitchell
+       *
+       * Merged and sorted, the floor-drop removed THOMPSON'S BASE, and the
+       * highest rung the price had passed was MITCHELL'S BEAR. The dashboard
+       * therefore announced "GOOGL has reached the target you set for it" at
+       * $190, while the author's own base case sat 5.4% ABOVE the market and
+       * unreached. It reported a thesis playing out by pointing at the
+       * downside scenario.
+       *
+       * That is the exact failure the comment on `reachedCase` was written to
+       * fix -- "a price above the bear case is not an achievement, it is
+       * Tuesday" -- fixed within one analyst's ladder and still live across
+       * two. Keying by author is what makes the ordering assumption true
+       * again, so the floor really is that ladder's floor.
+       */
+      const ladders = groupLaddersByAnalyst(((targets ?? []) as any[]).map(t => ({
+        id: String(t.id),
+        assetId: (t.asset_id ?? null) as string | null,
+        authorId: (t.user_id ?? null) as string | null,
+        scenarioName: (t.scenarios?.name ?? null) as string | null,
+        price: t.price,
+      })))
       for (const t of (targets ?? []) as any[]) {
         if (!t.asset_id || target.has(t.asset_id)) continue
         const p = Number(t.price)
@@ -1146,7 +1205,25 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
          * A name with a single case has no floor to exclude, so that one still
          * counts — there is no ladder to reason about.
          */
-        const ladder = [...(allCases.get(assetId) ?? [])].sort((a, b) => a.price - b.price)
+        /*
+         * ONE analyst's ladder -- the author of the row that ranked first.
+         *
+         * Ranking is `is_official desc, created_at desc`, so this is the most
+         * recent official view on the name, and `t.authorId` is who holds it.
+         * Reading their ladder and nobody else's is what keeps bear < base <
+         * bull true, which is the assumption every rule below depends on.
+         *
+         * The other analysts' ladders are deliberately NOT merged in and
+         * deliberately NOT raised as extra cards. A second analyst
+         * disagreeing is a real and interesting fact, but it is a fact about
+         * the asset's case, and it belongs on the Asset Page where both
+         * ladders can be shown side by side -- not smuggled into a card whose
+         * sentence has room for one number. `ladderAuthors` carries the count
+         * so the card can say that the view it is reporting is one of
+         * several, rather than implying it is the firm's.
+         */
+        const ladder = ladders.ladderFor(assetId, t.authorId ?? null)
+        const ladderAuthors = Math.max(1, ladders.authorsFor(assetId))
         /*
          * ── Current proximity, not a historical crossing ──────────────────
          *
@@ -1182,6 +1259,7 @@ export function usePortfolioLenses(options?: { enabled?: boolean }) {
             bookMark,
             caseName: hit.name ?? null,
             cases: ladder,
+            ladderAuthors,
             overshootPct: ((marketPrice as number) - hit.price) / hit.price,
             statedAt: t.createdAt,
             conviction: convictionOf.get(assetId) ?? null,

@@ -65,10 +65,20 @@ vi.mock('../../coverage/CoverageDisplay', () => ({
   CoverageDisplay: ({ coverage }: { coverage: unknown[] }) =>
     <div data-testid="coverage">{coverage.length} covering</div>,
 }))
-/* The ladder visual has its own suite and needs a sized container. */
+/*
+ * The ladder visual has its own suite and needs a sized container.
+ *
+ * It reports the spot it was handed. The stub used to ignore its props, which
+ * is why nothing noticed that this one call site was passing the stored close
+ * while every other figure on the same card used the intraday quote.
+ */
 vi.mock('../../portfolio-v2/PortfolioVisual', async importOriginal => {
   const actual = await importOriginal<typeof import('../../portfolio-v2/PortfolioVisual')>()
-  return { ...actual, FrameworkScale: () => <div data-testid="ladder" /> }
+  return {
+    ...actual,
+    FrameworkScale: ({ spot }: { spot: number }) =>
+      <div data-testid="ladder" data-spot={String(spot)} />,
+  }
 })
 /*
  * The briefing runs a model call and has its own suite
@@ -93,6 +103,13 @@ const position = (over: Partial<AssetWorkspaceData['positions'][number]> = {}) =
   avgCost: 165.2, unrealisedGain: 2_020, unrealisedPct: 6.23,
   asOf: '2025-08-01', ...over,
 })
+
+/* NVDA's published framework, the one the defect below was measured on. */
+const rung3: AssetWorkspaceData['rungs'] = [
+  { scenarioId: 's-bear', name: 'Bear', price: 85, probability: 0.2, timeframe: '12 months', reasoning: null, id: 't-bear', userId: null },
+  { scenarioId: 's-base', name: 'Base', price: 150, probability: 0.55, timeframe: '12 months', reasoning: null, id: 't-base', userId: null },
+  { scenarioId: 's-bull', name: 'Bull', price: 240, probability: 0.25, timeframe: '12 months', reasoning: null, id: 't-bull', userId: null },
+]
 
 function renderSnapshot(props: Partial<React.ComponentProps<typeof InvestmentSnapshot>> = {}) {
   return render(
@@ -278,12 +295,25 @@ describe('absent data says it is absent', () => {
     expect(line.textContent ?? '').not.toMatch(/conviction/)
   })
 
-  it('says plainly when nobody has rated it, with the way to fix that', () => {
+  it('says the rating is unassigned, with the way to fix that', () => {
     ratings = []
     consensus = []
     renderSnapshot()
-    expect(screen.getByTestId('snapshot-position-line'))
-      .toHaveTextContent(/Nobody has rated .* yet/)
+    const line = screen.getByTestId('snapshot-position-line')
+    expect(line).toHaveTextContent(/Rating not assigned/)
+    expect(line).toHaveTextContent(/Record a rating/)
+
+    /*
+     * The claim this must NOT make.
+     *
+     * "Nobody has rated NVDA yet" rendered directly above a written thesis,
+     * a three-case ladder and a synthesized firm verdict, and read as "nobody
+     * has looked at this name" -- which the rest of the card visibly
+     * contradicted. A rating is an explicit act, distinct from research
+     * sentiment and from valuation upside, and the copy may only report that
+     * the act has not happened.
+     */
+    expect(line).not.toHaveTextContent(/Nobody has/i)
   })
 })
 
@@ -845,6 +875,46 @@ describe('personal vs firm distinction (Phase 3)', () => {
     expect(screen.queryByText(/differing views/)).toBeNull()
     expect(screen.queryByText(/2 views/)).toBeNull()
     expect(screen.getByTestId('snapshot-our-view')).toHaveTextContent('We think LLY wins')
+  })
+
+  /*
+   * ── One card, one price ───────────────────────────────────────────────
+   *
+   * Measured on NVDA in the running app: the expected value read "+12.9%",
+   * computed off the intraday quote 141.22, while the framework scale drew
+   * its marker at 136.65 -- the last stored close -- under a heading that
+   * says "Spot against the framework". The percentages and the marker were
+   * answering the same question off two different prices, which is the
+   * defect the Positions table had in the other direction.
+   */
+  it('marks the framework scale at the same price the returns are computed from', () => {
+    data = {
+      ...BASE,
+      spot: 136.65,
+      rungs: rung3,
+      ladder: {
+        assetId: 'a-1', symbol: 'NVDA', companyName: 'NVIDIA Corporation',
+        cases: rung3, updatedAt: '2026-12-14T00:00:00Z', valid: true, reason: '',
+        authorId: null, otherAuthorIds: [], authorCount: 1, conflictingOfficial: false,
+      },
+    }
+    renderSnapshot({ currentQuote: { price: 141.22, timestamp: '2026-12-18T21:00:00Z' } })
+    expect(screen.getByTestId('ladder')).toHaveAttribute('data-spot', '141.22')
+  })
+
+  it('falls back to the stored close when no quote has arrived', () => {
+    data = {
+      ...BASE,
+      spot: 136.65,
+      rungs: rung3,
+      ladder: {
+        assetId: 'a-1', symbol: 'NVDA', companyName: 'NVIDIA Corporation',
+        cases: rung3, updatedAt: '2026-12-14T00:00:00Z', valid: true, reason: '',
+        authorId: null, otherAuthorIds: [], authorCount: 1, conflictingOfficial: false,
+      },
+    }
+    renderSnapshot({ currentQuote: undefined })
+    expect(screen.getByTestId('ladder')).toHaveAttribute('data-spot', '136.65')
   })
 
   it('invites a view when nothing is written, without faking one', () => {

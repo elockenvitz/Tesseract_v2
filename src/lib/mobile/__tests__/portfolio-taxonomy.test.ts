@@ -148,7 +148,7 @@ describe('only a held break is a Portfolio card', () => {
     expect(categoryOf({ kind: 'scenario', card })).toBe('decisions')
     // And its copy is untouched, which is the point: it is a real research
     // observation about a covered name, not a capital issue.
-    expect(card.headline).toBe('AAPL is trading below every case you modelled')
+    expect(card.headline).toBe('AAPL is trading below every recorded case')
   })
 
   it('does not relabel every scenario card as Portfolio', () => {

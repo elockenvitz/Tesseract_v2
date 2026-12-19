@@ -27,13 +27,19 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { supabase } from '../../lib/supabase'
 import { assetAccess } from '../../lib/market-data/supabase-asset-source'
-import { evaluateCriteria } from '../../lib/lists/screen-evaluator'
+import {
+  evaluateCriteriaTri, countScreenResults,
+  screenPriceBasis, screenUpsidePct,
+} from '../../lib/lists/screen-evaluation'
 import type { ScreenCriteria } from '../../lib/lists/screen-types'
+import { useListPriceHistory } from './useListPriceHistory'
+import { useLatestCloses } from './useLatestCloses'
 import { useOrganizationOptional } from '../../contexts/OrganizationContext'
 import { fetchAssetOverlays, applyAssetOverlay } from '../../lib/research/asset-overlay'
+import { selectCurrentLadders, type TargetRow } from '../../lib/signals/current-ladder'
 
 interface UseScreenResultsOptions {
   enabled: boolean
@@ -112,15 +118,122 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
   })
 
   const { data: priceTargets = [] } = useQuery({
-    queryKey: ['screen-price-targets'],
+    /* Org-scoped in the key because the canonical store IS org-scoped (the
+     * legacy table's rows were too, but this query had no org in its key and
+     * would have served one org's targets to the next). */
+    queryKey: ['screen-price-targets', currentOrgId],
     queryFn: async () => {
+      /*
+       * ── Repointed from `price_targets` to the canonical store ─────────
+       *
+       * An asset's cases live in `analyst_price_targets`. That is where the
+       * dashboard signal cards, the list row signals, the Asset Workspace,
+       * the mobile lenses, Ideas, Capture and the outcome history chart all
+       * read, and `asset-page-trust.test.ts` records `price_targets` as the
+       * LEGACY ladder table, inert and pending removal -- its only writers,
+       * `handlePriceTargetSave` and the two mutations it reaches, are
+       * callerless.
+       *
+       * This query was the last live reader of the legacy table, so screening
+       * criteria were computed from a second, frozen set of targets while
+       * every other surface read the real ones. Two stores, two answers to
+       * "what is the case", and the screen quietly used the stale one.
+       *
+       * The case name comes from `scenarios` (global reference data, no
+       * organization column by design) rather than a `type` column, so it is
+       * read through an embedded `!inner` join and lowercased below. No
+       * expression goes in `select` -- PostgREST truncates computed columns.
+       */
+      /*
+       * ── The author rule applies here too (2026-12-16) ──────────────────
+       *
+       * This query used to select `asset_id, price, scenarios!inner(name)` and
+       * flatMap EVERY row into a screening criterion. Two consequences, both
+       * live:
+       *
+       *   - every generation of a case screened, not just the current one, so
+       *     a 2025 bull target an analyst has since revised down still matched
+       *     a "bull above X" screen;
+       *   - every ANALYST's rows screened together, so an asset matched on a
+       *     colleague's bull case beside its own bear case -- the same
+       *     cross-author mixing corrected in `selectCurrentLadders`.
+       *
+       * Measured on production 2026-12-16: 5 assets carry priced rows from
+       * more than one analyst, $AAPL from three.
+       *
+       * So the rows go through the canonical selector rather than a fourth
+       * local convention. `user_id`, `is_official`, `updated_at`, `created_at`
+       * and `id` are selected because that is what the precedence needs -- the
+       * previous select named none of them, which is why no author rule could
+       * have been applied downstream even if somebody had wanted one.
+       */
+      /*
+       * ── Org-scoped explicitly, not by RLS alone ──────────────────────────
+       *
+       * This query was ALWAYS unscoped. It carried `currentOrgId` in its cache
+       * key and said "the canonical store IS org-scoped" three lines above,
+       * and then filtered on nothing -- relying entirely on RLS, exactly as
+       * the coverage query below it used to before it was given the same
+       * filter for the same reason.
+       *
+       * The org-scope scanner did not catch it, and the way it missed it is
+       * worth recording: its 40-line window from this `.from(` reached the
+       * COVERAGE query's `.eq('organization_id', ...)` further down the file
+       * and accepted that as proof THIS query was scoped. Widening the select
+       * for the author rule pushed that unrelated match out of the window, so
+       * the scanner started reporting a defect that had been there all along.
+       * It looked like a regression in CI and was not one -- see the gate
+       * finding recorded with this change.
+       *
+       * `organization_id` is NOT NULL on all production rows, so filtering is
+       * safe and does not hide data. `enabled` now waits for the org id for
+       * the same reason the coverage query does: without it the filter would
+       * be `.eq('organization_id', null)` and screen nothing.
+       */
       const { data, error } = await supabase
-        .from('price_targets')
-        .select('asset_id, type, price')
+        .from('analyst_price_targets')
+        .select('id, asset_id, scenario_id, price, user_id, is_official, updated_at, created_at, scenarios!inner(name)')
+        .eq('organization_id', currentOrgId!)
       if (error) throw error
-      return (data ?? []) as PriceTargetRow[]
+
+      /*
+       * `selectCurrentLadders` skips rows with no ticker, because a feed card
+       * has nothing to name without one. This screen never reads the symbol --
+       * it emits only asset_id, type and price -- so the asset id stands in
+       * for it. That keeps every asset in scope while reusing the selector
+       * verbatim instead of copying its precedence into this file.
+       */
+      const ladderRows = (data ?? []).map((row) => {
+        const r = row as unknown as TargetRow & { asset_id: string | null }
+        return {
+          ...r,
+          assets: { id: String(r.asset_id ?? ''), symbol: String(r.asset_id ?? ''), company_name: null },
+        } as TargetRow
+      })
+
+      return selectCurrentLadders(ladderRows).flatMap((ladder) =>
+        /*
+         * Not gated on `ladder.valid`. Validity means "describes a range",
+         * which is what a feed CARD needs; a screen criterion is per-case, so
+         * a single coherent case still screens. What it must not do is screen
+         * on a case that is somebody else's.
+         */
+        ladder.cases.flatMap((c) => {
+          /* Only the three case names screen. Anything else is a scenario this
+           * screen has no criterion for, and inventing one would be worse than
+           * omitting it. */
+          const name = c.name.toLowerCase()
+          if (name !== 'bull' && name !== 'base' && name !== 'bear') return []
+          if (!Number.isFinite(c.price)) return []
+          return [{
+            asset_id: ladder.assetId,
+            type: name as PriceTargetRow['type'],
+            price: c.price,
+          }]
+        }),
+      ) as PriceTargetRow[]
     },
-    enabled,
+    enabled: enabled && !!currentOrgId,
     staleTime: 60_000
   })
 
@@ -172,6 +285,57 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
   }, [priceTargets, coverage])
 
   // Enrich each asset with screening-friendly derived fields
+  /*
+   * ── The price a screen compares against ──────────────────────────────
+   *
+   * This used to read `assets.current_price`, which is a fossil: 0 of the 39
+   * registered securities on staging carry a value in that column. Every
+   * expected-return field therefore divided by null and came back null, so
+   * "internal expected return above 15%" — the differentiated field this
+   * product screens on — matched nothing, for every security, silently.
+   *
+   * `useListPriceHistory` reads `price_history_cache`, which is the same
+   * table the List rows, the Market column and the opened inspector chart
+   * read. Sourcing the price here means a screen cannot disagree with the
+   * row it renders.
+   *
+   * It is a DAILY CLOSE, not an intraday quote. Expected return computed
+   * against it is a return against the last close, which is the right basis
+   * for a screen (a screen is not a trade ticket) but must not be described
+   * as a live number anywhere it surfaces.
+   *
+   * The hook budgets at MAX_SYMBOLS=48 names. Staging's universe is 39, so
+   * every security is covered; production's is ~911, where most will come
+   * back `covered: false`. That is deliberately NOT the same as "no price":
+   * an uncovered symbol yields null below and lands in insufficient-data,
+   * never in a match and never in a definitive failure.
+   */
+  const symbols = useMemo(
+    () => allAssets.map(a => (a as { symbol?: string | null }).symbol),
+    [allAssets],
+  )
+  const { marketFor, isLoading: isLoadingPrices } = useListPriceHistory(symbols, { enabled })
+
+  /*
+   * ── The price basis for the WHOLE universe, not the first 48 ──────────
+   *
+   * `useListPriceHistory` fetches ~130 closes per name and stops at 48,
+   * which is right for a list and wrong for a screen: past the 48th name
+   * every price condition answered "insufficient data" because the READ
+   * had stopped, not because the security was unpriced. Those two are the
+   * exact pair this engine exists to tell apart.
+   *
+   * `useLatestCloses` reads a ten-day window across every symbol instead
+   * of a long series per symbol, and reduces to the newest close each. On
+   * production that is ~1,608 rows for all 216 priced securities — fewer
+   * than the old 48-name read, covering the entire universe.
+   *
+   * The series hook stays for `_return1M` / `_return6M`, which genuinely
+   * need more than one point. Those two remain limited to its budget and
+   * say so through `_priceCovered`.
+   */
+  const latest = useLatestCloses(symbols, { enabled })
+
   const enriched = useMemo(() => allAssets.map(globalAsset => {
     // Global reference row + this organisation's overlay, merged explicitly.
     // No overlay (no org, or nothing recorded) leaves every proprietary field
@@ -184,14 +348,49 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
     const bear = targets.find(t => t.type === 'bear')
     const cov = joined.coverageByAsset.get(a.id) ?? []
 
-    const price = typeof a.current_price === 'number' ? a.current_price : null
+    const market = marketFor(a.symbol)
+    /*
+     * The whole-universe read FIRST, the series read only as a fallback.
+     *
+     * Both read `price_history_cache` and both yield a daily close, so
+     * they cannot disagree about what the price is — only about whether
+     * they have one. `useLatestCloses` has one for every priced security;
+     * the series hook has one for the first 48. Preferring the former is
+     * what makes a price condition evaluable past the 48th row.
+     */
+    const latestClose = latest.closeFor(a.symbol)
+    const price = latestClose
+      ? screenPriceBasis({ lastClose: latestClose })
+      : screenPriceBasis(market)
+    const ageDays = latestClose ? latest.ageFor(a.symbol) : market.ageDays
     const upsidePct = (targetPrice: number | undefined) =>
-      (targetPrice != null && price != null && price > 0)
-        ? ((targetPrice - price) / price) * 100
-        : null
+      screenUpsidePct(targetPrice, price)
 
     return {
       ...a,
+      // Market data, from the same cache the row's Market column draws.
+      // `m1`/`m6` carry their own refusal reason when there is no series;
+      // taking `.pct` keeps null as null rather than coercing it to 0.
+      _lastClose: price,
+      _priceAgeDays: ageDays,
+      /*
+       * The two SERIES fields. These still come from the capped read,
+       * because a 1M or 6M return needs a point ~30 or ~180 days back as
+       * well as today's. Past its budget they are null — insufficient
+       * data, never a zero return.
+       */
+      _return1M: market.m1.pct,
+      _return6M: market.m6.pct,
+      /**
+       * Whether this security has a usable close AT ALL.
+       *
+       * Was `market.covered`, which meant "inside the first 48 symbols" —
+       * so it reported "no price" for securities that were priced and
+       * merely unread. It now reflects the whole-universe read, so false
+       * means the cache genuinely holds no recent close for this name.
+       * On production that is the ordinary case for ~696 of 912 assets.
+       */
+      _priceCovered: (latestClose || market.covered) ? 'yes' : null,
       _bullTargetPrice: bull?.price ?? null,
       _baseTargetPrice: base?.price ?? null,
       _bearTargetPrice: bear?.price ?? null,
@@ -206,15 +405,42 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
       _hasCoverage: cov.length > 0 ? 'yes' : null,
       _coverageCount: cov.length
     }
-  }), [allAssets, joined, overlays])
+  }), [allAssets, joined, overlays, marketFor, latest])
 
   const matching = useMemo(() => {
     if (!enabled || !criteria) return []
-    return enriched.filter(a => evaluateCriteria(a, criteria))
+    // `=== true` and nothing else. A security whose conditions could not be
+    // evaluated is reported separately (see `counts`), never filtered in.
+    return enriched.filter(a => evaluateCriteriaTri(a, criteria) === true)
   }, [enriched, criteria, enabled])
 
-  // Shape to match unfilteredAssets contract in ListTab.
-  const assets = useMemo(() => matching.map(a => ({
+  /*
+   * Every security in exactly one bucket, so the result bar can state what
+   * it actually evaluated: matched + failed + insufficient === total. A bar
+   * that reports only "12 matches of 39" invites the reader to assume the
+   * other 27 were tested and failed.
+   */
+  const counts = useMemo(
+    () => countScreenResults(enriched, criteria),
+    [enriched, criteria],
+  )
+
+  /** The securities a condition could not be decided for. */
+  const insufficient = useMemo(() => {
+    if (!enabled || !criteria) return []
+    return enriched.filter(a => evaluateCriteriaTri(a, criteria) === null)
+  }, [enriched, criteria, enabled])
+
+  /*
+   * Shape to match the `unfilteredAssets` contract in ListTab.
+   *
+   * `_rowId` is prefixed `screen:` precisely because these rows are NOT
+   * `asset_list_items`: a mutation that treated one as a list row would
+   * look up an id that cannot exist rather than find a real membership.
+   * Every list-membership attribute is null for the same reason — a
+   * security's presence in a screen result is not something anyone added.
+   */
+  const shapeRow = useCallback((a: any) => ({
     ...a,
     _rowId: `screen:${a.id}`,
     _sortOrder: null,
@@ -230,12 +456,30 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
     _dueDate: null,
     _isFlagged: false,
     _tags: [] as Array<{ id: string; name: string; color: string }>
-  })), [matching])
+  }), [])
+
+  const assets = useMemo(() => matching.map(shapeRow), [matching, shapeRow])
+  const universeRows = useMemo(() => enriched.map(shapeRow), [enriched, shapeRow])
 
   return {
     assets,
-    isLoading: isLoadingAssets,
+    /*
+     * The whole enriched universe, screened or not.
+     *
+     * `assets` is the MATCHES, and `matching` is deliberately empty when
+     * there are no criteria — a saved screen with no rules should show
+     * nothing rather than silently become "every security". All Assets
+     * needs the opposite default: no criteria there means the universe, so
+     * it reads this instead. Same rows, same enrichment, same engine; only
+     * the empty-criteria case differs, and each surface states its own.
+     */
+    universe: universeRows,
+    isLoading: isLoadingAssets || isLoadingPrices || latest.isLoading,
     rawCount: allAssets.length,
-    matchCount: matching.length
+    matchCount: matching.length,
+    /** Matched / failed / insufficient, summing to the evaluated universe. */
+    counts,
+    /** Rows whose verdict was indeterminate, for the insufficient-data view. */
+    insufficient,
   }
 }

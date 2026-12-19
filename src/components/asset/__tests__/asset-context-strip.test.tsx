@@ -43,7 +43,13 @@ describe('AssetContextStrip — absence is quiet, never "Not set"', () => {
   it('an asset with no data shows no "Not set" anywhere', () => {
     renderStrip()
     expect(screen.queryByText(/not set/i)).toBeNull()
-    expect(screen.getByText('No rating yet')).toBeTruthy()
+    /* "Not assigned", not "No rating yet": a rating is an explicit act, and
+       its absence says nothing about whether research exists. This cell sits
+       beside a written thesis and a three-case ladder on a covered name. It
+       still belongs to this test's family -- specific wording per cell, never
+       a generic "Not set". */
+    expect(screen.getByText('Not assigned')).toBeTruthy()
+    expect(screen.queryByText(/no rating yet/i)).toBeNull()
     expect(screen.getByText('No target yet')).toBeTruthy()
     expect(screen.getByText('Not held')).toBeTruthy()
     expect(screen.getByText('None open')).toBeTruthy()
@@ -86,12 +92,239 @@ describe('AssetContextStrip — firm consensus vs the reader', () => {
 })
 
 describe('AssetContextStrip — target, upside, exposure attribution, freshness', () => {
-  it('computes upside from the live spot and labels the target as the firm’s', () => {
+  it('computes upside from the live spot, and says nothing about whose target it is', () => {
+    // A target with no basis is a number the hook could not attribute. The
+    // old assertion wanted "firm target" here, which attributed it to the
+    // whole firm on no evidence at all.
     ws.data = { ...EMPTY_WS, target: 1480 }
     renderStrip(1240)
     expect(screen.getByText('$1,480')).toBeTruthy()
     expect(screen.getByText('+19.4%')).toBeTruthy() // (1480-1240)/1240
-    expect(screen.getByText('firm target')).toBeTruthy()
+    expect(screen.queryByText('firm target')).toBeNull()
+  })
+
+  /*
+   * The strip published an ARBITRARY CASE as the firm's number.
+   *
+   * Every asset in this book with an official target has several: Bull, Base
+   * and Bear are each `is_official`. Measured on staging, Brightwater, 22 of
+   * 22. The strip took whichever row the unordered query returned first,
+   * labelled it "firm target", and printed its upside beside it. On $NVDA
+   * that was the bull case -- 240 at "+94.1%" against a weighted 159.50 and a
+   * 123.62 price, a gap that averages $129.75 across the 20 weighted assets.
+   *
+   * The label must now say what the number is. These three tests pin the
+   * three answers; the sub-label is the whole point, so each asserts it.
+   */
+  it('says the number is a BLEND, not the firm target, when the cases are weighted', () => {
+    // 240*.25 + 150*.55 + 85*.20 = 159.50, the real $NVDA ladder.
+    ws.data = {
+      ...EMPTY_WS,
+      target: 159.5,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      // The real $NVDA position: Mitchell covers it and nobody else has
+      // published, so the number IS the current coverage case.
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 1,
+    }
+    renderStrip(125.18)
+    expect(screen.getByText('coverage view, weighted across 3 cases')).toBeTruthy()
+    // The old label would be a lie here, so it must be gone.
+    expect(screen.queryByText('firm target')).toBeNull()
+    expect(screen.getByText('+27.4%')).toBeTruthy()
+    // One author: nothing to say about anyone else.
+    expect(screen.queryByText(/other analyst/)).toBeNull()
+  })
+
+  it('says COVERAGE, never FIRM, and never implies an authority the schema lacks', () => {
+    /*
+     * The distinction the whole contract turns on.
+     *
+     * A complete weighted set from the current coverer is the current
+     * coverage case. It is not the firm's target, because
+     * `analyst_price_targets` has no column that expresses firm-level
+     * authority -- `is_official` is set by a trigger from
+     * `is_covering_analyst` and records who wrote the row, not who endorsed
+     * it. Any surface printing "firm" is claiming an authority that does not
+     * exist in the data.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+    }
+    renderStrip(250)
+    expect(screen.getByText('coverage view, weighted across 3 cases')).toBeTruthy()
+    /*
+     * Scoped to the price-target sub-label on purpose. A blanket /firm/i here
+     * matched "Firm rating", which is a DIFFERENT and legitimate fact: a
+     * rating is an established firm-level position, a probability-weighted
+     * valuation is not. The claim under test is about this cell only.
+     */
+    expect(screen.queryByText(/firm target/i)).toBeNull()
+    expect(screen.queryByText(/firm view/i)).toBeNull()
+    expect(screen.queryByText(/firm.*weighted|weighted.*firm/i)).toBeNull()
+  })
+
+  it('tells the reader that another analyst is on the record, rather than hiding them', () => {
+    /*
+     * $AMZN and $GOOGL. The contract preserves the stale coverer's case
+     * instead of deleting it to make the weights sum to 100 -- and preserving
+     * a row the reader never sees is the same as hiding it, which is the one
+     * outcome this work was told not to produce.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+    }
+    renderStrip(250)
+    expect(screen.getByText('1 other analyst on record')).toBeTruthy()
+  })
+
+  it('NAMES the other analyst when the name is readable', () => {
+    /*
+     * "1 other analyst on record" is the least useful half of the fact. On
+     * $AMZN the other analyst is the PM, and whether a dissenting view is the
+     * PM's or a junior's changes what the reader does next.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+      targetOtherAuthors: ['Emily Thompson'],
+    }
+    renderStrip(250)
+    expect(screen.getByText('Also on record: Emily Thompson')).toBeTruthy()
+    // The bare count is GONE -- the name replaces it, it does not join it.
+    expect(screen.queryByText('1 other analyst on record')).toBeNull()
+  })
+
+  it('names two, and counts beyond two', () => {
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 3,
+      targetOtherAuthors: ['Emily Thompson', 'Sarah Chen'],
+    }
+    const { unmount } = renderStrip(250)
+    expect(screen.getByText('Also on record: Emily Thompson and Sarah Chen')).toBeTruthy()
+    unmount()
+
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 4,
+      targetOtherAuthors: ['Emily Thompson', 'Sarah Chen', 'James Park'],
+    }
+    renderStrip(250)
+    expect(screen.getByText('Also on record: Emily Thompson and 2 others')).toBeTruthy()
+  })
+
+  it('falls back to the COUNT when no name is readable, rather than dropping the fact', () => {
+    /*
+     * A departed member's row is not visible under the current-org policy, so
+     * the hook can report an author count it cannot name. The disagreement is
+     * still real and must still be stated -- silence here would hide exactly
+     * what the contract preserves these rows to surface.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 2,
+      targetOtherAuthors: [],
+    }
+    renderStrip(250)
+    expect(screen.getByText('1 other analyst on record')).toBeTruthy()
+  })
+
+  it('says nothing when nobody else is on the record', () => {
+    ws.data = {
+      ...EMPTY_WS,
+      target: 278.25,
+      targetAuthority: 'current_coverage',
+      targetAuthorCount: 1,
+      targetOtherAuthors: [],
+    }
+    renderStrip(250)
+    expect(screen.queryByText(/other analyst/)).toBeNull()
+    expect(screen.queryByText(/Also on record/)).toBeNull()
+  })
+
+  it('drops to the lower authority when coverage is unknown, rather than claiming the higher one', () => {
+    // A failed or empty coverage read must not promote a number. `analyst`
+    // is the honest word when nothing says who covers the name.
+    ws.data = {
+      ...EMPTY_WS,
+      target: 159.5,
+      targetBasis: { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      targetAuthority: 'individual_analyst',
+      targetAuthorCount: 1,
+    }
+    renderStrip(125.18)
+    expect(screen.getByText('analyst view, weighted across 3 cases')).toBeTruthy()
+  })
+
+  it('names WHICH case is on screen when several are official and unweighted', () => {
+    // No blend is honest without weights, so one case is shown -- and the
+    // reader is told it is one of several rather than the firm's view.
+    ws.data = {
+      ...EMPTY_WS,
+      target: 240,
+      targetBasis: { kind: 'one_of_many', caseCount: 3, caseName: 'Bull', authorCount: 1 },
+    }
+    renderStrip(125.18)
+    expect(screen.getByText('Bull of 3, unweighted')).toBeTruthy()
+    expect(screen.queryByText('firm target')).toBeNull()
+  })
+
+  it('names the lone case instead of calling it the firm target', () => {
+    /*
+     * This used to assert the string "firm target", on the reasoning that one
+     * official case made the old label right. It does not. `is_official` is
+     * set by a trigger from `is_covering_analyst` and means "the covering
+     * analyst wrote this" -- it is one person's target for one scenario, and
+     * on staging it can even be a PREVIOUS coverer's, because the flag is
+     * never cleared when coverage moves. Calling that the firm's target is
+     * the same overclaim as the bull case, with a smaller denominator.
+     */
+    ws.data = {
+      ...EMPTY_WS,
+      target: 1480,
+      targetBasis: { kind: 'single', caseCount: 1, caseName: 'Base', authorCount: 1 },
+    }
+    renderStrip(1240)
+    expect(screen.getByText('Base only, not weighted')).toBeTruthy()
+    expect(screen.queryByText('firm target')).toBeNull()
+  })
+
+  it('never prints the words "firm target" on any basis the hook can produce', () => {
+    // One assertion over every branch, so a future label cannot quietly
+    // reintroduce the claim in a case nobody wrote a test for.
+    const bases = [
+      { kind: 'probability_weighted', caseCount: 3, authorCount: 1 },
+      { kind: 'probability_weighted', caseCount: 3, authorCount: 2 },
+      { kind: 'one_of_many', caseCount: 4, caseName: 'Bull', authorCount: 2 },
+      { kind: 'one_of_many', caseCount: 2, caseName: null, authorCount: 1 },
+      { kind: 'single', caseCount: 1, caseName: 'Base', authorCount: 1 },
+      { kind: 'single', caseCount: 1, caseName: null, authorCount: 1 },
+      null,
+    ] as const
+    for (const basis of bases) {
+      ws.data = { ...EMPTY_WS, target: 200, targetBasis: basis }
+      const { container, unmount } = renderStrip(150)
+      expect(container.textContent ?? '').not.toMatch(/firm target/i)
+      unmount()
+    }
   })
 
   it('shows a target with no upside when there is no spot to compare', () => {
@@ -132,7 +365,7 @@ describe('AssetContextStrip — target, upside, exposure attribution, freshness'
     }
     renderStrip()
     expect(screen.getByText('10 mo old')).toBeTruthy()
-    expect(screen.getByText('2 new items since')).toBeTruthy()
+    expect(screen.getByText('2 new items since the case was written')).toBeTruthy()
   })
 
   it('an old case with no newer research is never called "up to date"', () => {
@@ -140,7 +373,7 @@ describe('AssetContextStrip — target, upside, exposure attribution, freshness'
     ws.data = { ...EMPTY_WS, caseWrittenAt: monthsAgo(11), evidence: [] }
     renderStrip()
     expect(screen.getByText('11 mo old')).toBeTruthy()
-    expect(screen.getByText('no new research since')).toBeTruthy()
+    expect(screen.getByText('nothing new since the case was written')).toBeTruthy()
     expect(screen.queryByText(/up to date/i)).toBeNull()
   })
 })

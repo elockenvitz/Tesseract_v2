@@ -10,11 +10,23 @@ describe('the default is brief and bounded', () => {
 
   it('brief is genuinely bounded, not merely advised', () => {
     const policy = resolveResponsePolicy({ message: 'What changed on AMZN?' })
-    // 4096 was the old ceiling for every request. The point of the policy is
-    // that the default costs a fraction of that.
-    expect(policy.maxOutputTokens).toBeLessThanOrEqual(700)
+    /*
+     * The bound is the DIRECTIVE, not the ceiling.
+     *
+     * This used to assert `maxOutputTokens <= 700` as well, on the reading
+     * that a low ceiling is what makes a brief answer brief. It is not, and
+     * on 2026-12-14 that reading cost the product its flagship demo prompt:
+     * adaptive thinking is billed against the same ceiling, so 700 tokens
+     * were spent reasoning and the answer was never written. The ceiling is
+     * a safety stop; `targetAnswerChars` is the bound that governs length,
+     * and it is unchanged. See `maxOutputTokens` in `../response-policy`.
+     */
     expect(policy.targetAnswerChars).toBeLessThanOrEqual(600)
     expect(policy.allowDeepBlock).toBe(false)
+    // Still the cheapest tier, and still a real ceiling rather than none.
+    expect(policy.maxOutputTokens).toBeLessThan(
+      resolveResponsePolicy({ message: 'Give me a deep dive on AMZN.' }).maxOutputTokens,
+    )
   })
 
   it('never returns an unbounded or absurd budget for any input', () => {

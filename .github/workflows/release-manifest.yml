@@ -44,6 +44,20 @@ on:
         options:
           - supabase/release/stabilization-manifest.json
           - supabase/release/demo-split-correction-manifest.json
+          # Expedited single-migration tenant-isolation fix, added 2026-12-14.
+          # A separate manifest rather than a thirteenth entry in the
+          # stabilization one: that manifest was frozen on 2026-12-07 and
+          # approved against its own sha256, so appending to it would
+          # invalidate that approval and drag the whole release back through
+          # authorization -- the opposite of expediting this.
+          - supabase/release/coverage-admin-remediation-manifest.json
+          # Expedited single-migration fix closing the client write surface on
+          # the global `assets` universe, added 2026-12-16. A separate manifest
+          # for the same reason as the one above: the stabilization manifest is
+          # frozen and sha256-approved, so appending a thirteenth entry would
+          # invalidate that approval and drag the whole release back through
+          # authorization.
+          - supabase/release/assets-write-surface-manifest.json
       acknowledge_manifest_sha:
         description: >-
           Paste the sha256 of the CHOSEN manifest from the approval request.
@@ -102,9 +116,23 @@ jobs:
           # Re-check the allowlist at runtime. `type: choice` is enforced by the
           # dispatch UI and the API, but a gate that only exists in the UI is
           # not a gate -- and this one decides which rows the job may write.
+          #
+          # KEEP THIS LIST IN STEP WITH THE `choice` OPTIONS ABOVE.
+          #
+          # It drifted. `coverage-admin-remediation-manifest.json` was added to
+          # the options on 2026-12-14 and `assets-write-surface-manifest.json`
+          # on 2026-12-16, and neither was added here -- so both were
+          # selectable in the dispatch UI and then refused by this very step,
+          # which is the failure mode the comment above warns about with the
+          # arrow pointing the other way. A UI-only gate is not a gate; a
+          # runtime-only allowlist that has fallen behind the UI is a release
+          # that cannot run. Found 2026-12-16 while preparing the assets
+          # write-surface release.
           case "$IN_MANIFEST" in
             supabase/release/stabilization-manifest.json) ;;
             supabase/release/demo-split-correction-manifest.json) ;;
+            supabase/release/coverage-admin-remediation-manifest.json) ;;
+            supabase/release/assets-write-surface-manifest.json) ;;
             *)
               echo "::error::manifest '$IN_MANIFEST' is not on the approved allowlist. Refusing."
               exit 1 ;;

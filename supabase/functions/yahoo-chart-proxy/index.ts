@@ -63,6 +63,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.0'
 import { requirePublishableKey } from '../_shared/publishable-key.ts'
 import { authorizeVerifiedUser } from '../_shared/verified-user.ts'
 import { dailyClosesFromYahooChart } from '../_shared/chart-closes.ts'
+import { toYahooSymbol } from '../_shared/provider-symbol.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -302,7 +303,19 @@ serve(async (req) => {
     })
   }
 
-  const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${params.toString()}`
+  /*
+   * The ONLY place the provider's spelling is used.
+   *
+   * `symbol` stays canonical for the in-memory cache key and for
+   * `persistDailyCloses`, so `price_history_cache` rows remain joinable to
+   * `assets.symbol`. Yahoo writes a US share class with a hyphen (`BRK-B`,
+   * not `BRK.B`), and asking it for the canonical spelling returns an error
+   * -- the one 502 in the 38-symbol staging warm-up. Storing history under
+   * Yahoo's spelling instead would key rows to a symbol no asset matches, so
+   * the price would be fetched and then never found.
+   */
+  const providerSymbol = toYahooSymbol(symbol)
+  const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(providerSymbol)}?${params.toString()}`
 
   try {
     const controller = new AbortController()

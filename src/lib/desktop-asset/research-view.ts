@@ -58,3 +58,41 @@ export function initialResearchView(input: {
   }
   return { filter: 'aggregated', decided: false, chosen: false }
 }
+
+/**
+ * Where an UNCHOSEN default should land once the research itself has loaded.
+ *
+ * `initialResearchView` runs at mount, before any contribution query returns,
+ * so it can only seed the reader's own view. That is right whenever the
+ * reader has written something, and wrong in the case this function exists
+ * for: a thoroughly covered name whose reader happens to have written
+ * nothing. NVDA on the demo corpus is exactly that -- a full thesis, a
+ * three-case ladder and a synthesized firm verdict by one analyst, opening
+ * for a different reader as four blank "Add your view" cards. The product
+ * looked empty because the SEAT was empty.
+ *
+ * The rule:
+ *   - research by somebody else exists  -> the firm view,
+ *   - only the reader's own research    -> their own view,
+ *   - no research at all                -> their own view, with its empty
+ *                                          states offering the way in.
+ *
+ * "Firm research" means research by someone OTHER than the reader. Research
+ * the reader wrote themselves is already visible in their own view, so
+ * treating it as a reason to switch away from that view would send an analyst
+ * to a read-only aggregate of their own writing.
+ *
+ * This NEVER overrides a reader's pick or an arriving navigation intent --
+ * the caller gates on `chosen` before consulting this. A deliberate choice of
+ * either view outlives the data loading that would otherwise second-guess it,
+ * and direct navigation into personal research editing still wins outright.
+ */
+export function resolveResearchDefault(input: {
+  /** Whether any analyst OTHER than the reader has written research here. */
+  hasOtherAnalystResearch: boolean
+  /** The signed-in reader's id, if there is one. */
+  userId?: string | null
+}): ResearchViewFilter {
+  if (input.hasOtherAnalystResearch) return 'aggregated'
+  return input.userId ?? 'aggregated'
+}
