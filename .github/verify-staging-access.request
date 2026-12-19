@@ -51,3 +51,26 @@
 # acceptance step exits 1 on its genuine findings and the step carried
 # no 'if: always()'. A grey skip looks like a pass. Fixed.
 
+
+# ── 2026-12-19  consolidated staging release ────────────────────────────────
+#
+# Touched as part of the FIRST authorized release push, so the workflow runs
+# scripts/staging/auth-tenant-isolation.mjs against staging BEFORE the two list
+# migrations are applied. That run is the authenticated BASELINE: it records
+# what the live Supabase boundary actually permits today, as ordinary
+# authenticated users rather than as service_role.
+#
+# Expect KNOWN-OPEN results in that run. They are the defects the migrations
+# exist to close -- a cross-organization collaborator reading an organization
+# list, a list being shared outside its organization, an organization being
+# stripped off a list, and a populated list failing to delete with
+# asset_list_activity_list_id_fkey. The baseline is only useful because it
+# shows them open.
+#
+# The same file is touched again on the SECOND push, after the migrations are
+# applied, and the same assertions must then all DENY. The difference between
+# the two runs is the evidence that the migration did something; neither run
+# alone is.
+#
+# The phase is detected from whether list_org_gate exists, not declared here,
+# so these two files cannot drift out of step.

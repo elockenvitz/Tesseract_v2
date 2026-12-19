@@ -83,6 +83,23 @@ jobs:
       # without this never runs -- it reads as a grey SKIPPED that looks
       # like a pass at a glance. That is how this self-test was silently
       # not running on its first attempt.
+      # Authenticated tenant isolation on the real Supabase boundary.
+      #
+      # Added to THIS workflow rather than a new one: its job is already
+      # "verify staging access", it already holds the one secret needed, and a
+      # second workflow would mean a second trigger file and a second push.
+      # No trigger, secret, permission or Netlify setting changes.
+      #
+      # It runs BEFORE the destructive seat-access checks above would matter
+      # and it tears down its own fixtures. The phase (baseline vs applied) is
+      # detected from whether `list_org_gate` exists, so this step needs no
+      # coordination with the migration request file.
+      - name: Authenticated tenant isolation (real user sessions, not service_role)
+        if: always()
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/staging/auth-tenant-isolation.mjs
+
       - name: Prove the hierarchy assertions are not vacuous
         if: always()
         env:

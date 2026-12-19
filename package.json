@@ -58,6 +58,8 @@
     "test:migration-assets-write-surface": "node scripts/test-assets-write-surface.mjs",
     "test:migration-holdings-write-authority": "node scripts/test-holdings-write-authority.mjs",
     "test:migration-accepted-trade-authority": "node scripts/test-accepted-trade-authority.mjs",
+    "sec:tenant-auth": "node scripts/staging/auth-tenant-isolation.mjs",
+    "sec:tenant-auth:baseline": "node scripts/staging/auth-tenant-isolation.mjs --phase=baseline",
     "test:ops-client-read-path": "node scripts/test-ops-client-read-path.mjs",
     "test:ops-invite-authority": "node scripts/test-ops-invite-authority.mjs",
     "test:staging-migration-guards": "node scripts/test-staging-migration-guards.mjs",
