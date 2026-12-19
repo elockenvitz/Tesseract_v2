@@ -5,24 +5,16 @@
  * This is the default "All Assets" list available to all users.
  */
 
-import { useMemo, useState, useCallback } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUpRight } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { AssetTableView, type ColumnConfig } from '../components/table/AssetTableView'
+import { AllAssetsSurface } from '../components/lists/AllAssetsSurface'
+import { useScreenResults } from '../hooks/lists/useScreenResults'
+import type { ScreenCriteria } from '../lib/lists/screen-types'
 import { MobileAssetsList } from '../components/mobile/MobileAssetsList'
 import { useIsMobile } from '../hooks/useMediaQuery'
 import { ListSkeleton } from '../components/common/LoadingSkeleton'
 import { ASSET_REFERENCE_SELECT } from '../lib/assets/asset-columns'
-import { useAssetPortfolioPresence } from '../hooks/useAssetPortfolioPresence'
-import { SaveAsListButton } from '../components/lists/SaveAsListButton'
-import {
-  ALL_ASSETS_COLUMN_PRESET,
-  ALL_ASSETS_COLUMN_PRESET_VERSION,
-  PORTFOLIO_COLUMNS,
-  compareByWeight,
-  compareByBooks,
-} from '../lib/assets/all-assets-columns'
 
 interface AssetsListPageProps {
   onAssetSelect?: (asset: any) => void
@@ -107,12 +99,12 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
    * `null` until the table reports once, so the header shows the total
    * instead of flashing a zero on first paint.
    */
-  const [visible, setVisible] = useState<number | null>(null)
-  /* Which rows survived the table's filters, so the screen can become a list. */
-  const [visibleIds, setVisibleIds] = useState<string[]>([])
-  const handleVisibleAssetsChange = useCallback((ids: string[]) => setVisibleIds(ids), [])
-  /* Stable identity, or the effect that calls it re-fires every render. */
-  const handleVisibleCountChange = useCallback((n: number) => setVisible(n), [])
+  /*
+   * The visible-row count and ids used to be reported UP from the table so
+   * this header could render them and the Save-as-list button. The surface
+   * owns both now — it knows its own screen, lens and filters — so the
+   * header states the universe total and nothing it would have to guess.
+   */
   // Fetch all assets
   const { data: assets, isLoading } = useQuery({
     queryKey: ['all-assets'],
@@ -136,91 +128,51 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
    * Keyed on the ids actually on screen, so it shares a cache entry with every
    * other surface asking about the same names.
    */
-  const assetIds = useMemo(
-    () =>
-      (assets || [])
-        .map((a: { id?: string | null }) => a?.id)
-        .filter((id): id is string => typeof id === 'string' && id !== ''),
-    [assets],
-  )
-  const { presence, isLoading: presenceLoading } = useAssetPortfolioPresence(assetIds)
-
-  const extraColumns = useMemo(
-    () => [...PORTFOLIO_COLUMNS, OPEN_COLUMN] as ColumnConfig[],
-    [],
-  )
-
-  /* Must be referentially stable: the filtered list memoises on it. */
-  const comparators = useMemo(() => ({
-    weight: compareByWeight(presence),
-    held: compareByBooks(presence),
-  }), [presence])
+  /* The surface reads portfolio presence itself, for the EXPOSURE column. */
 
   /*
-   * The two portfolio cells.
+   * ── Screening reads the canonical universe, not this page's copy ──────
    *
-   * While the holdings read is in flight both render NOTHING rather than a
-   * dash. An absent entry means "not held", and an unarrived answer also
-   * produces absent entries -- so a dash before the read lands would tell a PM
-   * the firm owns none of the names it owns. An empty cell is honestly
-   * uninformative; a dash is a false statement about the book.
+   * `useScreenResults` is the same hook a saved screen uses. It pages the
+   * whole `assets` table and enriches each row with the proprietary fields
+   * the registry exposes, then filters with the deterministic three-valued
+   * engine. Using it here means All Assets and a saved screen evaluate the
+   * SAME criteria against the SAME rows through the SAME code — §15's one
+   * registry and one engine, enforced by there being only one of each.
+   *
+   * `criteria` is surface state. All Assets has no `asset_lists` row to
+   * persist it to, and must not acquire one; a reader who wants to keep a
+   * screen saves it as a list, which creates a real row.
    */
-  const renderExtraCell = useMemo(() => (columnId: string, asset: any) => {
-    if (columnId !== 'held' && columnId !== 'weight') return null
-    if (presenceLoading) return null
+  const [criteria, setCriteria] = useState<ScreenCriteria | null>(null)
+  const {
+    assets: screenMatches,
+    universe: screenUniverse,
+    isLoading: isLoadingScreen,
+    rawCount: screenUniverseCount,
+    matchCount: screenMatchCount,
+    counts: screenCounts,
+  } = useScreenResults({ enabled: true, criteria })
 
-    const entry = presence.get(String(asset?.id ?? ''))
+  /*
+   * No criteria means the whole universe HERE, and nothing on a saved
+   * screen. Both are deliberate, and the difference is stated rather than
+   * inferred: a reader opening All Assets expects every security; a reader
+   * opening a screen they saved expects the securities it selects, and an
+   * empty rule set selecting all of them would be a silent reset.
+   */
+  const hasCriteria = !!criteria && criteria.rules.length > 0
+  const surfaceAssets = hasCriteria ? screenMatches : screenUniverse
 
-    if (columnId === 'held') {
-      if (!entry) {
-        return (
-          <span
-            className="text-gray-300 dark:text-gray-600 tabular-nums"
-            title="Not held in any of this organization's books"
-            aria-label="Not held"
-          >
-            &ndash;
-          </span>
-        )
-      }
-      const label = entry.bookCount === 1
-        ? entry.books[0].portfolioName
-        : `${entry.bookCount} books: ${entry.books.map(b => b.portfolioName).join(', ')}`
-      return (
-        <span
-          className="inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-          title={`Held in ${label}`}
-        >
-          {entry.bookCount > 1 ? entry.bookCount : 'Yes'}
-        </span>
-      )
-    }
-
-    // weight
-    if (!entry) {
-      return <span className="text-gray-300 dark:text-gray-600 tabular-nums">&ndash;</span>
-    }
-    /*
-     * The LARGEST single-book weight, never a sum across books: two books'
-     * weights have different denominators. The tooltip names each book and
-     * its own weight, so a multi-book figure is attributable rather than
-     * merely plausible.
-     */
-    const detail = entry.books
-      .map(b => `${b.portfolioName}: ${b.weightPct.toFixed(2)}%`)
-      .join(' | ')
-    return (
-      <span
-        className="tabular-nums text-gray-900 dark:text-gray-100"
-        title={entry.bookCount > 1 ? `Largest of ${entry.bookCount} books. ${detail}` : detail}
-      >
-        {entry.topWeightPct.toFixed(1)}%
-        {entry.bookCount > 1 && (
-          <span className="text-gray-400 ml-0.5" aria-hidden="true">*</span>
-        )}
-      </span>
-    )
-  }, [presence, presenceLoading])
+  /*
+   * The portfolio HELD and WEIGHT columns, their comparators and their
+   * cell renderer lived here to extend a bare `AssetTableView`.
+   *
+   * The Lists surface carries portfolio context itself, in the EXPOSURE
+   * column, from the same `useAssetPortfolioPresence` helper — so keeping
+   * these would have put a second weight figure on the same row, computed
+   * by a different path. One surface, one number.
+   */
 
   if (isLoading && !assets) {
     return (
@@ -239,8 +191,6 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
       />
     )
   }
-
-  const total = assets?.length ?? 0
 
   return (
     <div className="h-full flex flex-col">
@@ -288,62 +238,53 @@ export function AssetsListPage({ onAssetSelect }: AssetsListPageProps) {
           * table now reports how many survived.
           */}
         <div className="flex items-baseline gap-3 flex-none">
-        {/* The screen is only useful if it can become something. */}
-        {!isLoading && visibleIds.length > 0 && (
-          <SaveAsListButton assetIds={visibleIds} totalCount={total} />
-        )}
-        {!isLoading && total > 0 && (
+        {/*
+          * The UNIVERSE total, and only that.
+          *
+          * The screened and lensed counts belong to the surface, which
+          * states them where the reader is acting on them — the criteria
+          * panel's "n / N match · k insufficient data" and the pulse
+          * strip. A second count up here would be a second answer to the
+          * same question, and the two would disagree the moment a lens
+          * narrowed the rows without changing the screen.
+          *
+          * Save-as-list moved down beside them for the same reason: it
+          * acts on the rows the reader can see, so it lives with them.
+          */}
+        {!isLoadingScreen && screenUniverseCount > 0 && (
           <span className="flex-none text-[12.5px] text-gray-500 dark:text-gray-400 tabular-nums">
             <span className="font-semibold text-gray-900 dark:text-gray-100">
-              {visible ?? total}
-            </span>
-            {visible !== null && visible !== total && (
-              <span className="text-gray-400 dark:text-gray-500"> of {total}</span>
-            )}{' '}
-            asset{(visible ?? total) === 1 ? '' : 's'}
+              {screenUniverseCount}
+            </span>{' '}
+            asset{screenUniverseCount === 1 ? '' : 's'}
           </span>
         )}
         </div>
       </div>
-      <div className="flex-1 min-h-0">
-        <AssetTableView
-          assets={assets || []}
-          isLoading={isLoading}
-          onVisibleCountChange={handleVisibleCountChange}
-          onVisibleAssetsChange={handleVisibleAssetsChange}
-          /* All Assets has no other filter, so the toolbar carries it. */
-          showFilterControl
+      {/*
+        * ── The universe is a system-managed list ─────────────────────────
+        *
+        * This was a bare `AssetTableView`: a configurable spreadsheet with
+        * no working modes, no investment-state lens, no expanded lenses and
+        * no screening. An ordinary list had all four, so the two surfaces
+        * read as different products and a reader crossing from one to the
+        * other lost most of their tooling at the boundary.
+        *
+        * `AllAssetsSurface` renders the SAME components a list renders over
+        * the SAME canonical universe. It is not a second implementation and
+        * it does not create an `asset_lists` row: permissions are
+        * `SYSTEM_UNIVERSE_ACCESS`, so every write verb is false.
+        */}
+      <div className="flex-1 min-h-0 px-4 pb-2">
+        <AllAssetsSurface
+          assets={surfaceAssets}
+          isLoading={isLoading || isLoadingScreen}
           onAssetSelect={onAssetSelect}
-          extraColumns={extraColumns}
-          renderExtraCell={renderExtraCell}
-          extraSortComparators={comparators}
-          columnPreset={ALL_ASSETS_COLUMN_PRESET}
-          columnPresetVersion={ALL_ASSETS_COLUMN_PRESET_VERSION}
-          /* The positions first, largest first.
-             Was `updated_at` desc, which read "19h ago" on every row because
-             the universe was bulk-loaded -- the most prominent ordering on the
-             surface conveyed nothing. */
-          initialSortBy="weight"
-          initialSortOrder="desc"
-          renderRowActions={(asset) => (
-            <button
-              type="button"
-              /* stopPropagation, or this also opens the inline workspace: the
-                 row's own click handler is on an ancestor. Both would fire and
-                 the reader would land on the page with a panel open behind it. */
-              onClick={(e) => { e.stopPropagation(); openAssetPage(asset) }}
-              className="p-1 rounded text-gray-400 hover:text-gray-900 hover:bg-gray-100 dark:hover:text-gray-100 dark:hover:bg-gray-700 transition-colors"
-              /* Named for what it opens, not "Open": a reader with a screen
-                 reader hears this next to a ticker and needs to know it is a
-                 different destination from clicking the ticker itself. */
-              title={`Open the ${asset.symbol} asset page`}
-              aria-label={`Open the ${asset.symbol} asset page`}
-            >
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-          storageKey="allAssetsTableColumns"
-          fillHeight
+          totalCount={screenUniverseCount}
+          criteria={criteria}
+          onCriteriaChange={setCriteria}
+          matchCount={screenMatchCount}
+          insufficientCount={screenCounts.insufficient}
         />
       </div>
     </div>

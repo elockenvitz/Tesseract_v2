@@ -27,7 +27,7 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { supabase } from '../../lib/supabase'
 import { assetAccess } from '../../lib/market-data/supabase-asset-source'
 import {
@@ -383,8 +383,16 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
     return enriched.filter(a => evaluateCriteriaTri(a, criteria) === null)
   }, [enriched, criteria, enabled])
 
-  // Shape to match unfilteredAssets contract in ListTab.
-  const assets = useMemo(() => matching.map(a => ({
+  /*
+   * Shape to match the `unfilteredAssets` contract in ListTab.
+   *
+   * `_rowId` is prefixed `screen:` precisely because these rows are NOT
+   * `asset_list_items`: a mutation that treated one as a list row would
+   * look up an id that cannot exist rather than find a real membership.
+   * Every list-membership attribute is null for the same reason — a
+   * security's presence in a screen result is not something anyone added.
+   */
+  const shapeRow = useCallback((a: any) => ({
     ...a,
     _rowId: `screen:${a.id}`,
     _sortOrder: null,
@@ -400,10 +408,24 @@ export function useScreenResults({ enabled, criteria }: UseScreenResultsOptions)
     _dueDate: null,
     _isFlagged: false,
     _tags: [] as Array<{ id: string; name: string; color: string }>
-  })), [matching])
+  }), [])
+
+  const assets = useMemo(() => matching.map(shapeRow), [matching, shapeRow])
+  const universeRows = useMemo(() => enriched.map(shapeRow), [enriched, shapeRow])
 
   return {
     assets,
+    /*
+     * The whole enriched universe, screened or not.
+     *
+     * `assets` is the MATCHES, and `matching` is deliberately empty when
+     * there are no criteria — a saved screen with no rules should show
+     * nothing rather than silently become "every security". All Assets
+     * needs the opposite default: no criteria there means the universe, so
+     * it reads this instead. Same rows, same enrichment, same engine; only
+     * the empty-criteria case differs, and each surface states its own.
+     */
+    universe: universeRows,
     isLoading: isLoadingAssets || isLoadingPrices,
     rawCount: allAssets.length,
     matchCount: matching.length,

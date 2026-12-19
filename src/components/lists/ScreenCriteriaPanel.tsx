@@ -35,6 +35,11 @@ interface ScreenCriteriaPanelProps {
   /** Snapshot the current matches into a new manual list. */
   onSnapshot?: () => void
   isSnapshotting?: boolean
+  /**
+   * Open collapsed even with no criteria. For a surface where "no screen"
+   * is the resting state rather than an unfinished one.
+   */
+  startCollapsed?: boolean
 }
 
 const uuid = () => (typeof crypto !== 'undefined' && crypto.randomUUID)
@@ -56,9 +61,19 @@ const totalRuleCount = (g: ScreenGroup): number =>
 
 export function ScreenCriteriaPanel({
   criteria, canEdit, matchCount, universeCount, insufficientCount,
-  isLoading, onSave, isSaving, onSnapshot, isSnapshotting
+  isLoading, onSave, isSaving, onSnapshot, isSnapshotting,
+  startCollapsed = false,
 }: ScreenCriteriaPanelProps) {
-  const [isEditing, setIsEditing] = useState(!criteria)
+  /*
+   * A screen list with no criteria opens in edit mode, because an
+   * undefined screen is unfinished and the reader has to finish it.
+   *
+   * All Assets is the opposite: no criteria is its RESTING state, and
+   * opening the builder every time would put ~90px of empty form above the
+   * table on a surface whose whole job is showing securities. It passes
+   * `startCollapsed` and the builder opens on request.
+   */
+  const [isEditing, setIsEditing] = useState(!criteria && !startCollapsed)
   const [draft, setDraft] = useState<ScreenCriteria>(
     criteria ?? emptyScreenCriteria()
   )
