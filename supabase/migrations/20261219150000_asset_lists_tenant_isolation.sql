@@ -192,18 +192,35 @@ stable
 security definer
 set search_path to 'public'
 as $$
-  select p_a is not null and p_b is not null and (
-    p_a = p_b or exists (
-      select 1
-      from organization_memberships a
-      join organization_memberships b on b.organization_id = a.organization_id
-      where a.user_id = p_a
-        and b.user_id = p_b
-        and coalesce(a.status, 'active') = 'active'
-        and coalesce(b.status, 'active') = 'active'
-        and (a.expires_at is null or a.expires_at > now())
-        and (b.expires_at is null or b.expires_at > now())
-    )
+  /*
+   * There is deliberately NO `p_a = p_b` short-circuit here.
+   *
+   * An earlier version had one, and it made this function contradict the
+   * sentence directly below it. `users_share_active_org(X, X)` returned true
+   * for a user whose only membership had EXPIRED, while
+   * `is_active_member_of_org` on that same membership correctly returned
+   * false. The two helpers disagreed about the same person.
+   *
+   * It was load-bearing by accident: it was the only reason a person with no
+   * live membership still reached their own personal list. That exemption is
+   * real and wanted, but it belongs in `list_org_gate`, where a reader looking
+   * for "who can see this list" will find it — not buried in a membership
+   * predicate as a side effect.
+   *
+   * How it was found: injecting the removal of the gate's owner clause did NOT
+   * break the suite. The assertions were passing for the wrong reason, and the
+   * injection is the only thing that said so.
+   */
+  select p_a is not null and p_b is not null and exists (
+    select 1
+    from organization_memberships a
+    join organization_memberships b on b.organization_id = a.organization_id
+    where a.user_id = p_a
+      and b.user_id = p_b
+      and coalesce(a.status, 'active') = 'active'
+      and coalesce(b.status, 'active') = 'active'
+      and (a.expires_at is null or a.expires_at > now())
+      and (b.expires_at is null or b.expires_at > now())
   );
 $$;
 
@@ -266,7 +283,52 @@ security definer
 set search_path to 'public'
 as $$
   select case
+    /*
+     * A person always reaches their OWN list.
+     *
+     * On production, measured 2026-12-19, SIX lists have an owner holding no
+     * active unexpired membership anywhere. All six are personal and empty.
+     * Those owners must keep them: a personal list has no organization to be
+     * revoked from, so authorship is what entitles them to it.
+     *
+     * ── What this clause is, and what it is not ────────────────────────────
+     *
+     * It is NOT a bug fix. Before it existed, those six owners still reached
+     * their lists — because `users_share_active_org(X, X)` had a `p_a = p_b`
+     * short-circuit that returned true for any self-comparison, expired
+     * membership or not. The exemption was already there, by accident, in a
+     * function documented as requiring an active membership on both sides.
+     *
+     * I reported that as an imminent six-owner lockout. That was wrong, and
+     * the injection test is what corrected it: deleting this clause did not
+     * break a single assertion, because the short-circuit was still carrying
+     * it. A passing suite said the clause mattered; the injection said it did
+     * not.
+     *
+     * So the exemption now lives HERE, stated, and the short-circuit is gone
+     * from the helper, which no longer contradicts its own contract. Net
+     * authorization is unchanged; where it is written has changed, and one
+     * helper stopped lying.
+     *
+     * This grants nothing. `created_by = auth.uid()` is already required by
+     * every policy that calls the gate, so this clause can only return true
+     * where the caller was already the owner.
+     *
+     * ── Why this sits INSIDE the personal branch and not above it ──────────
+     *
+     * A first version short-circuited before the organization test, so an
+     * owner kept any list they authored. That is wrong for an
+     * ORGANIZATION-scoped list: such a list belongs to the firm, and
+     * "membership revoked removes access" is an explicit requirement. An
+     * analyst who leaves the firm does not keep the firm's list because they
+     * happened to create it.
+     *
+     * A PERSONAL list is the opposite case. It has no organization to revoke
+     * from, so membership is not what entitles the owner to it — authorship
+     * is. The short-circuit therefore belongs here and nowhere else.
+     */
     when p_org_id is not null then public.is_active_member_of_org(p_org_id)
+    when p_owner = auth.uid() then true
     else public.users_share_active_org(p_owner, auth.uid())
   end;
 $$;

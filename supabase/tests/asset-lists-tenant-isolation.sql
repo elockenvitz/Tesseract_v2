@@ -50,6 +50,7 @@ declare
   v_asset      uuid;
   v_asset2     uuid;
   v_list_org   uuid;   -- org A list, shared with collab_r and collab_w
+  v_list_personal_revoked uuid;  -- personal list owned by a membership-less user
   v_list_pers  uuid;   -- owner_a personal list, organization_id IS NULL
   v_list_scr   uuid;   -- saved screen, content_mode = 'screen', org A
   v_item       uuid;
@@ -485,6 +486,83 @@ begin
   reset role;
   insert into _list_sec_results values (v_n, 'no identity sees no lists (fails closed)',
     case when v_count = 0 then 'PASS' else 'FAIL' end, format('saw %s, expected 0', v_count));
+
+  -- ===========================================================================
+  -- 29-31. A PERSONAL list survives its owner having no membership at all.
+  --
+  -- These exist because the first draft of this migration would have taken six
+  -- real production lists away from the people who created them, and all 28
+  -- assertions above passed while it did.
+  --
+  -- The hole: every identity in this fixture held a membership, and the
+  -- "revoked" identity only ever tested losing access to someone ELSE'S
+  -- organization list. Nothing asked whether a person with no active
+  -- membership anywhere keeps their OWN personal list — which is the state of
+  -- six owners on production, measured, not supposed.
+  -- ===========================================================================
+
+  -- 29. The owner of a personal list reads it with no membership at all.
+  v_n := 29;
+  insert into asset_lists (name, created_by, organization_id, is_default)
+  values ('Revoked personal default', v_revoked, null, true)
+  returning id into v_list_personal_revoked;
+  perform set_config('request.jwt.claim.sub', v_revoked::text, true);
+  set local role authenticated;
+  select count(*) into v_count from asset_lists where id = v_list_personal_revoked;
+  reset role;
+  insert into _list_sec_results values (v_n,
+    'a membership-less owner still reads their own personal list',
+    case when v_count = 1 then 'PASS' else 'FAIL' end,
+    format('saw %s, expected 1', v_count));
+
+  -- 30. ...and can still write to it.
+  v_n := 30;
+  perform set_config('request.jwt.claim.sub', v_revoked::text, true);
+  set local role authenticated;
+  begin
+    update asset_lists set name = 'Renamed by its owner'
+    where id = v_list_personal_revoked;
+  exception when others then null;
+  end;
+  reset role;
+  select count(*) into v_count from asset_lists
+  where id = v_list_personal_revoked and name = 'Renamed by its owner';
+  insert into _list_sec_results values (v_n,
+    'a membership-less owner can still update their own personal list',
+    case when v_count = 1 then 'PASS' else 'FAIL' end,
+    format('renamed=%s, expected 1', v_count));
+
+  -- 31. The personal exemption is NOT a hole: an ORG list is still revoked.
+  --
+  --     This is the control for 29 and 30. The fix must distinguish "personal
+  --     list, no organization to revoke from" from "the firm's list, and this
+  --     person has left the firm" — the second must still be denied.
+  v_n := 31;
+  perform set_config('request.jwt.claim.sub', v_revoked::text, true);
+  set local role authenticated;
+  select count(*) into v_count from asset_lists where id = v_list_org;
+  reset role;
+  insert into _list_sec_results values (v_n,
+    'the personal exemption does NOT let a revoked member keep an org list',
+    case when v_count = 0 then 'PASS' else 'FAIL' end,
+    format('saw %s, expected 0', v_count));
+
+  -- 32. The membership helper means what its comment says.
+  --
+  --     Pinned directly, because the policy suite cannot see this. The helper
+  --     once carried a `p_a = p_b` short-circuit that returned true for a user
+  --     whose only membership had expired — disagreeing with
+  --     is_active_member_of_org about the same person — and no assertion
+  --     noticed, because the only self-call was one where true was wanted
+  --     anyway. A helper that is documented as "both hold an active unexpired
+  --     membership" must not answer true for someone who holds none.
+  v_n := 32;
+  insert into _list_sec_results values (v_n,
+    'users_share_active_org is false for a user with no live membership',
+    case when public.users_share_active_org(v_revoked, v_revoked) is not true
+         then 'PASS' else 'FAIL' end,
+    format('self-share for an expired-membership user = %s, expected false',
+           public.users_share_active_org(v_revoked, v_revoked)));
 
   select count(*) into v_pass from _list_sec_results where result = 'PASS';
   select count(*) into v_fail from _list_sec_results where result = 'FAIL';
