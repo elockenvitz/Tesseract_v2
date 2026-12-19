@@ -84,3 +84,27 @@
 # was measuring a UNIQUE violation rather than a policy denial, N4 was reading
 # a list that P9 had already shared with the same seat, and R1 could not plant
 # its share for the same reason. Each colliding scenario now owns its fixture.
+#
+# 2026-12-19, third run. Executes the two things that were written but never
+# run, both in `applied` phase:
+#
+#   M1a-M1g  the multi-organization scenario. No staging seat belongs to two
+#            organizations, so the harness adds an ordinary second membership
+#            to an existing dedicated test seat -- no admin flag, no platform
+#            privilege -- runs the checks, removes it, and M1z then re-reads
+#            the membership rows and requires them byte-identical to the
+#            pre-test capture.
+#
+#   cleanup  the two disposable screening lists, BY ID with the name
+#            re-checked at delete time, plus the ZZ AUTHTEST residue. Teardown
+#            now reports the error code and message when a delete fails
+#            instead of only that the count came up short.
+#
+# No migration is applied by the push that triggers this, so there is no
+# ordering question between application and verification: 20261219150000 and
+# 20261219151000 were applied and independently verified by run 50511529993.
+#
+# "Verify seat access" is still expected to FAIL. Its user_type assertion
+# contradicts the product -- SetupWizard writes that column during onboarding
+# -- and the readiness self-test fails as a consequence of it. Both are
+# awaiting a decision, not a code change.
