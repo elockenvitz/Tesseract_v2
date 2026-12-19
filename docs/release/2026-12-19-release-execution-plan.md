@@ -511,3 +511,126 @@ acceptance.
   before reading. Staging likewise.
 - No secret read, printed, echoed or passed as an argument.
 - Working tree clean.
+
+---
+
+# Staging release — EXECUTED 2026-12-19
+
+Two authorized pushes, both landed. Netlify consumption: **0 credits** (see
+"The frontend is not deployed" below). Verified staging results replace the
+projections above.
+
+## Push 1 — `057cd12a..d2216bf1` (dry run)
+
+| | |
+|---|---|
+| Migration workflow | run `50509797361`, **success** |
+| Target | `postgresql://postgres.pdajkwtrrjcqnjsyvyqt@aws-1-us-east-1.pooler.supabase.com:5432/postgres` |
+| Migration sha256 | `08ecdeea187d0a4e0f8f2cacc05b46494b1ce8e6eec3a4240b596663a7cd04f3` |
+| Declared | `20261219150000 20261219151000`, both confirmed absent from the ledger |
+| CLI "pending" | 306 versions — why `expect_versions` exists; `migration up` would have applied all of them |
+| Result | `DRY RUN. Nothing was changed.` |
+| Confirmed by read | 0 declared versions in ledger, `list_org_gate` absent, `asset_lists` 4 policies, collaborations 2 |
+
+## Push 2 — `d2216bf1..c4bf9f87` (apply)
+
+Run `50511529993`, **success**.
+
+```
+── Applying supabase/migrations/20261219150000_asset_lists_tenant_isolation.sql
+── Applied and recorded 20261219150000
+── Applying supabase/migrations/20261219151000_list_item_activity_cascade_integrity.sql
+── Applied and recorded 20261219151000
+Newly recorded by this run: 20261219150000 20261219151000
+Confirmed applied on pdajkwtrrjcqnjsyvyqt: 20261219150000 20261219151000
+```
+
+Verified independently by read: ledger 2, helpers 4, `asset_lists` 4 policies,
+`asset_list_items` 4, `asset_list_collaborations` 4 (was 2), reassignment
+trigger 1, `log_list_item_activity` carries both `search_path` and the cascade
+guard, `assets` unchanged at 39.
+
+## Authenticated acceptance — the actual requirement
+
+`scripts/staging/auth-tenant-isolation.mjs`, real user sessions via
+`generateLink` → `verifyOtp`, never `service_role`. Phase is detected from the
+database, not declared.
+
+| Phase | PASS | FAIL | KNOWN-OPEN | UNVERIFIED |
+|---|---|---|---|---|
+| baseline (before) | 23 | 0 | 8 | 2 |
+| applied (after) | **33** | **0** | **0** | 1 |
+
+The self-test is what makes the denials mean anything: S2 plants a row no seat
+may read and confirms the owner seat cannot read it, so the clients are
+genuinely `authenticated`. Without it every "denied" result is unfalsifiable.
+
+All eight baseline KNOWN-OPEN results became denials, most with `42501`:
+
+| | Baseline | Applied |
+|---|---|---|
+| N1 cross-org reads the list | OPEN | PASS |
+| N2 cross-org reads the items | OPEN | PASS |
+| N4 bystander reads a private list | OPEN | PASS |
+| N8 cross-org adds an item | OPEN | PASS 42501 |
+| N11 stamp a foreign organization | OPEN | PASS 42501 |
+| N12 move a list between orgs | OPEN | PASS 42501 |
+| N13 strip the organization off | OPEN | PASS 42501 |
+| D1 delete a populated list | OPEN (FK) | PASS, deleted |
+
+Plus R1 revocation (expired member loses the list despite a live share), R2
+(the real seat's expiry restored to its original value), R3 (the personal-list
+owner exemption survives revocation), D2 (deleting a list did not touch the
+securities: assets 39 → 39), D3 (removing one item still records its audit row).
+
+**M1 remains UNVERIFIED**: no user on staging belongs to more than one
+organization. Multi-org behaviour is untested and cannot be claimed.
+
+## The frontend is NOT deployed
+
+Push 1 triggered no Netlify build. The staging site still serves the
+2026-12-16 build (`index-G3WZJ5xf.js`; the candidate builds
+`index-Boce4kc7.js`). The earlier projection that each staging push costs ~15
+credits was wrong — inferred from the build-ignore script's logic without
+verifying that a push triggers a build on that site, and under-weighting
+`deploy_source: "api"` on the last deploy.
+
+Consequence: the migrations tightened policies under an OLDER frontend than the
+one validated. Checked in that direction before applying, and safe:
+
+* every `asset_list_items` insert site in the deployed build sets
+  `added_by: user?.id`, so the new WITH CHECK pin passes
+* neither the deployed build nor the candidate ever updates
+  `asset_lists.organization_id`, so the new trigger cannot break either
+* the new policies only remove cross-organization access
+
+**Hosted staging acceptance (§11) is therefore not performed.** It cannot be:
+the deployed build is not the release candidate. This is an open blocker, not a
+pass.
+
+## Production manifest — reconciled
+
+| Migration | Decision |
+|---|---|
+| `20261214000000` coverage_admin org scope | APPLY — prerequisite |
+| `20261214030000` coverage_admin org-scoped authority | **APPLY — closes the live production gap.** Replaces the unscoped `EXISTS(users WHERE coverage_admin)` with `is_coverage_admin_for_org()`, derived from `org_chart_node_members` on a node owned by that org, honouring `coverage_admin_blocked`. Measured live: 2 coverage admins, 2 orgs, 13 extended profiles, 20 access requests |
+| `20261214010000` holdings write authority | **Ledger row only.** All four `portfolio_holdings` policy hashes are identical between environments — a no-op in effect. Do NOT replace equivalent policies. Ledger reconciliation needs separate approval and a verified procedure |
+| `20261215000000` sector corrections | **EXCLUDE — superseded.** Aborts on production (one NULL-sector `V` position row). File preserved unchanged because it is already in the staging ledger |
+| `20261219152000` sector assertion fix | **APPLY in its place.** Same guarded corrections, assertion that agrees with the guard. Idempotent on staging |
+| `20261215120000` Brightwater snapshots | **EXCLUDE — not applicable.** No DDL; only `insert into decision_price_snapshots` / `update accepted_trades`, and Brightwater does not exist in production (0 rows). File preserved, rationale recorded, NOT marked executed. Verified no later migration references `decision_price_snapshots` or `decision_request_id` |
+| `20261219150000`, `20261219151000` | APPLY — validated on staging above |
+
+## Not done, and why
+
+* **Hosted staging acceptance** — the candidate is not deployed. Needs a
+  frontend deployment, which needs a mechanism and approval.
+* **`ZZ Screen To List Check` (14 items) and `ZZ Screen Engine Check`** —
+  deletion is now validated (D1 passed), but removing them needs a write to
+  staging. MCP access is read-only and both authorized pushes are spent.
+* **Two `ZZ AUTHTEST` fixture lists remain** —
+  `ZZ AUTHTEST org list 1797696952628` (1 item, from the baseline run, whose
+  teardown hit the FK bug that was still live at that moment) and
+  `ZZ AUTHTEST to share 1797697980496`. The teardown counts failed deletes
+  without reporting their error, so the cause is not established. That is a gap
+  in the harness.
+* **M1 multi-org** — no multi-org identity exists on staging.
