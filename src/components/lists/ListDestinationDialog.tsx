@@ -19,12 +19,14 @@
  * on the confirm button, and move -- the one that takes something away -- is
  * the one that says what it will remove, by name.
  */
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { X, Copy, ArrowRight, Loader2, Check } from 'lucide-react'
 import { clsx } from 'clsx'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
+import { useOrganizationOptional } from '../../contexts/OrganizationContext'
+import { orgScopedDestinations, isUsableDestination } from '../../lib/lists/org-scoped-destinations'
 
 export type ListDestinationMode = 'copy' | 'move'
 
@@ -44,28 +46,49 @@ export function ListDestinationDialog({
   isOpen, mode, sourceListId, sourceListName, items, onClose, onDone,
 }: Props) {
   const { user } = useAuth()
+  /*
+   * The organization this operation belongs to.
+   *
+   * `useOrganizationOptional` is the canonical reader, the one
+   * `CaptureFilePicker` and `SaveAsListButton` already use. Null when there
+   * is no active organization, and the query below fails closed on that
+   * rather than widening.
+   */
+  const currentOrgId = useOrganizationOptional()?.currentOrgId ?? null
   const qc = useQueryClient()
   const [targetId, setTargetId] = useState<string | null>(null)
 
   /*
-   * The same two-source query `AddToListButton` uses: lists the reader owns,
-   * plus lists they collaborate on. Deliberately not a new RLS surface --
-   * if a reader cannot see a list here, they could not see it there either.
+   * The same two-source query `AddToListButton` uses -- lists the reader
+   * owns, plus lists they collaborate on -- now restricted to the current
+   * organization.
+   *
+   * Owning a list does not establish which organization it belongs to. Both
+   * reads returned every list the reader could see in ANY organization, so
+   * someone who belongs to two saw both tenants' lists offered as copy and
+   * move destinations. `organization_id` is selected on both branches and
+   * `orgScopedDestinations` applies one rule to the union, including the
+   * personal `is_default` lists that deliberately carry no organization.
+   *
+   * `currentOrgId` is in the query key, so switching organization refetches
+   * under a different cache identity instead of serving the previous
+   * tenant's destinations.
    */
   const { data: lists, isLoading } = useQuery({
-    queryKey: ['list-destinations', user?.id, sourceListId],
-    enabled: isOpen && !!user?.id,
+    queryKey: ['list-destinations', user?.id, currentOrgId, sourceListId],
+    enabled: isOpen && !!user?.id && !!currentOrgId,
     queryFn: async () => {
       const { data: owned, error: e1 } = await supabase
         .from('asset_lists')
-        .select('id, name, color, list_type, updated_at')
+        .select('id, name, color, list_type, updated_at, is_default, organization_id')
         .eq('created_by', user!.id)
+        .eq('organization_id', currentOrgId!)
         .order('updated_at', { ascending: false })
       if (e1) throw e1
 
       const { data: collabs, error: e2 } = await supabase
         .from('asset_list_collaborations')
-        .select('list_id, asset_lists(id, name, color, list_type, updated_at)')
+        .select('list_id, asset_lists(id, name, color, list_type, updated_at, is_default, organization_id)')
         .eq('user_id', user!.id)
       if (e2) throw e2
 
@@ -73,14 +96,49 @@ export function ListDestinationDialog({
       const unique = Array.from(
         new Map([...(owned || []), ...shared].map((l: any) => [l.id, l])).values(),
       )
-      // Never offer the list the reader is already standing in.
-      return unique.filter((l: any) => l.id !== sourceListId)
+      /*
+       * Applied to the union, not just the collaboration branch. The owned
+       * read is already filtered in Postgres; running the same rule over
+       * everything means the collaborated rows -- which arrive through a
+       * join this query cannot filter server-side -- are held to it too, and
+       * one function decides what a destination is for both surfaces.
+       *
+       * Also drops the list the reader is standing in, which this used to do
+       * on its own line.
+       */
+      return orgScopedDestinations(unique as any[], currentOrgId, sourceListId)
     },
   })
+
+  /*
+   * A destination chosen before the organization changed is not a
+   * destination any more.
+   *
+   * The dialog can be open across an organization switch: the query refetches
+   * under its new key, the offered rows change, and `targetId` keeps pointing
+   * at a row that is no longer among them. Clearing it here makes the confirm
+   * button fall back to its disabled state rather than spending a selection
+   * the reader can no longer see.
+   */
+  useEffect(() => { setTargetId(null) }, [currentOrgId])
 
   const run = useMutation({
     mutationFn: async () => {
       if (!targetId) throw new Error('No destination chosen')
+      /*
+       * Re-ask at write time, against the destinations actually on offer.
+       *
+       * The effect above clears the selection when the organization changes,
+       * but an effect is a render-time promise and this is the write. A
+       * destination that is no longer in the scoped set -- because the
+       * organization moved, or because the query refetched without it -- must
+       * not be spendable through a button the reader clicked a moment
+       * earlier. This is the check that makes that structural rather than
+       * timing-dependent.
+       */
+      if (!isUsableDestination(targetId, (lists as any[]) ?? [])) {
+        throw new Error('That list is not in your current organization. Choose another destination.')
+      }
 
       /*
        * Which of these are already there.
@@ -182,10 +240,24 @@ export function ListDestinationDialog({
               <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading your lists…
             </div>
           )}
-          {!isLoading && (!lists || lists.length === 0) && (
+          {/*
+            * Failing closed, said out loud.
+            *
+            * With no active organization the query never runs, so `isLoading`
+            * is false and `lists` is undefined -- which would render as "you
+            * have no other lists", a statement about the reader's lists that
+            * is not what happened. Naming the real cause is the difference
+            * between a safe refusal and an apparently empty account.
+            */}
+          {!currentOrgId && (
+            <p className="px-2 py-6 text-center text-xs text-gray-500 dark:text-gray-400">
+              No organization is selected, so there is nowhere to {isMove ? 'move' : 'copy'} these.
+            </p>
+          )}
+          {currentOrgId && !isLoading && (!lists || lists.length === 0) && (
             /* An empty state that says WHY it is empty. */
             <p className="px-2 py-6 text-center text-xs text-gray-500 dark:text-gray-400">
-              You have no other lists to {isMove ? 'move' : 'copy'} these into.
+              You have no other lists in this organization to {isMove ? 'move' : 'copy'} these into.
             </p>
           )}
           {(lists as any[])?.map(l => (

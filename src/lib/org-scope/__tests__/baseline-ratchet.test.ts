@@ -54,7 +54,7 @@ import baseline from '../known-unscoped-queries.json'
 // history. Worth recording that the shrink test above caught this slot the
 // FIRST time it mattered, hours after it was written, with no injection
 // needed: the ratchet reported 93 vs 94 before anybody had to think about it.
-const MAX_KNOWN_UNSCOPED = 93
+const MAX_KNOWN_UNSCOPED = 92
 
 /**
  * `org-scope-exempt` is the scanner's escape hatch: a comment within three
