@@ -54,6 +54,7 @@ import { MobileNoteField } from '../mobile/MobileNoteField'
 import { supabase } from '../../lib/supabase'
 import { useIsMobile } from '../../hooks/useMediaQuery'
 import { usePilotTradeBookSteps } from '../../hooks/usePilotTradeBookSteps'
+import { signedNotional, fmtSignedNotionalFull } from '../../lib/trade-book/format'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   TradeBatch,
@@ -679,8 +680,12 @@ function MobileTradeCard({
           />
           <Cell
             label="Notional"
+            /* `toLocaleString()` with no options rounds to THREE fraction
+               digits, so a $1,874,895.985 notional printed its tenths of a
+               cent on the phone card the same way it did in the table. The
+               shared formatter is the one rule for this, sign included. */
             value={trade.notional_value != null
-              ? `${isSellSide ? '-' : ''}$${Math.abs(trade.notional_value).toLocaleString()}`
+              ? fmtSignedNotionalFull(signedNotional(trade.notional_value, trade.action))
               : '—'}
             tone={isSellSide ? 'down' : undefined}
           />
@@ -937,12 +942,19 @@ function TradeRow({
             : 'text-gray-600 dark:text-gray-300',
         )}
       >
+        {/*
+          * Measured in the Trade Book on staging: eleven of sixteen settled
+          * trades read "$1,874,895.985". A bare `toLocaleString()` defaults
+          * to `maximumFractionDigits: 3`, so every notional that was not a
+          * round number of dollars printed to a tenth of a cent, on the
+          * surface that records what the firm actually traded.
+          *
+          * This is the near-copy `lib/trade-book/format` was written to
+          * retire -- its header says so. Both the rounding and the sign rule
+          * now come from there.
+          */}
         {trade.notional_value != null
-          ? (() => {
-              const mag = Math.abs(trade.notional_value).toLocaleString()
-              const isNeg = trade.action === 'sell' || trade.action === 'trim'
-              return isNeg ? `-$${mag}` : `$${mag}`
-            })()
+          ? fmtSignedNotionalFull(signedNotional(trade.notional_value, trade.action))
           : '—'}
       </td>
       <td className="px-3 py-2">
