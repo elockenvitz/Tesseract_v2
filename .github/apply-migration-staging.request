@@ -508,13 +508,40 @@
 # ALIVE (every org must still read the universe), the three privileges false,
 # assets_sector_not_blank present, 0 blank rows, and sector's DEFAULT dropped.
 
+# 2026-12-19  20261219150000 + 20261219151000  dry_run=true   investment-list
+#             tenant isolation and populated-list deletion integrity.
+#
+#             TWO versions in one run, deliberately. The apply step loops over
+#             expect_versions, and 20261219151000's cascade guard is only
+#             meaningful once 20261219150000 has decided who may delete a list
+#             at all. Lexicographic order on a 14-digit prefix is chronological
+#             order, so the loop applies them the right way round. Precedent:
+#             the three security migrations on 2026-12-14.
+#
+#             Also: every push to `staging` is a production-context build of
+#             the staging Netlify site (~15 credits) and the build-ignore
+#             script cannot skip it. This run and the dry_run=false run that
+#             follows are therefore ~30 credits between them. That is the
+#             reason this file declares both migrations rather than four runs.
+#
+#             EXPECTED AFTER (dry_run=false): is_active_member_of_org,
+#             users_share_active_org, user_is_active_member_of_org and
+#             list_org_gate present; asset_lists carrying four per-verb
+#             policies each ANDed with the gate; asset_list_collaborations'
+#             single ALL policy replaced by four; the
+#             asset_lists_block_org_reassignment trigger present;
+#             log_list_item_activity carrying both SET search_path and the
+#             cascade guard. List counts UNCHANGED -- neither migration
+#             inserts, updates or deletes a row.
+
 {
-  "version": "20261215210000",
+  "version": "20261219150000",
   "expect_versions": [
-    "20261215210000"
+    "20261219150000",
+    "20261219151000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }
