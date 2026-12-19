@@ -36,7 +36,14 @@ Verified by object presence, not by the ledger, because a missing ledger row
 proves nothing on its own:
 
 - `register_research_subject()` — **absent** from production, present on staging
-- `coverage_assignments.organization_id` — **absent** from production
+- ~~`coverage_assignments.organization_id` — **absent** from production~~
+  **RETRACTED 2026-12-19.** An invalid probe: `coverage_assignments` exists in
+  NEITHER environment. The table is `coverage`. Absence from production proved
+  nothing, because it is absent from staging too. Replaced by the
+  definition-level diff in `2026-12-19-release-execution-plan.md`, which finds
+  the real drift — and finds that counting policies would have missed it.
+- `is_coverage_admin_for_user()` — **absent** from production, present on staging
+- `enforce_accepted_trade_execute_authority` trigger — **absent** from production
 - an execute-authority policy on `accepted_trades` — **absent** from production
 
 So three authorization fixes that staging has had since 14 December are not
