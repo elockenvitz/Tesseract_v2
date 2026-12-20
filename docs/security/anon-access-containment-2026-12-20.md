@@ -288,3 +288,185 @@ reports after the change, the change did not do what this document claims.
 default, and RLS is the only thing standing between. A full table-privilege
 sweep is explicitly out of scope here and belongs in January. This document
 addresses only the two findings raised.
+
+---
+
+# Verification battery — 2026-12-20, read-only against production
+
+Captured before application, so the recovery statements below are the exact
+inverse of what existed rather than a reconstruction from memory.
+
+## Captured table ACLs (verbatim from `pg_class.relacl`)
+
+```
+asset_list_collaborations => postgres=arwdDxtm/postgres | anon=arwd/postgres | authenticated=arwd/postgres | service_role=arwdDxtm/postgres
+asset_list_items          => postgres=arwdDxtm/postgres | anon=arwd/postgres | authenticated=arwd/postgres | service_role=arwdDxtm/postgres
+asset_lists               => postgres=arwdDxtm/postgres | anon=arwd/postgres | authenticated=arwd/postgres | service_role=arwdDxtm/postgres
+team_access_requests      => postgres=arwdDxtm/postgres | anon=awd/postgres  | authenticated=arwd/postgres | service_role=arwdDxtm/postgres
+```
+
+Note `team_access_requests` is `awd`, **not** `arwd` — anon has no SELECT, which
+the 2026-12-14 remediation removed. The recovery below must not restore it.
+
+## Captured function ACLs and signatures (verbatim from `pg_proc`)
+
+```
+is_active_member_of_org(p_org_id uuid)              [DEFINER] => =X/postgres | postgres=X | anon=X | authenticated=X | service_role=X
+list_org_gate(p_org_id uuid, p_owner uuid)          [DEFINER] => =X/postgres | postgres=X | anon=X | authenticated=X | service_role=X
+user_is_active_member_of_org(p_user uuid, p_org_id uuid) [DEFINER] => =X/postgres | postgres=X | anon=X | authenticated=X | service_role=X
+users_share_active_org(p_a uuid, p_b uuid)          [DEFINER] => =X/postgres | postgres=X | anon=X | authenticated=X | service_role=X
+```
+
+All four signatures resolve on production exactly as the containment SQL names
+them, confirmed with `to_regprocedure`:
+
+| Named in the SQL | Resolved on production |
+|---|---|
+| `user_is_active_member_of_org(uuid,uuid)` | `user_is_active_member_of_org(uuid,uuid)` |
+| `users_share_active_org(uuid,uuid)` | `users_share_active_org(uuid,uuid)` |
+| `is_active_member_of_org(uuid)` | `is_active_member_of_org(uuid)` |
+| `list_org_gate(uuid,uuid)` | `list_org_gate(uuid,uuid)` |
+
+**Both the leading `=X/postgres` (PUBLIC) and the explicit `anon=X` are present
+on every one.** This is why the containment revokes from `PUBLIC, anon` — and
+why the recovery must restore both. An earlier draft of the recovery restored
+only PUBLIC, which would not have been the exact inverse.
+
+## Other grant paths — all closed
+
+| Path | Finding |
+|---|---|
+| Column-level grants to `anon` on the four tables | **NONE** — a table-level REVOKE is sufficient |
+| Roles `anon` inherits from | **(none)** |
+| `anon.rolbypassrls` | **false** |
+
+## Dependencies beyond the frontend
+
+**12 policies** across the three asset-list tables call these helpers
+(4 on `asset_list_collaborations`, 4 on `asset_list_items`, 4 on `asset_lists`),
+covering all four verbs on each.
+
+**One dependent function**, which the frontend grep did not surface:
+`asset_lists_block_org_reassignment`, a `SECURITY DEFINER` trigger function
+attached to `asset_lists`. It is **not affected**: PostgreSQL does not check the
+triggering user's EXECUTE privilege on a trigger function, and as DEFINER its
+own call to the membership helper runs as the definer regardless of the caller.
+
+**Dependent views: NONE.**
+
+## Exact inverse recovery, derived from the captured ACLs
+
+Restores precisely what was captured above and nothing more.
+
+```sql
+BEGIN;
+
+-- team_access_requests: anon held `awd`. SELECT is deliberately NOT restored --
+-- it was already revoked on 2026-12-14 and is not this containment's to give back.
+GRANT INSERT, UPDATE, DELETE ON TABLE public.team_access_requests TO anon;
+
+-- The three asset-list tables: anon held `arwd`.
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.asset_lists               TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.asset_list_items          TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.asset_list_collaborations TO anon;
+
+-- The four helpers held BOTH a PUBLIC grant and an explicit anon grant.
+-- Restoring only PUBLIC would leave the ACL subtly different from the capture.
+GRANT EXECUTE ON FUNCTION public.user_is_active_member_of_org(uuid, uuid) TO PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.users_share_active_org(uuid, uuid)       TO PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_active_member_of_org(uuid)            TO PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.list_org_gate(uuid, uuid)                TO PUBLIC, anon;
+
+COMMIT;
+```
+
+The earlier `GRANT ... FROM anon` line was a typo and would not have parsed.
+
+---
+
+# RESIDUAL EXPOSURE THIS CONTAINMENT DOES NOT CLOSE
+
+Asked directly: can an **authenticated** caller use the membership functions to
+query unauthorized cross-organization relationships? **Yes, and containment does
+not change that.**
+
+`users_share_active_org(p_a uuid, p_b uuid)` is `STABLE SECURITY DEFINER`, reads
+`organization_memberships`, and **never references `auth.uid()`**. Same for
+`user_is_active_member_of_org(p_user, p_org_id)`. Containment removes the
+anonymous path and explicitly keeps `authenticated`'s EXECUTE, because the 12
+policies need it. So after application, any signed-in user can still ask:
+
+* "do users X and Y share an active organization?"
+* "is user X an active member of organization Y?"
+
+for arbitrary UUIDs, including users and organizations they have no relationship
+to. One boolean per call, no write path, and UUIDs are not enumerable through
+these functions — so this is low-severity information disclosure, not access to
+data. But it is real, and describing containment as closing the membership
+oracle would be wrong: it closes the *anonymous* oracle.
+
+Closing the authenticated path needs materially different SQL — the helpers
+would have to take the caller into account, or be moved out of PostgREST's
+reachable schema — and that is a change to twelve working policies. It is NOT
+proposed here and is not authorized.
+
+The source comment inside `users_share_active_org` is worth reading before
+anyone touches it: a `p_a = p_b` short-circuit was removed because it made the
+function contradict `is_active_member_of_org` for an expired membership, and it
+was load-bearing by accident.
+
+---
+
+# SEV3 `user_profile_extended_select_admin` — NOT an authorization weakness
+
+Assessed on production, read-only.
+
+```
+RLS: enabled        rows: 13
+ACL: postgres=arwdDxtm | authenticated=arwd | service_role=arwdDxtm
+     ^ NO anon grant at all -- anon cannot reach this table by any verb
+```
+
+The flagged policy:
+
+```sql
+user_profile_extended_select_admin [SELECT] roles=public
+USING (EXISTS (
+  SELECT 1 FROM organization_memberships subject
+  WHERE subject.user_id = user_profile_extended.user_id
+    AND subject.status = 'active'
+    AND (subject.expires_at IS NULL OR subject.expires_at > now())
+    AND is_coverage_admin_for_org(subject.organization_id)))
+```
+
+The policy text contains no `auth.uid()`, which is why the guard flags it, and
+its role is `public`. Both are true and neither is the whole picture.
+
+`is_coverage_admin_for_org(p_org)` on production **does** consult the caller:
+
+```sql
+WHERE ncm.user_id = auth.uid()
+  AND ncm.is_coverage_admin = true
+  AND ncm.coverage_admin_blocked IS NOT TRUE
+```
+
+and additionally requires the caller to hold an active, unexpired membership in
+that same organization, with blocked beating granted. Its ACL is
+`postgres | authenticated | service_role` — **no anon, no PUBLIC**.
+
+So the effective access is: *a caller may read a profile row only if they are an
+active, non-blocked coverage admin on an org-chart node in an organization where
+the row's subject is also an active member.* That is appropriate restriction,
+and the `roles=public` grant is inert because `anon` has no table privilege.
+
+**Disposition: documented, not corrected.** The finding is a static-analysis
+heuristic — "no `auth.uid()` in the policy body" — firing on a policy whose
+caller check is one function call away. It is not an external-pilot blocker. No
+correction is proposed and no exemption is added; the guard should keep
+reporting it, because the heuristic is right to be suspicious of caller-free
+policy text even when this instance is sound.
+
+One related fact, recorded because it looks alarming and is not: `users.coverage_admin`
+still exists as a global flag and 2 users carry it. **This policy path does not
+read it** — `is_coverage_admin_for_org` consults `org_chart_node_members`
+instead. The org-scoped authority is the version live on production.
