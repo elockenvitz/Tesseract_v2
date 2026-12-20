@@ -88,6 +88,7 @@ on:
           # the CHECK is never committed here at all. Read its notes.
           - supabase/release/price-provenance-install-manifest.json
           - supabase/release/transactional-execution-manifest.json
+          - supabase/release/anon-access-containment-manifest.json
       acknowledge_manifest_sha:
         description: >-
           Paste the sha256 of the CHOSEN manifest from the approval request.
@@ -179,6 +180,7 @@ jobs:
             # anyone to remember.
             supabase/release/price-provenance-install-manifest.json) ;;
             supabase/release/transactional-execution-manifest.json) ;;
+            supabase/release/anon-access-containment-manifest.json) ;;
             *)
               echo "::error::manifest '$IN_MANIFEST' is not on the approved allowlist. Refusing."
               echo "::error::If this manifest is on the dispatch choice list, the two"

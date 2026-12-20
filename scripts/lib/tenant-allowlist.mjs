@@ -447,6 +447,58 @@ export const REVIEWED_RPCS = new Set([
   'run_workflow_rule',
 
   /*
+   * The transactional execution boundary and its book digest. Reviewed
+   * 2026-12-20 against supabase/migrations/20261219220000_transactional_
+   * execution_boundary.sql, with the two helpers they lean on read from the
+   * LIVE production database on the same date.
+   *
+   * NEITHER IS IN PRODUCTION YET. Both are installed by manifest C
+   * (transactional-execution-manifest.json), which is frozen and awaiting its
+   * gated apply. They are listed here because the corrected frontend calls
+   * them and this gate cannot read a function that does not exist -- the same
+   * situation as `set_theme_contribution_audience` below. Both MUST be re-read
+   * against the live database once C applies.
+   *
+   * execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid,
+   *   text, text, text, jsonb, numeric, numeric, text, text)
+   *   SECURITY DEFINER, search_path pinned to 'public', 'pg_temp'. EXECUTE
+   *   revoked from PUBLIC and anon, granted to authenticated and service_role.
+   *   The migration ASSERTS both of those at install time and raises if either
+   *   is untrue, so the posture cannot silently drift.
+   *   Authorizes before doing anything, in this order:
+   *     v_uid := auth.uid()                      -> 42501 'Not authenticated.'
+   *     portfolio_in_current_org(v_portfolio_id) -> 42501 'not in your organization'
+   *     user_has_portfolio_execute_authority()   -> 42501 'you do not hold
+   *                                                 execute authority'
+   *   The caller comes from auth.uid() and THE PORTFOLIO COMES FROM THE
+   *   DECISION RECORD, not from a parameter, so a caller cannot aim it at
+   *   another org's book by passing an id. Cross-tenant denial is the org
+   *   gate: portfolio_in_current_org compares portfolios.organization_id to
+   *   current_org_id(), trusted server-side session state rather than a JWT
+   *   claim. Execute authority is a second, narrower gate --
+   *   user_has_portfolio_execute_authority reads auth.uid() and is NOT
+   *   anon-executable (ACL: postgres, authenticated, service_role only).
+   *
+   * portfolio_book_digest(uuid)
+   *   STABLE SECURITY DEFINER, search_path pinned. EXECUTE revoked from PUBLIC
+   *   and anon, granted to authenticated and service_role. It takes a
+   *   portfolio id as a PARAMETER, which is why it carries its own org gate
+   *   inside its WHERE clause: portfolio_in_current_org(p_portfolio_id). A
+   *   caller outside the org gets NULL rather than a digest, so it cannot be
+   *   used to probe whether another organization's book has moved. It writes
+   *   nothing and needs no execute authority.
+   *
+   * One caveat recorded rather than hidden: portfolio_in_current_org is itself
+   * anon-EXECUTABLE on production (its ACL carries both =X and anon=X). That
+   * does not weaken either function above -- both revoke anon themselves --
+   * but it is the same shape as the membership-helper exposure documented in
+   * docs/security/anon-access-containment-2026-12-20.md, and it is NOT in the
+   * approved containment scope.
+   */
+  'execute_decision_trade',
+  'portfolio_book_digest',
+
+  /*
    * `set_theme_contribution_audience` IS NOT IN PRODUCTION. Checked on
    * 2026-11-09: no function of that name exists in `public`.
    *
