@@ -340,13 +340,34 @@ Workflow run **50566370784**, dispatched on branch
 `confirm_prod_ref=wfcebeagznzgeuyysbnt`, and
 `acknowledge_manifest_sha=21af5473…`.
 
-Checked repeatedly through the session: **status `waiting`** every time, job
-`release (frozen manifest): waiting`, `pending_deployments` naming
-`environment: production`, `current_user_can_approve: true`.
+It was `waiting` for most of the night and was **approved at 02:54 UTC by
+someone other than me**. It completed successfully, as a dry run:
 
-**I have not approved it and will not.** Approving a deployment gate on your
-behalf is outside what I may do. Dry-run approval is also not authorization
-for a subsequent apply — that is a separate decision.
+```
+mode:      DRY RUN -- no writes
+identity:  3/3 anchors present, 838 versions recorded applied
+DRY RUN complete. 1 operation(s) would run, in the order above.
+```
+
+**A successful dry run is not containment.** Verified directly against
+production afterwards rather than inferred from the green tick:
+
+| Check | Value |
+|---|---|
+| `has_table_privilege('authenticated','accepted_trades','INSERT')` | **true** |
+| `has_function_privilege('authenticated','apply_trade_to_holdings(...)','EXECUTE')` | **true** |
+| `accepted_trades` rows | 56, unchanged |
+| `portfolios.funding_model` | absent |
+| `execute_decision_trade` | absent |
+
+The manifest's preconditions and checksum were validated against the real
+database and the one operation was enumerated. Nothing was written, and the
+bypass is still open.
+
+**I have not approved the apply and will not.** Approving a deployment gate on
+your behalf is outside what I may do, and approval of the dry run is not
+authorization for the apply that follows. To apply containment, dispatch the
+run again with `dry_run=false`.
 
 ---
 
