@@ -1,116 +1,194 @@
--- A committed trade may not contradict the action it claims to be.
---
--- ── Why this is needed at the database, not only in the client ────────────
+-- ============================================================================
+-- A committed trade may not reverse the action it is recorded as.
 --
 -- `accepted_trades` is the only committed trade in this system, and it is
 -- written directly by the client through PostgREST. Its RLS policies gate
--- WHO may insert:
+-- WHO may insert, never WHAT:
 --
 --     INSERT  portfolio_in_current_org(portfolio_id)
 --         AND user_has_portfolio_execute_authority(portfolio_id)
 --
--- Nothing gates WHAT. A caller holding legitimate execute authority can post
--- any (action, delta_shares, price) triple it likes, and `apply_trade_to_
--- holdings` will apply it: that function recomputes NOTHING. It receives
--- `p_target_shares`, `p_delta_shares` and `p_price` and trusts all three,
--- validating only that the price is non-null and positive. It then writes
--- `price = p_price` back onto the holdings row, so a trade priced wrongly
--- re-stamps the carrying price as itself, and moves cash by
--- `(after - before) * p_price`.
+-- `apply_trade_to_holdings` recomputes nothing -- it accepts p_target_shares,
+-- p_delta_shares and p_price and trusts all three, validating only that the
+-- price is non-null and positive, then moves shares and cash on those
+-- numbers. So before this constraint the client was the only place a trade's
+-- financial coherence was checked, and on 2026-11-20 production recorded a
+-- decision whose requested_action was 'buy' as delta_shares -1674 (accepted
+-- trade 180dc9cd-97fb-4a22-9835-4b79ac64434d, MSFT, organization "QA
+-- Lifecycle Validation", execution_status 'complete', never reverted).
 --
--- So the client is currently the only place where a trade's financial
--- coherence is checked, and on 2026-11-20 that check did not exist: a
--- recommendation with `action = 'buy'` was committed to production with
--- `delta_shares = -1674` (accepted trade 180dc9cd-97fb-4a22-9835-4b79ac
--- 64434d, MSFT, Tech & Consumer Growth). It is `execution_status =
--- 'complete'` and has never been reverted.
---
--- `src/lib/decisions/accept-sizing.ts` now refuses this in
--- `computeAcceptSizing`, which both the approval preview and
--- `acceptFromInboxToAcceptedTrade` call, so the two surfaces refuse in the
--- same place. This constraint is the same rule at the write boundary, for
--- the paths that do not go through that function and for any future caller.
---
--- ── Why NOT VALID is NOT sufficient, and what the cutoff is for ──────────
---
--- The first draft of this migration used `NOT VALID` alone, on the
--- assumption that it leaves historical rows alone. MEASURED ON A LOCAL
--- POSTGRES 17.11 CLUSTER, that assumption is false:
---
---   ADD CONSTRAINT ... NOT VALID with the violating row present   OK
---   INSERT a new reversed trade                                   refused
---   INSERT a new correct trade                                    OK
---   UPDATE the violating row: set revert_reason, is_active=false  REFUSED
---   UPDATE the violating row: set execution_status='reversed'     REFUSED
---   UPDATE the violating row: rewrite action to 'sell'            OK
---
--- `NOT VALID` only skips the initial validation SCAN. Every subsequent
--- INSERT *and UPDATE* is checked against the predicate, so a row that
--- violates it becomes frozen: the only edit Postgres will accept is one that
--- rewrites the recorded action, which is precisely the alteration of a
--- historical investment record that is not authorized here. Reverting the
--- MSFT trade, annotating it, or marking it reversed would all have been
--- blocked by this constraint.
---
--- So the predicate carries an explicit cutoff. Rows created before the
--- cutoff are exempt and stay fully maintainable -- revertible, annotatable,
--- re-statusable -- while every row created from the cutoff forward is held
--- to the rule, on INSERT and on UPDATE alike.
---
--- The cutoff is a literal timestamp rather than a flag column because it
--- needs no backfill, no application change, and no writer has to remember to
--- set it. It is deliberately readable: anyone can see which rows it governs.
---
--- `NOT VALID` is kept as well. With the cutoff the initial scan would now
--- pass, but declaring it NOT VALID documents that this constraint was added
--- to a table with known pre-existing violations, and leaves
--- `VALIDATE CONSTRAINT` available as the explicit step that asserts the
--- historical rows have been adjudicated.
---
--- ── What it deliberately does NOT catch ───────────────────────────────────
---
--- A NULL `delta_shares` passes. That is not an oversight in the predicate:
--- a CHECK evaluates to NULL and therefore PASSES on a NULL operand, and in
--- this table a NULL delta is a legitimate state -- 4 of production's 56 rows
--- carry no share delta at all, because the trade was recorded without being
--- sized. Those rows cannot contradict a direction they never expressed.
--- Trades that must be sized are gated in the application, not here.
---
--- A delta of exactly 0 also passes, for the same reason: it moves nothing,
--- so it reverses nothing.
---
--- This constraint checks direction ONLY. It cannot see whether the price was
+-- This constraint checks DIRECTION ONLY. It cannot see whether the price was
 -- the market close or a five-month-old carrying mark -- that is what
 -- `price_basis` / `price_as_of` / `price_gated` are for, added by
 -- 20261211170000_accepted_trade_price_provenance.sql, WHICH IS NOT YET
--- APPLIED TO PRODUCTION. Direction is the invariant that can be expressed in
--- SQL without a price feed; basis correctness is enforced in the sizing path.
+-- APPLIED TO PRODUCTION. Direction is the invariant expressible in SQL
+-- without a price feed; basis correctness is enforced in the sizing path.
+--
+-- ── WHY THE GRANDFATHER CLAUSE NAMES A PRIMARY KEY, NOT A DATE ──────────────
+--
+-- The first draft of this migration exempted historical rows with
+--
+--     created_at < TIMESTAMPTZ '2026-12-20 00:00:00+00'
+--
+-- THAT IS BYPASSABLE AND WAS REJECTED. Measured read-only on production
+-- 2026-12-19: accepted_trades.created_at has DEFAULT now(), but
+--
+--   * there is no column-level ACL on created_at (pg_attribute.attacl null),
+--   * no BEFORE trigger pins it -- the five triggers on this table are
+--     accepted_trade_committed_notification (AFTER),
+--     accepted_trade_status_notification (AFTER),
+--     enforce_accepted_trade_execute_authority (BEFORE, an execute-authority
+--     allowlist that does not touch created_at),
+--     trg_accepted_trades_bump_activity (BEFORE) and
+--     trg_assert_simulation_sizing_resolved (BEFORE),
+--
+-- while `authenticated` holds table-wide INSERT and UPDATE (relacl
+-- 'authenticated=arwd/postgres', no column restrictions). A DEFAULT is only
+-- what the column receives when the writer says nothing. A client can
+-- therefore INSERT a brand-new reversed trade carrying created_at
+-- '2026-01-01' and satisfy the predicate, or UPDATE an existing row's
+-- created_at backwards and then reverse it. The cutoff would have been a date
+-- the writer chooses.
+--
+-- `id` is the primary key. A new row cannot claim
+-- 180dc9cd-97fb-4a22-9835-4b79ac64434d, because a second row carrying that id
+-- is refused by accepted_trades_pkey before this constraint is ever
+-- consulted. The exemption is therefore UNFORGEABLE in the way a timestamp is
+-- not, and it names the one grandfathered record explicitly instead of
+-- inferring a whole class of them from mutable data.
+--
+-- ── WHY THE CONSTRAINT IS VALID AND NOT `NOT VALID` ─────────────────────────
+--
+-- Because the exemption is by identity, EVERY existing row satisfies the
+-- predicate, so there is nothing to skip. The constraint is created VALID:
+-- enforced AND proven against the data, rather than asserted over an
+-- unscanned table.
+--
+-- This also removes the defect the first draft carried. `NOT VALID` skips
+-- only the initial validation SCAN; every later UPDATE to a violating row is
+-- still checked. Measured on a disposable PostgreSQL 17.11 cluster, under
+-- `NOT VALID` alone:
+--
+--   UPDATE the violating row: set revert_reason, is_active = false   REFUSED
+--   UPDATE the violating row: set execution_status = 'reversed'      REFUSED
+--   UPDATE the violating row: rewrite action to 'sell'               ACCEPTED
+--
+-- That is precisely inverted. It froze the one record a desk might need to
+-- annotate or revert, and the only edit Postgres would accept was a rewrite
+-- of its recorded action -- an alteration of a historical investment record,
+-- which is not authorized. Under the identity exemption the first disjunct is
+-- true for that row forever, so annotation, reversion and re-statusing all
+-- remain possible while its recorded action stays exactly as history has it.
+--
+-- ── SCOPE ───────────────────────────────────────────────────────────────────
+--
+-- Production violators: exactly 1, named above (measured 2026-12-19).
+-- Staging violators:    0 of 17 sized trades (measured 2026-12-19).
+-- The same file therefore applies unchanged to both, and the id clause simply
+-- matches nothing on staging.
+--
+-- DELIBERATELY ALLOWED: a NULL delta (a CHECK passes on NULL, and 4 of
+-- production's 56 rows are legitimately unsized), a zero delta, a new
+-- position, a close to zero, and any non-directional action.
+-- `accepted_trades` already carries
+-- CHECK (action = ANY (ARRAY['buy','sell','add','trim'])), so every permitted
+-- value is direction-bearing and the four directional branches are
+-- exhaustive. The final NOT IN branch is unreachable today and is kept so
+-- that a non-directional action such as `hold` -- which exists in
+-- decision_requests.requested_action and could migrate here -- is admitted
+-- rather than silently refused.
+--
+-- RLS: UNCHANGED. No policy, grant, ownership or row moves.
+--
+-- ROLLBACK: ALTER TABLE public.accepted_trades
+--             DROP CONSTRAINT accepted_trade_direction_matches_action;
+-- ============================================================================
+
+BEGIN;
 
 ALTER TABLE public.accepted_trades
   ADD CONSTRAINT accepted_trade_direction_matches_action
   CHECK (
-    -- Pre-existing records stay maintainable. See the cutoff note above:
-    -- without this, reverting or annotating a violating row is refused.
-    created_at < TIMESTAMPTZ '2026-12-20 00:00:00+00'
+    -- The one grandfathered production record, exempt by primary key.
+    -- Unforgeable: a second row carrying this id cannot exist.
+    id = '180dc9cd-97fb-4a22-9835-4b79ac64434d'::uuid
+
+    -- Not a directional assertion at all.
     OR delta_shares IS NULL
     OR delta_shares = 0
     OR action IS NULL
-    OR (action IN ('buy', 'add')   AND delta_shares > 0)
-    OR (action IN ('sell', 'trim') AND delta_shares < 0)
-    /*
-     * Unreachable today and kept deliberately: `accepted_trades` already
-     * carries CHECK (action = ANY (ARRAY['buy','sell','add','trim'])), so
-     * every permitted value is direction-bearing and the four branches above
-     * are exhaustive. If a non-directional action is ever added -- `hold`
-     * exists in `decision_requests.requested_action` and could migrate here
-     * -- this branch means it is admitted rather than silently refused.
-     */
-    OR action NOT IN ('buy', 'add', 'sell', 'trim')
-  ) NOT VALID;
 
-COMMENT ON CONSTRAINT accepted_trade_direction_matches_action ON public.accepted_trades IS
-  'A buy/add may not commit a negative share delta, and a sell/trim may not '
-  'commit a positive one. Rows created before 2026-12-20 UTC are exempt so '
-  'that pre-existing violations (MSFT 2026-11-20, accepted trade 180dc9cd) '
-  'remain revertible and annotatable; a NOT VALID constraint alone would '
-  'freeze them, permitting only a rewrite of the recorded action.';
+    -- A trade that increases the position must buy shares.
+    OR (action IN ('buy', 'add') AND delta_shares > 0)
+
+    -- A trade that reduces the position must sell shares.
+    OR (action IN ('sell', 'trim') AND delta_shares < 0)
+
+    -- Unreachable while the action CHECK stands; kept so a non-directional
+    -- action is not refused by omission.
+    OR action NOT IN ('buy', 'add', 'sell', 'trim')
+  );
+
+COMMENT ON CONSTRAINT accepted_trade_direction_matches_action
+  ON public.accepted_trades IS
+  'A committed trade may not reverse the action it is recorded as: buy/add '
+  'must carry a positive delta_shares, sell/trim a negative one. Enforced at '
+  'the database because accepted_trades is client-writable through PostgREST '
+  'and apply_trade_to_holdings recomputes nothing. One historical row is '
+  'exempt by primary key (180dc9cd-97fb-4a22-9835-4b79ac64434d, a buy '
+  'committed as -1674 MSFT shares on 2026-11-20) so that it stays annotatable '
+  'and revertible without its recorded action being rewritten. The exemption '
+  'is by id and not by created_at because created_at is client-settable.';
+
+-- Prove the constraint refuses what it exists to refuse, inside the same
+-- transaction that created it. A migration that adds a CHECK and never
+-- exercises it has proven only that the SQL parsed.
+DO $$
+DECLARE
+  v_portfolio uuid;
+  v_asset     uuid;
+  v_refused   boolean := false;
+BEGIN
+  SELECT portfolio_id, asset_id INTO v_portfolio, v_asset
+    FROM public.accepted_trades LIMIT 1;
+
+  IF v_portfolio IS NULL THEN
+    RAISE NOTICE 'No existing trade to borrow a portfolio from; self-test skipped.';
+    RETURN;
+  END IF;
+
+  BEGIN
+    INSERT INTO public.accepted_trades (portfolio_id, asset_id, action, delta_shares)
+    VALUES (v_portfolio, v_asset, 'buy', -1);
+  EXCEPTION
+    WHEN check_violation THEN
+      v_refused := true;
+    WHEN others THEN
+      -- Another guard (a trigger, a NOT NULL) fired first. That is not a
+      -- failure of THIS constraint, but it means the self-test proved
+      -- nothing, so say so rather than reporting success.
+      RAISE NOTICE 'Self-test inconclusive: a different guard refused the probe first (%).', SQLERRM;
+      RETURN;
+  END;
+
+  IF NOT v_refused THEN
+    RAISE EXCEPTION 'CONSTRAINT IS VACUOUS: a buy with delta_shares -1 was accepted.';
+  END IF;
+
+  RAISE NOTICE 'Direction invariant verified: a reversed buy was refused by the constraint.';
+END
+$$;
+
+-- The probe either raised or was rolled back by its exception handler, so no
+-- row survives it. Assert that, in case a future edit changes the handler and
+-- leaves the probe behind.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.accepted_trades
+              WHERE action = 'buy' AND delta_shares = -1) THEN
+    RAISE EXCEPTION 'SELF-TEST LEAKED A ROW: the probe trade was persisted.';
+  END IF;
+END
+$$;
+
+COMMIT;

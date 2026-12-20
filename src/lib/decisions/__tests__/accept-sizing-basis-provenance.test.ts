@@ -13,31 +13,48 @@
  * stored close to outrank it, so every `mark` is the row's own carrying price
  * and `markOrigin` is `book_mark`.
  *
- * BOTH live sizing paths build their book that way:
+ * ── CORRECTED 2026-12-19. READ THIS BEFORE THE PARAGRAPH ABOVE. ──────────
+ *
+ * This header used to continue: "BOTH live sizing paths build their book that
+ * way ... no marks ... The basis is carrying by construction, and
+ * deliberately." That reading of the code was right. The conclusion drawn
+ * from it was WRONG, and it was wrong in the direction that let the defect
+ * live: it treated a missing argument as an intentional design choice,
+ * reasoned a justification for it, and so recorded a defect as a decision.
+ *
+ * There was no deliberate carrying basis. `currentBook(rows, marks = {})`
+ * defaults its marks, and two callers simply never passed any. The
+ * justification the old text offered -- that `target = current + delta` needs
+ * both sides in the same money -- is true and is satisfied by EITHER basis,
+ * so it never argued for cost. What it actually produced, on Brightwater's
+ * NVDA line on 2026-12-19, was an "add toward 8%" resolving to a SELL of
+ * 31,528 shares, because the position reads as 10.39% at cost and 7.70% at
+ * market.
+ *
+ * Both paths now read marks through `fetchBookMarks`:
  *
  *   the write     accepted-trade-service -> resolveAcceptSizingBasis
- *                   -> currentBook((data ?? []))              no marks
+ *                   -> currentBook(rows, marks)        marks READ
  *   the preview   DecisionInbox -> useCurrentBook
- *                   -> currentBook((data ?? []))              no marks
+ *                   -> currentBook(rows, marks)        marks READ
  *                   -> ApproveExecutePreview -> basisFromBook
  *
- * So the label is accurate on both, and the two agree with each other. The
- * basis is carrying by construction, and deliberately: `sizing-price.ts`
- * records that `accept-sizing` sets `allowStaleBasis` on purpose, because
- * `target = current + delta` only closes when both sides are in the same
- * money, and the money the approved weight was expressed in is the book's.
+ * so `priceBasis` is normally `stored_close`, and `book_mark` now means the
+ * narrower thing it always should have: a position for which no stored close
+ * could be found. The sizing path refuses to size such a position rather than
+ * valuing it at cost.
  *
  * ── The divergence this gates ────────────────────────────────────────────
  *
- * I expected to find the preview on one basis and the write on the other --
- * the same shape as the Trade Lab defect, where the row a checkbox painted
- * and the row the database stored were computed differently. It is not there
- * TODAY. Nothing structural stops it appearing tomorrow: the two paths reach
- * `currentBook` through different callers, and passing `closes` to either one
- * is a one-line change that reads like an improvement.
+ * These tests do not care which basis is used. They assert that the basis
+ * REPORTED is the basis USED -- that the label and the price move together,
+ * in both directions. That assertion was correct before the fix and is
+ * correct after it, which is why the assertions below are unchanged while
+ * this narrative is rewritten.
  *
- * If that happens, the preview would show shares priced at the close while
- * the write priced them at cost. On Global Equity Core that is not a rounding
+ * The failure they exist to catch: a path pricing at the close while still
+ * reporting `book_mark`, or the reverse. On Global Equity Core that is not a
+ * rounding
  * difference: NVDA carries at 178.60 against a 138.81 close, so the same
  * target weight converts to share counts about 22% apart, and the PM would
  * approve one number and execute another.

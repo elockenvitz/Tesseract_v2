@@ -58,6 +58,13 @@ on:
           # invalidate that approval and drag the whole release back through
           # authorization.
           - supabase/release/assets-write-surface-manifest.json
+          # TEMPORARY EXECUTION CONTAINMENT, added 2026-12-19. Separate for
+          # the same reason as the two above. Unlike every other manifest
+          # here, this one REMOVES FUNCTION DELIBERATELY: after it runs, no
+          # signed-in user can commit a trade on production, and all 33
+          # pending decision requests become un-approvable. Read its notes
+          # before dispatching it.
+          - supabase/release/execution-containment-manifest.json
       acknowledge_manifest_sha:
         description: >-
           Paste the sha256 of the CHOSEN manifest from the approval request.
@@ -133,6 +140,7 @@ jobs:
             supabase/release/demo-split-correction-manifest.json) ;;
             supabase/release/coverage-admin-remediation-manifest.json) ;;
             supabase/release/assets-write-surface-manifest.json) ;;
+            supabase/release/execution-containment-manifest.json) ;;
             *)
               echo "::error::manifest '$IN_MANIFEST' is not on the approved allowlist. Refusing."
               exit 1 ;;

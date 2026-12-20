@@ -630,25 +630,45 @@
 # bulkPromoteFromSimulation, createAdHocAcceptedTrade, bulkPromoteWithBatch
 # and executeSimVariants -- never reach computeAcceptSizing.
 #
-# PROVEN ON A DISPOSABLE POSTGRESQL 17.11 CLUSTER, not assumed:
+# THE GRANDFATHER CLAUSE NAMES A PRIMARY KEY, NOT A DATE. The draft reviewed
+# on 2026-12-19 exempted historical rows with
+# `created_at < '2026-12-20'`. THAT WAS BYPASSABLE. Measured on production:
+# created_at has DEFAULT now() but no column ACL and no BEFORE trigger pinning
+# it, while `authenticated` holds table-wide INSERT and UPDATE. A DEFAULT is
+# only what the column gets when the writer says nothing, so a client could
+# INSERT a new reversed trade carrying created_at '2026-01-01' and satisfy the
+# predicate. The exemption is now `id = '180dc9cd-...'`: a second row with
+# that id is refused by the PRIMARY KEY before the CHECK is consulted, so it
+# cannot be forged.
 #
-#   ADD CONSTRAINT with the violating row present          applies
-#   INSERT reversed buy / add / sell / trim                all four REFUSED
-#   INSERT correct buy / sell / unsized / zero / close     all five accepted
-#   UPDATE a post-cutoff row into a reversal               REFUSED
-#   UPDATE the violating historical row: revert it         ACCEPTED
-#   UPDATE the violating historical row: re-status it      ACCEPTED
+# Because the exemption is by identity, every existing row satisfies the
+# predicate and the constraint is created VALID rather than NOT VALID --
+# enforced AND proven, not asserted over an unscanned table. That also removes
+# the first draft's defect: NOT VALID skips only the initial validation SCAN,
+# and every later UPDATE to a violating row is still checked, which froze the
+# MSFT record and permitted only a rewrite of its recorded action.
 #
-# THE LAST TWO ARE WHY THE PREDICATE CARRIES A CUTOFF. The first draft used
-# NOT VALID alone, on the assumption that it leaves historical rows alone.
-# That assumption is FALSE and the cluster proved it: NOT VALID skips only the
-# initial validation SCAN, and every later UPDATE to a violating row is still
-# checked. With NOT VALID alone the MSFT record was frozen -- reverting it and
-# re-statusing it both failed, and the ONLY edit Postgres accepted was a
-# rewrite of its recorded action, which is precisely the alteration of a
-# historical investment record that is not authorized. The explicit
-# pre-2026-12-20 cutoff keeps pre-existing records fully maintainable while
-# holding every new write to the rule.
+# PROVEN ON A DISPOSABLE POSTGRESQL 17.11 CLUSTER, 22 checks, all green:
+#
+#   ADD CONSTRAINT with the violating row present, VALID    applies
+#   revert / re-status the grandfathered row                both ACCEPTED
+#   its recorded action and quantity afterwards             UNCHANGED
+#   INSERT reversed buy / add / sell / trim                 all four REFUSED
+#   INSERT a reversed buy BACKDATED to 2026-01-01           REFUSED
+#   INSERT a second row claiming the exempt id              REFUSED (pkey)
+#   INSERT buy/add/sell/trim/unsized/zero/no-action         all seven accepted
+#   UPDATE a new row into a reversal                        REFUSED
+#   NON-VACUITY: drop the constraint, same probe            ACCEPTED
+#
+# The migration also self-tests inside its own transaction: it inserts a
+# reversed buy, requires a check_violation, and raises
+# 'CONSTRAINT IS VACUOUS' if the row is accepted. A migration that adds a
+# CHECK and never exercises it has proven only that the SQL parsed.
+#
+# NOT IN THIS REQUEST: 20261219210000_contain_accepted_trade_execution.sql.
+# That revokes trade execution and is PRODUCTION-ONLY, released through
+# supabase/release/execution-containment-manifest.json. Applying it to staging
+# would disable the environment the corrected path was validated in.
 #
 # WHAT IT DELIBERATELY ALLOWS. A NULL delta (a CHECK passes on NULL, and 4 of
 # production's 56 rows are legitimately unsized), a zero delta, a new position,
