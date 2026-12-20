@@ -5,6 +5,34 @@
 -- a positive price and a position move but no provenance becomes read-only
 -- again -- un-annotatable and un-revertible. On production that is 52 of 56
 -- trades. Run it only to return to a known prior state, not as a fix.
+--
+-- ── WHAT THIS DOES *NOT* UNDO, AND WHY ──────────────────────────────────────
+--
+-- 20261220150000 also creates price_basis, price_as_of and price_gated, their
+-- comments, and accepted_trades_price_gated_idx, so that production can apply
+-- one file instead of two and never commit the blocking CHECK. This rollback
+-- leaves all of that in place, deliberately:
+--
+--   * Dropping the three columns would DESTROY the provenance recorded for
+--     every trade committed through the execution boundary since the release.
+--     That is data loss, not a rollback.
+--   * The columns are additive and nullable. Nothing is harmed by their
+--     presence, and 20261211170000 would recreate them with
+--     `add column if not exists` anyway.
+--
+-- So the reachable prior state is "the CHECK is in force and the columns
+-- exist" -- which is exactly the state 20261211170000 leaves behind. If the
+-- intent is to return production to its true pre-release shape, with no
+-- provenance columns at all, that is a separate, destructive operation and it
+-- needs its own authorization; it is not this file.
+--
+-- ON PRODUCTION, READ THIS FIRST: restoring the CHECK while the 52
+-- contaminated trades are still contaminated re-freezes them. If the goal is
+-- to back out the release, prefer rolling back the EXECUTION BOUNDARY
+-- (20261219220000) and leaving this correction in place -- the boundary is
+-- what writes provenance; this file is what keeps the historical record
+-- maintainable. Rolling back the wrong one of the two is how containment's
+-- written promise gets broken a second time.
 -- ============================================================================
 
 BEGIN;

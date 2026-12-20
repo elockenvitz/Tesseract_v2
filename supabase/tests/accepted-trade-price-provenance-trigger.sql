@@ -44,14 +44,25 @@
 drop schema if exists public cascade;
 create schema public;
 
+-- Columns as production declares them. notional_value, target_weight and
+-- delta_weight were added here on 2026-12-20: the trigger now re-validates
+-- them, and a table without them made the trigger function raise
+-- `record "new" has no field "notional_value"` at its first execution -- which
+-- is also a reminder that a plpgsql body is not validated when it is created,
+-- only when it first runs.
 create table public.accepted_trades (
   id uuid primary key default gen_random_uuid(),
   portfolio_id uuid not null,
   price_at_acceptance numeric null,
   target_shares integer null,
   delta_shares integer null,
+  notional_value numeric null,
+  target_weight numeric null,
+  delta_weight numeric null,
+  sizing_input text null,
   acceptance_note text null,
   revert_reason text null,
+  reconciliation_status text null,
   is_active boolean not null default true,
   created_at timestamptz not null default now()
 );
@@ -181,6 +192,64 @@ begin
     perform public.pass('T12', 'an unpriced trade is exempt, as before');
   exception when others then
     perform public.fail('T12', 'an unpriced trade was refused: ' || SQLERRM);
+  end;
+
+  -- ── T13-T16, added 2026-12-20 ────────────────────────────────────────────
+  -- A trade's economics are its price, its quantity, its notional and its
+  -- weight. The first version of this trigger re-validated only the price and
+  -- the quantities, so notional_value and the two weights could be restated on
+  -- a historical row with no provenance -- the CHECK had blocked that, by
+  -- blocking everything. `updateAcceptedTradeSizing` in
+  -- src/lib/services/accepted-trade-service.ts writes exactly that set and no
+  -- provenance field, so the hole was reachable from the application, not
+  -- theoretical. T13-T16 are the regression for it.
+
+  -- T13: restating the NOTIONAL of a contaminated historical trade.
+  begin
+    update public.accepted_trades set notional_value = 123456
+     where id = '0f0f0f0f-0000-0000-0000-0000000000f1';
+    perform public.fail('T13', 'the notional of a trade with unknown price provenance was restated');
+  exception when check_violation then
+    perform public.pass('T13', 'restating the notional of a contaminated trade is REFUSED');
+  end;
+
+  -- T14: restating its TARGET WEIGHT.
+  begin
+    update public.accepted_trades set target_weight = 0.42
+     where id = '0f0f0f0f-0000-0000-0000-0000000000f1';
+    perform public.fail('T14', 'the target weight of a trade with unknown price provenance was restated');
+  exception when check_violation then
+    perform public.pass('T14', 'restating the target weight of a contaminated trade is REFUSED');
+  end;
+
+  -- T15: the exact statement the application issues, as one UPDATE.
+  begin
+    update public.accepted_trades
+       set sizing_input = '8% target', target_weight = 0.08, target_shares = 5263,
+           delta_weight = 0.01, delta_shares = 263, notional_value = 49000
+     where id = '0f0f0f0f-0000-0000-0000-0000000000f1';
+    perform public.fail('T15', 'updateAcceptedTradeSizing restated a contaminated trade in full');
+  exception when check_violation then
+    perform public.pass('T15', 'the application sizing update is REFUSED on a contaminated trade');
+  end;
+
+  -- T16: NON-VACUITY for T13-T15. The same sizing update on a trade that DOES
+  -- carry provenance must still succeed -- otherwise T13-T15 would be passing
+  -- because the trigger blocks sizing edits outright, which would break
+  -- legitimate re-sizing rather than govern it.
+  begin
+    insert into public.accepted_trades (id, portfolio_id, price_at_acceptance,
+      target_shares, delta_shares, notional_value, price_basis, price_as_of, price_gated)
+    values ('0f0f0f0f-0000-0000-0000-0000000000f9',
+            '55555555-5555-5555-5555-555555555555', 200.00, 5, 5, 1000,
+            'live_quote', now(), false);
+    update public.accepted_trades
+       set sizing_input = '8% target', target_weight = 0.08, target_shares = 5263,
+           delta_weight = 0.01, delta_shares = 263, notional_value = 49000
+     where id = '0f0f0f0f-0000-0000-0000-0000000000f9';
+    perform public.pass('T16', 'the SAME sizing update is ALLOWED on a trade that carries provenance');
+  exception when others then
+    perform public.fail('T16', 'a legitimate re-sizing was refused, so T13-T15 prove nothing: ' || SQLERRM);
   end;
 end $$;
 
