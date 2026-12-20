@@ -1440,9 +1440,19 @@ export async function acceptFromInboxToAcceptedTrade(
      * normalization that produced the share count, so the number and its
      * source cannot drift apart.
      *
-     * `allow_stale_basis` is true because this path sizes against the book's
-     * own carrying price on purpose: `target = current + delta` only closes
-     * when both sides are measured in the same money. The gating is recorded
+     * CORRECTED 2026-12-19. This used to read "this path sizes against the
+     * book's own carrying price on purpose". That was true of the code when
+     * it was written and is no longer true: `resolveAcceptSizingBasis` now
+     * calls `fetchBookMarks` and passes the marks to `currentBook`, so the
+     * book is valued at the market and the carrying price is only reached
+     * for a line that has no stored close. The word "on purpose" was the
+     * problem -- it described an accident as a design choice and so made the
+     * defect unreportable. What remains true is the invariant underneath:
+     * `target = current + delta` only closes when both sides are measured in
+     * the same money, which is exactly why a mixed basis is now refused
+     * rather than waved through.
+     *
+     * `allow_stale_basis` is true because the gating is recorded
      * rather than waved through -- `computed.price_gated` is true for every
      * book mark now, and `sized.priceWarning` carries the sentence the PM
      * sees. Undated-with-a-basis and unsourced are still refused outright.

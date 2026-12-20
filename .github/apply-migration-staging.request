@@ -694,6 +694,59 @@
 # (release-manifest.yml) with its own frozen manifest and required reviewers.
 # Production additionally lacks price_basis / price_as_of / price_gated --
 # 20261211170000 never reached it -- which is a separate release requirement.
+# ---------------------------------------------------------------------------
+# NEXT RUN AFTER THIS ONE: 20261219220000_transactional_execution_boundary
+#
+# This workflow applies ONE migration per run, so the financial integrity set
+# needs two runs against staging, IN THIS ORDER:
+#
+#   run 1  20261219200000  the direction invariant   <- the body below
+#   run 2  20261219220000  the execution boundary
+#
+# The order is load-bearing. The boundary's own self-test inserts and rolls
+# back a probe trade; if the direction constraint is not yet present, that
+# probe proves less than it claims. Applying the boundary first would leave a
+# window in which a trade can be committed through the new RPC without the
+# invariant that refuses a reversed one.
+#
+# 20261219220000 sha256:
+#   dfc4553d313cf7b192943859a912a471f3b8dc1f02e10cb258fbe38fbc9d3abb
+#
+# WHAT RUN 2 CHANGES
+#   * adds portfolios.funding_model (nullable text, CHECK-constrained)
+#   * adds idx_accepted_trades_one_execution_per_decision -- UNIQUE on
+#     decision_request_id, NOT predicated on is_active or execution_status
+#   * adds public.portfolio_book_digest(uuid)      SECURITY DEFINER, org-gated
+#   * adds public.execute_decision_trade(...)      SECURITY DEFINER, the single
+#     governed path for committing a trade against a recommendation
+#
+# RLS POSTURE: no policy is created, altered or widened. The two new functions
+# are SECURITY DEFINER and therefore bypass RLS BY DESIGN, which is why both
+# authorize their own caller before touching anything:
+#   * execute_decision_trade derives the caller from auth.uid() and the
+#     portfolio from the decision record -- neither is a parameter -- then
+#     requires portfolio_in_current_org AND user_has_portfolio_execute_authority.
+#   * portfolio_book_digest carries portfolio_in_current_org in its own WHERE
+#     clause, so an out-of-org caller receives NULL rather than a digest.
+# Both have EXECUTE revoked from PUBLIC and anon and granted only to
+# authenticated and service_role. Postgres grants EXECUTE to PUBLIC by default,
+# so the explicit REVOKE is the control, not the GRANT.
+#
+# PRE-CONDITION FOR RUN 2: the duplicate-execution index is UNIQUE over all
+# history. If staging already holds two non-correction trades sharing one
+# decision_request_id, CREATE UNIQUE INDEX will fail and the run aborts with
+# nothing applied. Staging was checked on 2026-12-19 and holds no such pair.
+#
+# ROLLBACK: supabase/release/rollback/
+#             20261219220000_transactional_execution_boundary_rollback.sql
+# It does NOT restore the execution grants containment removed -- withdrawing
+# the boundary must not silently reopen the hole it replaced.
+#
+# NOT YET WIRED TO THE APPLICATION. The inbox approval path still uses the
+# legacy multi-round-trip sequence and does not call execute_decision_trade.
+# Applying this migration adds the governed door; it does not yet route anyone
+# through it. That integration is a separate change.
+# ---------------------------------------------------------------------------
 {
   "version": "20261219200000",
   "expect_versions": ["20261219200000"],
