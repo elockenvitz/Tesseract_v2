@@ -742,10 +742,39 @@
 # It does NOT restore the execution grants containment removed -- withdrawing
 # the boundary must not silently reopen the hole it replaced.
 #
-# NOT YET WIRED TO THE APPLICATION. The inbox approval path still uses the
-# legacy multi-round-trip sequence and does not call execute_decision_trade.
-# Applying this migration adds the governed door; it does not yet route anyone
-# through it. That integration is a separate change.
+# WIRED TO THE APPLICATION as of 2026-12-19 (commits 8cfe25d0, 04e4d61c).
+# SUPERSEDES the note that previously stood here, which said the inbox still
+# used the legacy sequence. It does not: acceptFromInboxToAcceptedTrade calls
+# execute_decision_trade and the legacy write sequence is gone, with no
+# fallback. This changes the ORDER REQUIREMENT -- see below.
+#
+# ORDERING, and why it is strict in one direction only:
+#   Run 2 (20261219220000) must be applied to staging BEFORE the frontend that
+#   calls it is served. The RPC is the only path the Decision Inbox has; with
+#   the migration unapplied, every approval fails with "function
+#   public.execute_decision_trade does not exist".
+#   The reverse is safe: the migration applied without the new frontend simply
+#   adds an unused function. So apply the migration first, verify, then serve.
+#
+#   Within the database, 20261219210000 (containment) must precede
+#   20261219220000 (boundary): the boundary's whole justification for
+#   SECURITY DEFINER is that containment has closed direct INSERT on
+#   accepted_trades. Applied in the other order there is a window in which
+#   both the governed path and the legacy grant are open at once.
+#
+# CHECKSUMS as of 2026-12-19 (sha256, full file):
+#   20261219200000_accepted_trade_direction_invariant.sql
+#     02c8ce5ccaaa3f065f2f0d9f1bbcc7f48f0508cd16e1a55c01d1ca5fe3d00825
+#   20261219210000_contain_accepted_trade_execution.sql
+#     4371117e74e23f6f5b87592fc15da9af603bdb95d9adf86e87fe1fb302fd41b0
+#   20261219220000_transactional_execution_boundary.sql
+#     9ec8e52a7320dbb415a393e7889656c61aabd8d76709e7c8cd567d35f5dd9377
+#
+# The boundary's checksum CHANGED during integration -- the PM-approved sizing
+# arguments (p_approved_sizing_weight / _shares / _mode, p_sizing_input) were
+# added after the first hash was recorded, because wiring the application
+# revealed the function was sizing from the ANALYST's number. Any earlier hash
+# written down for this file is stale by design, not by accident.
 # ---------------------------------------------------------------------------
 {
   "version": "20261219200000",

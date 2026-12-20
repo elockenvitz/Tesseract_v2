@@ -612,13 +612,27 @@ BEGIN
   -- Everything below commits together or not at all.
   -- =========================================================================
 
+  /*
+   * NO `created_by` in this column list. It does not exist on
+   * `accepted_trades` in either real database -- checked read-only against
+   * production and staging on 2026-12-19. It was here because the disposable
+   * test fixture had the column, and the fixture had it because I wrote the
+   * fixture: 52 database checks passed against a schema that exists nowhere.
+   * `accepted_by` already records the actor.
+   *
+   * `portfolio_holdings` and `portfolio_trade_events` DO have `created_by` in
+   * both databases, so the two inserts further down keep it.
+   *
+   * The comment is here rather than inside the parentheses so the column list
+   * stays machine-checkable against information_schema.
+   */
   INSERT INTO public.accepted_trades (
     portfolio_id, asset_id, action, sizing_input, target_weight, delta_weight,
     target_shares, delta_shares, notional_value, price_at_acceptance,
     price_basis, price_as_of, price_gated, source, decision_request_id,
     trade_queue_item_id, accepted_by, execution_status, execution_completed_at,
     executed_by, reconciliation_status, is_active, corrects_accepted_trade_id,
-    acceptance_note, sizing_spec, created_by
+    acceptance_note, sizing_spec
   ) VALUES (
     v_portfolio_id, v_asset_id, v_action,
     coalesce(p_sizing_input, v_target_weight::text), v_target_weight,
@@ -626,7 +640,7 @@ BEGIN
     v_notional, v_price, v_price_basis, v_price_as_of, false, 'inbox',
     p_decision_request_id, v_decision.trade_queue_item_id, v_uid, 'complete',
     now(), v_uid, 'matched', true, p_corrects_accepted_trade_id,
-    p_acceptance_note, p_sizing_spec, v_uid
+    p_acceptance_note, p_sizing_spec
   )
   RETURNING id INTO v_trade_id;
 
@@ -785,6 +799,71 @@ BEGIN
   END IF;
 
   RAISE NOTICE 'Transactional execution boundary installed: DEFINER, search_path pinned, anon denied, duplicate guard present.';
+END
+$$;
+
+/*
+ * ── Does every column this function writes actually exist? ────────────────
+ *
+ * A plpgsql function body is NOT validated when the function is created. A
+ * reference to a column that does not exist applies perfectly cleanly and
+ * then fails the first time a portfolio manager clicks Approve, with
+ * `column "x" of relation "accepted_trades" does not exist` -- in production,
+ * mid-approval, against a decision the PM believes they have just made.
+ *
+ * That is not hypothetical. This migration shipped with `created_by` in the
+ * `accepted_trades` insert, a column that exists in neither production nor
+ * staging. It was there because the disposable test fixture had it, and 52
+ * database checks passed against that fixture. A green apply would have been
+ * followed by a failing approval.
+ *
+ * So the columns are asserted HERE, at apply time, where a mismatch costs a
+ * failed migration instead of a failed trade.
+ */
+DO $$
+DECLARE
+  v_missing text;
+  v_expected CONSTANT text[] := ARRAY[
+    'portfolio_id','asset_id','action','sizing_input','target_weight',
+    'delta_weight','target_shares','delta_shares','notional_value',
+    'price_at_acceptance','price_basis','price_as_of','price_gated','source',
+    'decision_request_id','trade_queue_item_id','accepted_by',
+    'execution_status','execution_completed_at','executed_by',
+    'reconciliation_status','is_active','corrects_accepted_trade_id',
+    'acceptance_note','sizing_spec'
+  ];
+BEGIN
+  SELECT string_agg(c, ', ' ORDER BY c) INTO v_missing
+    FROM unnest(v_expected) AS c
+   WHERE NOT EXISTS (
+     SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'accepted_trades'
+        AND column_name = c
+   );
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION
+      'SCHEMA MISMATCH: accepted_trades is missing %. The function would apply cleanly and fail on the first approval.',
+      v_missing;
+  END IF;
+
+  -- The other two tables this function writes, for the same reason.
+  SELECT string_agg(t.rel || '.' || t.col, ', ') INTO v_missing
+    FROM (VALUES
+      ('portfolio_holdings','created_by'), ('portfolio_holdings','shares'),
+      ('portfolio_holdings','price'), ('portfolio_holdings','date'),
+      ('portfolio_trade_events','created_by'),
+      ('portfolio_trade_events','linked_decision_id'),
+      ('portfolio_trade_events','metadata')
+    ) AS t(rel, col)
+   WHERE NOT EXISTS (
+     SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = t.rel AND column_name = t.col
+   );
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION 'SCHEMA MISMATCH: missing %.', v_missing;
+  END IF;
+
+  RAISE NOTICE 'Column check passed: every column the boundary writes exists.';
 END
 $$;
 

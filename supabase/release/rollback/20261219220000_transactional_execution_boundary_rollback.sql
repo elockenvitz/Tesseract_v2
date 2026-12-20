@@ -30,8 +30,20 @@
 
 BEGIN;
 
+/*
+ * The FULL signature, all fifteen arguments.
+ *
+ * This read `uuid, numeric, numeric, text, numeric, text, uuid, text, text,
+ * text, jsonb` -- the eleven the function had before the PM-approved sizing
+ * arguments were added. `DROP FUNCTION IF EXISTS` with a signature that
+ * matches nothing is a SILENT NO-OP: it returns success, the rollback reports
+ * clean, and the function is still there with its grants intact. The
+ * assertion block at the end of this file exists because of that: a rollback
+ * that cannot observe its own failure is not a rollback.
+ */
 DROP FUNCTION IF EXISTS public.execute_decision_trade(
-  uuid, numeric, numeric, text, numeric, text, uuid, text, text, text, jsonb);
+  uuid, numeric, numeric, text, numeric, text, uuid, text, text, text, jsonb,
+  numeric, numeric, text, text);
 
 DROP FUNCTION IF EXISTS public.portfolio_book_digest(uuid);
 
