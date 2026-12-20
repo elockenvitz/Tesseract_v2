@@ -47,6 +47,7 @@ import {
   type CorporateActionGateDecision,
   type TradeIntent,
 } from '../portfolio/corporate-action-gate'
+import { isCashLine } from '../signals/instruments'
 import { normalizeSizing, type NormalizationContext } from '../trade-lab/normalize-sizing'
 import { parseSizingInput, toSizingSpec } from '../trade-lab/sizing-parser'
 import type { TradeAction, ComputedValues, SizingSpec } from '../../types/trading'
@@ -58,6 +59,23 @@ import type { PriceBasis } from '../market-data/sizing-price'
  * Every field comes from one `portfolio_holdings` date. `asOf` is carried so
  * a caller can say WHEN the book was true rather than implying "now".
  */
+/**
+ * How a purchase in this book is funded.
+ *
+ * It changes the ARITHMETIC, not just the disclosure, which is why it belongs
+ * on the sizing basis rather than only in the UI:
+ *
+ *   cash_funded     cash is reallocated, so NAV does not change and a target
+ *                   weight w solves as  s = w*N / p.
+ *   unfunded_model  the purchase ADDS to NAV, so w must be solved against the
+ *                   POST-transaction denominator:
+ *                       s1 = w*(N - s0*p) / (p*(1 - w))
+ *   unknown         no cash line and no declaration. Not sizable: whether the
+ *                   denominator grows cannot be established, so neither can
+ *                   the share count.
+ */
+export type FundingModel = 'cash_funded' | 'unfunded_model' | 'unknown'
+
 export interface AcceptSizingBasis {
   currentShares: number
   currentWeight: number
@@ -77,6 +95,15 @@ export interface AcceptSizingBasis {
    */
   priceBasis: PriceBasis
   priceAsOf: string | null
+  /**
+   * Omitted means `cash_funded`, which is the historical behaviour and what
+   * 33 of the 40 production portfolios actually are. It is NOT a safe default
+   * in general -- `resolveAcceptSizingBasis`, the commit path, always states
+   * it explicitly and refuses `unknown`. The default exists so that callers
+   * which cannot yet establish it (Trade Lab's own simulation sizing) keep
+   * their current behaviour rather than silently changing.
+   */
+  fundingModel?: FundingModel
   /**
    * The corporate-action registry's answer, carried as FACTS rather than as
    * a decision or a sentence.
@@ -296,6 +323,42 @@ export async function resolveAcceptSizingBasis(
   // The snapshot-date rule lives inside `currentBook`, not here. Trusting the
   // caller to pre-filter is what drifted 22 of 27 aggregating query sites.
   const book = currentBook(rows, marks)
+
+  /*
+   * ── How this book funds a purchase ──────────────────────────────────────
+   *
+   * Determined from the holdings already read, plus the portfolio's own
+   * declaration, and NOT guessed. It changes the share count, not just the
+   * wording: see `applyFundingModel`.
+   *
+   * A cash line present means cash funds the trade. Absent, the portfolio
+   * must SAY it is a model -- 33 of 40 production portfolios have cash and 7
+   * do not, and nothing in the holdings distinguishes "this is a model" from
+   * "the cash row has not been imported yet". The boundary refuses the
+   * second case, so the preview must refuse it too, or it would promise a
+   * trade the commit declines.
+   */
+  const hasCashLine = rows.some(
+    (r) =>
+      isCashLine(
+        // `current_symbol` is selected above but is not on `HoldingRow`'s
+        // narrower `assets` type, so it is read through a local widening
+        // rather than by broadening the shared row type.
+        (r.assets as { current_symbol?: string | null } | null)?.current_symbol
+          ?? r.assets?.symbol
+          ?? null,
+      ) && (r.shares ?? 0) !== 0,
+  )
+  let fundingModel: FundingModel = hasCashLine ? 'cash_funded' : 'unknown'
+  if (!hasCashLine) {
+    const { data: pf } = await supabase
+      .from('portfolios')
+      .select('funding_model')
+      .eq('id', portfolioId)
+      .maybeSingle()
+    const declared = (pf as { funding_model?: string | null } | null)?.funding_model ?? null
+    if (declared === 'unfunded_model' || declared === 'cash_funded') fundingModel = declared
+  }
   const totals = book.byPortfolio.get(portfolioId)
 
   if (!totals || !(totals.totalValue > 0)) {
@@ -360,6 +423,7 @@ export async function resolveAcceptSizingBasis(
       currentWeight: weightOf(position.shares, mark, totals.totalValue),
       price: mark,
       portfolioTotalValue: totals.totalValue,
+      fundingModel,
       asOf: totals.asOf,
       isNewPosition: false,
       /*
@@ -420,6 +484,7 @@ export async function resolveAcceptSizingBasis(
     currentWeight: 0,
     price: Number(close),
     portfolioTotalValue: totals.totalValue,
+    fundingModel,
     asOf: totals.asOf,
     isNewPosition: true,
     priceBasis: 'stored_close',
@@ -482,6 +547,20 @@ export function basisFromBook(
    * the gate treats the two differently.
    */
   registry?: { ok: boolean; affectedSymbols: ReadonlySet<string> },
+  /**
+   * How this portfolio funds a purchase.
+   *
+   * A PARAMETER rather than something read here, for the same reason
+   * `affectedSymbols` is a prop on the strip that calls this: the caller
+   * already holds portfolio-level data, and this function is synchronous by
+   * design so the preview renders without a query client.
+   *
+   * Omitted keeps the historical `w*N/p` behaviour. The commit path never
+   * omits it -- `resolveAcceptSizingBasis` states it -- so the risk of the
+   * default is confined to a PREVIEW showing a cash-funded number on an
+   * unfunded book, which the boundary then refuses rather than executes.
+   */
+  fundingModel?: FundingModel,
 ): AcceptSizingBasis | AcceptSizingRefusal {
   if (!book || !portfolioId || !assetId) {
     return { ok: false, reason: 'Reading the current book…' }
@@ -517,6 +596,7 @@ export function basisFromBook(
     return { ok: false, reason: 'No current price for this asset, so it cannot be sized.' }
   }
   return {
+    fundingModel,
     currentShares: position.shares ?? 0,
     currentWeight: weightOf(position.shares, mark, totals.totalValue),
     price: mark,
@@ -551,6 +631,135 @@ export function basisFromBook(
  *
  * Pure given a basis, so the arithmetic is testable without a database.
  */
+/**
+ * Re-solve a weight against the denominator the book actually has.
+ *
+ * ── The defect this closes ────────────────────────────────────────────────
+ *
+ * `normalizeSizing` converts a target weight with `s = w*N/p`, dividing by the
+ * PRE-trade book total. That is right when cash funds the purchase: cash
+ * leaves, the position arrives, NAV is unchanged.
+ *
+ * Seven production portfolios hold no cash line. There, a purchase is not
+ * funded from inside the book -- it ADDS to it. The denominator the resulting
+ * weight is measured against is therefore bigger than the one the sizing
+ * divided by, and the trade lands BELOW its target. Measured on the real
+ * Brightwater Global Equity book (NAV 243,376,052.07, NVDA 137,223 shares at
+ * 136.64500427246094, target 8%):
+ *
+ *     w*N/p            ->  5,263 delta shares  ->  7.9764% of the book after
+ *     the fixed point  ->  5,721 delta shares  ->  8.0000% of the book after
+ *
+ * 458 shares, in the same direction, every time, on every unfunded book.
+ *
+ * ── Why it is re-solved HERE rather than in `normalizeSizing` ─────────────
+ *
+ * `normalizeSizing` is shared with Trade Lab, and changing the formula there
+ * would silently move every simulation's numbers too. This correction is
+ * scoped to the accept path, which is the path that commits.
+ *
+ * ── Why a second implementation of the formula is acceptable ──────────────
+ *
+ * It is the same algebra as `execute_decision_trade`, which is ordinarily a
+ * smell. It is tolerable precisely because the boundary does not trust this
+ * one: the approval sends its share count as a claim, the boundary re-derives
+ * it from its own locked read, and a disagreement REFUSES the trade. So a
+ * divergence between these two implementations cannot execute -- it can only
+ * block. Before this correction existed, that check refused every approval on
+ * an unfunded book, which is how the defect was found.
+ */
+function applyFundingModel(
+  computed: ComputedValues,
+  basis: AcceptSizingBasis,
+  /**
+   * The weight the PM actually asked for, as a percent.
+   *
+   * It must come from the PARSED INPUT, not from `computed.target_weight`.
+   * `normalizeSizing` overwrites `target_weight` with the weight the ROUNDED
+   * share count achieves, so re-solving from it applies the lot-rounding
+   * error twice and lands a share short: 142,943 where the boundary derives
+   * 142,944, which the boundary then refuses. The two engines agree exactly
+   * on 142,944 when both are given 8.
+   */
+  requestedWeightPct: number | null,
+): ComputedValues | AcceptSizingRefusal {
+  const funding = basis.fundingModel ?? 'cash_funded'
+
+  if (funding === 'unknown') {
+    /*
+     * Fail closed, matching the boundary. Not "assume cash" and not "assume
+     * unfunded": the two give materially different share counts, and nothing
+     * in the book distinguishes a portfolio that holds no cash from one whose
+     * cash row has not been imported yet.
+     */
+    return {
+      ok: false,
+      reason:
+        'This portfolio holds no cash line and its funding treatment has not been '
+        + 'declared, so a target weight cannot be converted into shares: whether '
+        + 'the purchase would be funded from inside the book or add to it changes '
+        + 'the answer. Record a cash position, or have an administrator declare '
+        + 'the portfolio a model.',
+    }
+  }
+
+  if (funding === 'cash_funded') return computed
+
+  const w = requestedWeightPct === null ? null : requestedWeightPct / 100
+  const p = basis.price
+  const nav = basis.portfolioTotalValue
+  const s0 = basis.currentShares
+
+  // Only a weight-expressed size needs re-solving. A share count is already a
+  // share count, and its resulting weight is reported, not targeted.
+  if (w === null || !Number.isFinite(w) || !p || !Number.isFinite(nav)) return computed
+
+  if (w >= 1) {
+    return {
+      ok: false,
+      reason:
+        'A target of 100% or more cannot be solved on a portfolio with no cash line, '
+        + 'because the purchase itself grows the book it is measured against. Size '
+        + 'this trade in shares instead.',
+    }
+  }
+
+  const targetShares = (w * (nav - s0 * p)) / (p * (1 - w))
+  if (!Number.isFinite(targetShares)) return computed
+
+  /*
+   * Truncate the TARGET and subtract, which is what the boundary does:
+   *
+   *     trunc(w/100 * (nav - s0*p) / (p * (1 - w/100))) - s0
+   *
+   * Rounding the DELTA toward zero instead looks equivalent and is not. On a
+   * PURCHASE the two agree. On a SALE they differ by one share, every time,
+   * because truncating a positive target rounds the resulting POSITION down
+   * (selling marginally more) while rounding the delta toward zero sells
+   * marginally less. Measured: a 4% target on the Brightwater book gives
+   * -68,729 from the boundary and -68,728 from the delta convention.
+   *
+   * A one-share disagreement does not mis-size anything -- the boundary
+   * refuses it -- but it blocks every sale on an unfunded book, so the client
+   * mirrors the server's convention rather than choosing its own.
+   */
+  const resolvedTarget = Math.trunc(targetShares)
+  const deltaShares = resolvedTarget - s0
+  const navAfter = nav - s0 * p + resolvedTarget * p
+
+  return {
+    ...computed,
+    target_shares: resolvedTarget,
+    delta_shares: deltaShares,
+    shares_change: deltaShares,
+    // The weight the trade will actually carry once it has landed, against the
+    // denominator it will be measured in. This is the number the PM is shown.
+    target_weight: navAfter > 0 ? (resolvedTarget * p * 100) / navAfter : computed.target_weight,
+    delta_weight:
+      navAfter > 0 ? (resolvedTarget * p * 100) / navAfter - (basis.currentWeight ?? 0) : computed.delta_weight,
+  }
+}
+
 export function computeAcceptSizing(
   basis: AcceptSizingBasis,
   sizingInput: string,
@@ -693,7 +902,18 @@ export function computeAcceptSizing(
     }
   }
 
-  const computed = result.computed
+  /*
+   * Only a weight-EXPRESSED size is re-solved. `weight_target` is the one
+   * framework whose number means "this fraction of the book"; a share count,
+   * a notional or a delta already names the quantity, and the weight they
+   * produce is reported rather than targeted.
+   */
+  const requestedWeightPct =
+    parsed.framework === 'weight_target' && typeof parsed.value === 'number' ? parsed.value : null
+  const funded = applyFundingModel(result.computed, basis, requestedWeightPct)
+  if ('ok' in funded && funded.ok === false) return funded
+  const computed = funded as ComputedValues
+
   const moves = (computed.delta_shares ?? 0) !== 0 || (computed.target_shares ?? null) !== null
   if (!moves) {
     return { ok: false, reason: 'This sizing resolves to no share change, so there is nothing to execute.' }

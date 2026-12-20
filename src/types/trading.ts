@@ -73,7 +73,7 @@ export interface TradeIdeaThesis {
 
 export interface ThesisWithUser extends TradeIdeaThesis {
   users: { id: string; email: string; first_name: string | null; last_name: string | null }
-  portfolio?: { id: string; name: string } | null
+  portfolio?: { id: string; name: string; funding_model?: string | null } | null
 }
 
 export interface ThesisCounts {
@@ -159,7 +159,12 @@ export interface DecisionRequest {
   updated_at: string
   // Joined data
   requester?: { id: string; email: string; first_name: string | null; last_name: string | null }
-  portfolio?: { id: string; name: string }
+  /*
+   * `funding_model` is joined so the approval strip can size a target weight:
+   * on a book with no cash line a purchase grows the denominator the weight
+   * is measured against. See DECISION_REQUEST_SELECT.
+   */
+  portfolio?: { id: string; name: string; funding_model?: string | null }
   trade_queue_item?: Pick<TradeQueueItem, 'id' | 'action' | 'rationale' | 'conviction' | 'urgency'> & {
     thesis_text?: string | null
     pair_id?: string | null

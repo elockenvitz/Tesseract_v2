@@ -47,6 +47,13 @@ const db = vi.hoisted(() => ({
   rpc: [] as Array<{ fn: string; args: Record<string, unknown> }>,
   // Knobs the tests set.
   holdingsSource: 'manual_eod' as string,
+  /**
+   * What the portfolio declares about funding.
+   *
+   * `cash_funded` by default so these tests exercise the amount committed.
+   * Set it to null in a test that wants the undeclared refusal.
+   */
+  fundingModel: 'cash_funded' as string | null,
   applyData: null as unknown,
   applyError: null as { message: string } | null,
   /** Make the authoritative boundary refuse. */
@@ -125,7 +132,20 @@ vi.mock('../../supabase', () => ({
         }
         let data: unknown = null
         if (table === 'portfolios') {
-          data = { holdings_source: db.holdingsSource, organization_id: 'org-1' }
+          /*
+           * `funding_model` added 2026-12-19. This fixture's book has no cash
+           * line, and a target weight cannot be converted into shares without
+           * knowing whether a purchase is funded from inside the book or adds
+           * to it. Declaring it here keeps these tests testing what they were
+           * written for -- which amount gets committed -- rather than all
+           * failing on the funding gate. The gate itself is covered by
+           * `funding-model-sizing.test.ts` and database checks T6a/T26/T27.
+           */
+          data = {
+            holdings_source: db.holdingsSource,
+            organization_id: 'org-1',
+            funding_model: db.fundingModel,
+          }
         } else if (table === 'portfolio_holdings' && has(call.ops, 'select') && !has(call.ops, 'maybeSingle')) {
           /*
            * A priceable book, so the Inbox accept path can size.
@@ -237,6 +257,7 @@ beforeEach(() => {
   db.calls = []
   db.rpc = []
   db.holdingsSource = 'manual_eod'
+  db.fundingModel = 'cash_funded'
   db.applyData = APPLIED
   db.applyError = null
   db.executionError = null

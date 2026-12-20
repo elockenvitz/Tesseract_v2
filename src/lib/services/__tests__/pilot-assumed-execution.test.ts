@@ -43,6 +43,14 @@ const store = vi.hoisted(() => ({
   bookDigest: 'digest-shop-book' as string | null,
   /** The funding treatment the boundary reports back. */
   serverFunding: 'cash_funded' as string,
+  /**
+   * What the PORTFOLIO declares, as the client reads it when sizing.
+   *
+   * Distinct from `serverFunding`, which is what the boundary reports back
+   * after committing. Both default to cash so these tests exercise the
+   * commit path rather than the funding gate.
+   */
+  fundingModel: 'cash_funded' as string | null,
   /** Make the server disagree with the preview on purpose. */
   serverDeltaOverride: null as number | null,
   /** Make the boundary refuse outright. */
@@ -287,7 +295,15 @@ vi.mock('../../supabase', () => ({
       chain.then = (resolve: (v: unknown) => unknown) => {
         let data: unknown = null
         if (table === 'portfolios') {
-          data = { holdings_source: store.holdingsSource, organization_id: 'org-1' }
+          // `funding_model` added 2026-12-19: this book has no cash line, and
+          // the sizing path refuses an undeclared treatment rather than
+          // guessing a denominator. The gate has its own coverage in
+          // `funding-model-sizing.test.ts` and DB checks T26/T27.
+          data = {
+            holdings_source: store.holdingsSource,
+            organization_id: 'org-1',
+            funding_model: store.fundingModel,
+          }
         } else if (table === 'portfolio_holdings') {
           data = has(call.ops, 'maybeSingle') ? { id: 'h-1', shares: 12000 } : store.holdings
         } else if (table === 'price_history_cache') {
@@ -429,6 +445,7 @@ beforeEach(() => {
   store.moveWrites = true
   store.cachedClose = null
   store.holdingsSource = 'manual_eod'
+  store.fundingModel = 'cash_funded'
   store.openTrades = []
   store.alreadyExecuted = false
   store.committed = null

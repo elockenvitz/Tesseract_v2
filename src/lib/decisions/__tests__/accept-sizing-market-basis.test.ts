@@ -78,16 +78,32 @@ const HOLDINGS = [
 let closes = new Map<string, { close: number; date: string }>()
 let holdingsRows: unknown[] = HOLDINGS
 
+/*
+ * What this book declares about its funding, settable per test.
+ *
+ * `resolveAcceptSizingBasis` reads it when the holdings carry no cash line,
+ * which this fixture's do not -- it is the real Brightwater book. Exported
+ * through a mutable object because `vi.mock` is hoisted above the module
+ * body, so a plain `let` would be in the temporal dead zone when the factory
+ * runs.
+ */
+const declared: { funding_model: string | null } = { funding_model: null }
+
 vi.mock('../../supabase', () => {
   /** A thenable that satisfies `.select().eq().order().limit()` then awaits. */
-  const builder = () => {
+  const builder = (table: string) => {
     const b: Record<string, unknown> = {}
     for (const m of ['select', 'eq', 'order', 'lte', 'gte']) b[m] = () => b
     b.limit = () => Promise.resolve({ data: holdingsRows, error: null })
-    b.maybeSingle = () => Promise.resolve({ data: null, error: null })
+    b.maybeSingle = () =>
+      Promise.resolve(
+        table === 'portfolios'
+          ? { data: { funding_model: declared.funding_model }, error: null }
+          : { data: null, error: null },
+      )
     return b
   }
-  return { supabase: { from: () => builder() } }
+  return { supabase: { from: (table: string) => builder(table) } }
 })
 
 // The two leaf reads. `fetchBookMarks`, `currentBook` and `markFor` all run
@@ -114,6 +130,18 @@ beforeEach(() => {
   holdingsRows = HOLDINGS
 })
 
+/*
+ * Reset the declaration between tests.
+ *
+ * Without this the first test to set it decides every later one, and the
+ * suite passes or fails by ORDER. `basisFromBook returns the commit's
+ * numbers` was briefly green only because an earlier test had set
+ * `cash_funded`, which is the kind of pass that hides a regression.
+ */
+beforeEach(() => {
+  declared.funding_model = null
+})
+
 describe('the NVDA reproduction', () => {
   it('values the position at the close, not at cost', async () => {
     const basis = await resolveAcceptSizingBasis(PORTFOLIO, NVDA_ID, 'NVDA')
@@ -137,6 +165,19 @@ describe('the NVDA reproduction', () => {
   })
 
   it('sizes "add toward 8%" as a BUY of about 5,263 shares', async () => {
+    /*
+     * UPDATED 2026-12-19. This book holds no cash line, so the funding
+     * treatment now decides the share count and has to be stated.
+     *
+     * Declaring it `cash_funded` keeps this assertion testing what it was
+     * written to test -- that the sizing divides by the MARKET value of the
+     * book (243,376,052) and not its cost (246,401,838). That is the defect
+     * this file exists for, and 5,263 is still its answer.
+     *
+     * What 5,263 is NOT is the right number for this book as it actually
+     * stands: see the two tests below.
+     */
+    declared.funding_model = 'cash_funded'
     const basis = await resolveAcceptSizingBasis(PORTFOLIO, NVDA_ID, 'NVDA')
     if (isRefusal(basis)) throw new Error('expected a basis')
 
@@ -244,6 +285,18 @@ describe('an investment action may not reverse its own direction', () => {
 
 describe('the preview and the commit agree', () => {
   it('basisFromBook over the same book returns the commit’s numbers', async () => {
+    /*
+     * UPDATED 2026-12-19: the treatment is declared, and the PREVIEW is told
+     * it too.
+     *
+     * This test is the preview/commit agreement property, and the funding
+     * model is now part of what has to agree. The strip gets it as a prop,
+     * `resolveAcceptSizingBasis` reads it; if the two are given different
+     * answers they size differently and the boundary refuses the approval.
+     * Passing `unfunded_model` to both is what makes this a real check --
+     * it is also what this book actually is.
+     */
+    declared.funding_model = 'unfunded_model'
     const commit = await resolveAcceptSizingBasis(PORTFOLIO, NVDA_ID, 'NVDA')
     if (isRefusal(commit)) throw new Error('expected a basis')
 
@@ -254,7 +307,7 @@ describe('the preview and the commit agree', () => {
     const preview = basisFromBook(book, PORTFOLIO, NVDA_ID, {
       ok: true,
       affectedSymbols: new Set<string>(),
-    })
+    }, 'unfunded_model')
     if (isRefusal(preview)) throw new Error(`expected a preview basis: ${preview.reason}`)
 
     expect(preview.price).toBeCloseTo(commit.price, 6)
@@ -266,6 +319,8 @@ describe('the preview and the commit agree', () => {
     const b = computeAcceptSizing(preview, '8', 'add', NVDA_ID, { symbol: 'NVDA' })
     if (!a.ok || !b.ok) throw new Error('expected both to size')
     expect(a.computed.delta_shares).toBeCloseTo(b.computed.delta_shares!, 6)
+    // Both on the fixed point, not one on each formula.
+    expect(a.computed.delta_shares).toBe(5721)
   })
 })
 
@@ -282,5 +337,57 @@ describe('historical cost is preserved for the things that need it', () => {
     // `mark` is the valuation price, and is what sizing reads.
     expect(pos.mark).toBeCloseTo(NVDA_CLOSE, 4)
     expect(pos.price).not.toBeCloseTo(pos.mark!, 2)
+  })
+})
+
+/**
+ * The same book, under each funding treatment it can be in.
+ *
+ * The fixture has no cash line -- that is the real Brightwater Global Equity
+ * book, and six other production portfolios are the same. So the question
+ * "8% of what?" has two different answers here and the portfolio has to say
+ * which.
+ */
+describe('a target weight needs to know what funds it', () => {
+  it('refuses while the treatment is undeclared, rather than picking one', async () => {
+    // Left at null by `beforeEach`: no cash line, nothing declared.
+    const basis = await resolveAcceptSizingBasis(PORTFOLIO, NVDA_ID, 'NVDA')
+    if (isRefusal(basis)) throw new Error(`expected a basis, got: ${basis.reason}`)
+    expect(basis.fundingModel).toBe('unknown')
+
+    const r = computeAcceptSizing(basis, '8', 'add', NVDA_ID, { symbol: 'NVDA' })
+    expect(r.ok).toBe(false)
+    if (r.ok) return
+    expect(r.reason).toMatch(/funding treatment has not been declared/)
+  })
+
+  it('sizes a declared model book to 5,721 shares, not 5,263', async () => {
+    declared.funding_model = 'unfunded_model'
+    const basis = await resolveAcceptSizingBasis(PORTFOLIO, NVDA_ID, 'NVDA')
+    if (isRefusal(basis)) throw new Error(`expected a basis, got: ${basis.reason}`)
+    expect(basis.fundingModel).toBe('unfunded_model')
+
+    const r = computeAcceptSizing(basis, '8', 'add', NVDA_ID, { symbol: 'NVDA' })
+    if (!r.ok) throw new Error(`expected sizing, got: ${r.reason}`)
+    /*
+     * A purchase on a book with no cash grows the book. 5,263 shares would
+     * land at 7.9764% of the resulting NAV; 5,721 lands at 8%. This is the
+     * number `execute_decision_trade` derives, and it refuses the other one.
+     */
+    expect(r.computed.delta_shares).toBe(5721)
+    expect(r.computed.target_weight).toBeGreaterThan(7.999)
+    expect(r.computed.target_weight).toBeLessThan(8.001)
+  })
+
+  it('still values the book at market under either treatment', async () => {
+    // The market-basis fix is upstream of the funding question and must not
+    // be disturbed by it: cost was 246,401,838, market is 243,376,052.
+    for (const model of ['cash_funded', 'unfunded_model'] as const) {
+      declared.funding_model = model
+      const basis = await resolveAcceptSizingBasis(PORTFOLIO, NVDA_ID, 'NVDA')
+      if (isRefusal(basis)) throw new Error('expected a basis')
+      expect(basis.portfolioTotalValue).toBeCloseTo(243376052, 0)
+      expect(basis.price).toBeCloseTo(NVDA_CLOSE, 4)
+    }
   })
 })

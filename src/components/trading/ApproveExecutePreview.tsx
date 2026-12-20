@@ -23,7 +23,12 @@
  */
 import { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowRight } from 'lucide-react'
-import { basisFromBook, computeAcceptSizing, isRefusal } from '../../lib/decisions/accept-sizing'
+import {
+  basisFromBook,
+  computeAcceptSizing,
+  isRefusal,
+  type FundingModel,
+} from '../../lib/decisions/accept-sizing'
 import type { CurrentBook } from '../../lib/holdings/portfolio-context'
 import type { TradeAction } from '../../types/trading'
 
@@ -51,7 +56,7 @@ const fmtUsd = (n: number | null | undefined) => {
 
 export function ApproveExecutePreview({
   book, portfolioId, assetId, symbol, sizingInput, action, isModified, analystWeight,
-  affectedSymbols,
+  affectedSymbols, fundingModel,
 }: {
   book: CurrentBook | undefined
   portfolioId: string | null | undefined
@@ -61,6 +66,20 @@ export function ApproveExecutePreview({
   action: TradeAction
   isModified: boolean
   analystWeight: number | null
+  /**
+   * How this portfolio funds a purchase.
+   *
+   * A PROP for the same reason `affectedSymbols` is one -- this strip is
+   * presentational and its suite renders it without a query client.
+   *
+   * It is here because it changes the SHARE COUNT shown, not a label. On a
+   * book with no cash line a purchase grows the denominator the weight is
+   * measured against, so `w*N/p` lands below target -- 458 shares below, on
+   * the real Brightwater book. Without this prop the strip would promise a
+   * number `execute_decision_trade` then refuses, which is precisely the
+   * preview/commit divergence this strip exists to prevent.
+   */
+  fundingModel?: FundingModel
   /**
    * Symbols the corporate-action registry named, supplied by the caller that
    * already holds the book.
@@ -99,7 +118,7 @@ export function ApproveExecutePreview({
        */
       ok: affectedSymbols != null,
       affectedSymbols: affectedSymbols ?? new Set<string>(),
-    })
+    }, fundingModel)
     if (isRefusal(basis)) return { kind: 'unavailable' as const, reason: basis.reason }
     /*
      * `intent: 'commit'`, even though this is a preview.
@@ -126,7 +145,11 @@ export function ApproveExecutePreview({
       }
     }
     return { kind: 'ok' as const, computed: sized.computed, basis, gate: sized.gate }
-  }, [book, portfolioId, assetId, sizingInput, action, affectedSymbols, symbol, reviewed])
+    // `fundingModel` is in the list because it ARRIVES LATE: the parent reads
+    // it per portfolio, so the first render has `undefined` and the share
+    // count would otherwise stay frozen on the cash-funded number after the
+    // real treatment landed.
+  }, [book, portfolioId, assetId, sizingInput, action, affectedSymbols, symbol, reviewed, fundingModel])
 
   if (preview.kind === 'unavailable') {
     return (
