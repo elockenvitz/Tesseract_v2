@@ -821,12 +821,98 @@
 # containment in force, including that the legacy RPC is not callable by
 # authenticated while the boundary still executes.
 # ---------------------------------------------------------------------------
+# ── THIS REQUEST: the final financial integrity release, 2026-12-20 ─────────
+#
+# The previous run (50633385851, 23s, success) applied 20261219200000,
+# 20261219210000 and 20261219220000. Those three are now RECORDED in the
+# staging ledger and are therefore REMOVED from expect_versions: this workflow
+# refuses any declared version that is already recorded, by design. Verified
+# read-only against pdajkwtrrjcqnjsyvyqt on 2026-12-20:
+#
+#   20261219200000 / 210000 / 220000   3 recorded
+#   20261220140000                     0 recorded   <- declared below
+#   20261220150000                     0 recorded   <- declared below
+#
+# ── What the two declared versions do ───────────────────────────────────────
+#
+# 20261220140000  Declares the synthetic Brightwater Global Equity
+#                 demonstration book an unfunded_model. One column, one row.
+#                 Authorized explicitly for staging only, 2026-12-20.
+#
+#                 It CANNOT classify a production portfolio: that portfolio
+#                 and that organization do not exist on production (measured
+#                 read-only, 0 rows for each), so there it matches nothing and
+#                 says so in a NOTICE. Not a flag -- the row is not there.
+#
+#                 Depends on portfolios.funding_model, added by 20261219220000,
+#                 which is already applied here (funding_col = 1, verified).
+#
+# 20261220150000  Replaces the accepted_trades_price_provenance CHECK with a
+#                 BEFORE INSERT OR UPDATE trigger.
+#
+#                 WHY: a CHECK is re-evaluated on EVERY update of a row,
+#                 against the WHOLE row, no matter which column changed.
+#                 `NOT VALID` only skips the apply-time scan. So a historical
+#                 trade with a positive price, a position move and no
+#                 provenance becomes READ-ONLY -- un-annotatable and
+#                 un-revertible. On production that is 52 of 56 trades,
+#                 measured read-only today. Containment deliberately KEPT
+#                 UPDATE on accepted_trades so those records stay
+#                 maintainable; the CHECK makes that retained privilege
+#                 useless.
+#
+#                 STAGING IS NOT AFFECTED and that is why it was nearly
+#                 missed: all 17 staging trades already carry a price_basis,
+#                 so staging_blocked = 0. This release ships the correction to
+#                 staging so the mechanism is proven on a real Supabase
+#                 database before production ever sees the CHECK -- which,
+#                 under the production plan, it now never will.
+#
+#                 The file also self-provisions the three provenance columns,
+#                 their comments and the price_gated index, so PRODUCTION can
+#                 apply ONE file rather than two. run-release.mjs applies one
+#                 file per transaction; applying 20261211170000 and then this
+#                 one would commit the blocking CHECK and only afterwards
+#                 remove it, leaving an interval -- and, if the second file
+#                 failed, a permanent state -- in which historical maintenance
+#                 is blocked. Here on staging those statements are no-ops
+#                 (prov_cols = 3 already).
+#
+# ── Preconditions, measured read-only on staging 2026-12-20 ─────────────────
+#
+#   funding_model column                        1   (140000's dependency met)
+#   notional_value/target_weight/delta_weight   3   (the trigger reads all
+#                                                   three; a table without
+#                                                   them makes the plpgsql
+#                                                   body fail at FIRST
+#                                                   EXECUTION, not at create)
+#   price_basis/price_as_of/price_gated         3
+#   accepted_trades_price_provenance CHECK      1   (to be swapped)
+#   provenance trigger                          0   (to be installed)
+#   accepted_trades                            17 rows, 0 blocked
+#   portfolios carrying a funding_model          0
+#   Brightwater funding_model                NULL
+#
+# Both files are also verified on an isolated PostgreSQL 17.11 cluster:
+#   - against a database built to staging's EXACT current shape, applied in
+#     this ascending order, one psql --single-transaction per file, exactly as
+#     this workflow does it: both APPLIED, end state check=0 trigger=1
+#     gated_idx=1 brightwater=unfunded_model classified=1
+#   - against a database built to PRODUCTION's exact pre-state (0 provenance
+#     columns, 4 historical row shapes including the already-reverted ones):
+#     20261220150000 alone, 33/33 acceptance checks pass
+#   - supabase/tests/accepted-trade-price-provenance-trigger.sql: 16/16
+#   - rollback round trip: the rollback reinstates the defect (proven by an
+#     actually-refused annotation) and re-applying restores maintainability
+#
+# Expected cost: ONE staging Netlify build. The staging site treats `staging`
+# as its production branch, so any push to it builds exactly once. No deploy
+# preview, no retry, no second push.
 {
-  "version": "20261219200000",
+  "version": "20261220140000",
   "expect_versions": [
-    "20261219200000",
-    "20261219210000",
-    "20261219220000"
+    "20261220140000",
+    "20261220150000"
   ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",

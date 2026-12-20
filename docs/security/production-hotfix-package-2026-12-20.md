@@ -55,45 +55,110 @@ tried to annotate a contaminated trade.
 
 ## 2. The release, in order
 
-Every file is in the repository at local commit `4ced52a6`. None of
-`20261220140000` or `20261220150000` has been applied to any hosted database.
+**Superseded on 2026-12-20 by three frozen manifests.** An earlier version of
+this section listed `20261211170000` as step 1 and `20261220150000` as step 5,
+and noted that "between them, those 52 trades are read-only." That was not an
+acceptable release. `scripts/release/run-release.mjs` applies **one file per
+transaction**, so the blocking CHECK would be committed and only afterwards
+removed — and if the second file failed, production would stay that way with no
+automatic path back. The arrangement below removes that interval entirely
+rather than shortening it.
 
-| # | Version | What it does | Depends on | Status |
+`20261211170000` is **no longer part of the production release at all.** Its
+columns, comments and index now travel inside `20261220150000`, in the same
+transaction as the trigger, so the CHECK is never committed on production.
+
+| Release | Manifest | Versions | Dispatch when |
+|---|---|---|---|
+| **A** | `execution-containment-manifest.json` | `20261219210000` | **Dispatched, gate pending** — run 50631853043 |
+| **B** | `price-provenance-install-manifest.json` | `20261220150000` | After A verifies |
+| **C** | `transactional-execution-manifest.json` | `20261219200000`, `20261219220000` | After B verifies |
+| **D** | Netlify deploy of `main` | — | After C verifies |
+
+| Version | What it does | Depends on |
+|---|---|---|
+| `20261219210000` | Containment: revokes `INSERT` on `accepted_trades` from `authenticated` and `anon`, and `EXECUTE` on `apply_trade_to_holdings` from `authenticated` and `PUBLIC` | — |
+| `20261220150000` | Adds `price_basis`, `price_as_of`, `price_gated`, their comments and the `price_gated` partial index, **and** installs the provenance trigger — one transaction, no CHECK ever created | — |
+| `20261219200000` | Direction invariant: a buy may not carry a negative delta. Added **VALID**, `180dc9cd` exempt by primary key | — |
+| `20261219220000` | The transactional boundary: `execute_decision_trade`, `portfolio_book_digest`, `portfolios.funding_model`, and the one-execution-per-decision unique index | `20261220150000`, and containment |
+
+**`20261220140000` (Brightwater designation) is NOT in the production
+sequence.** It is staging-only; that portfolio and organization do not exist on
+production, so it matches no row there.
+
+### Why this order, and how each step is enforced rather than trusted
+
+- **B before C.** `20261219220000` asserts at apply time that every column it
+  writes exists, and raises `SCHEMA MISMATCH` otherwise. Proved on an isolated
+  cluster: dispatched before B it was **refused**, with
+  `SCHEMA MISMATCH: accepted_trades is missing price_as_of, price_basis,
+  price_gated`, and the boundary function was **not created** — nothing left
+  behind. The ordering fails closed.
+- **A before C.** Manifest C's `pre_sql` requires
+  `not has_table_privilege('authenticated','public.accepted_trades','INSERT')`
+  — that is, containment must already have landed. Verified: on a database
+  carrying B but not A the precondition reads **false**; on one carrying both
+  it reads **true**. The boundary's justification for `SECURITY DEFINER` is
+  that direct `INSERT` is closed, so this is a correctness dependency, not a
+  convenience.
+- **Between A and C there is no execution path at all.** That is containment
+  working as designed, and it is the state production is in now.
+- **D last.** Until the frontend ships, the published bundle calls the removed
+  legacy path and will show a permission error on approval. That is also
+  containment working.
+
+### Every manifest predicate was executed, not reviewed
+
+Each `pre_sql` and `verify_sql` was run against four database states built on an
+isolated PostgreSQL 17.11 cluster from production's exact pre-state:
+
+| | A: pre-state | B: +provenance | B′: +containment | C: fully released |
 |---|---|---|---|---|
-| 1 | `20261211170000` | Adds `price_basis`, `price_as_of`, `price_gated`; a partial index; the provenance CHECK | — | **Not on production.** On staging. |
-| 2 | `20261219200000` | Direction invariant: a buy may not carry a negative delta. Added **VALID**, with `180dc9cd` exempt by primary key | — | On staging |
-| 3 | `20261219210000` | Containment: revokes `INSERT` on `accepted_trades` from `authenticated` and `anon`, and `EXECUTE` on `apply_trade_to_holdings` from `authenticated` and `PUBLIC` | — | **Dispatched, gate pending** (run 50631853043) |
-| 4 | `20261219220000` | The transactional boundary: `execute_decision_trade`, `portfolio_book_digest`, `portfolios.funding_model`, and the one-execution-per-decision unique index | **1** (writes all three provenance columns) | On staging |
-| 5 | `20261220150000` | Replaces the provenance CHECK with a trigger so annotation and revert survive | **1** | Nowhere |
+| `20261220150000` `pre_sql` | **t** | f | — | f |
+| `20261220150000` `verify_sql` | f | **t** | — | **t** |
+| `20261219200000` `pre_sql` | t | t | **t** | f |
+| `20261219200000` `verify_sql` | f | f | — | **t** |
+| `20261219220000` `pre_sql` | f | f | **t** | f |
+| `20261219220000` `verify_sql` | f | f | — | **t** |
 
-**`20261220140000` (Brightwater designation) is NOT in the production sequence.**
-It is staging-only and is a no-op on production by construction.
+Two defects were found this way and fixed, neither of which inspection caught:
 
-### Why this order and not another
+1. **`execute_decision_trade` takes fifteen arguments, not six.** The first
+   draft spelled a six-argument signature in `has_function_privilege`. That
+   does not error — it resolves to no function and the predicate is quietly
+   false. This repository has already shipped a rollback naming an
+   eleven-argument signature for this same function, which therefore did
+   nothing. The signature was read back from
+   `pg_get_function_identity_arguments` on a released database.
+2. **`verify_sql` naming `funding_model` directly crashed the planner.**
+   `run-release.mjs` evaluates every `verify_sql` *before* applying anything,
+   to classify each migration. At that point the column does not exist, and
+   PostgreSQL resolves column references at parse time — so the predicate
+   raised `column "funding_model" does not exist` instead of returning false.
+   It now reads the value as `to_jsonb(p) ->> 'funding_model'`, which parses
+   against any shape of the table.
 
-- **1 before 4** is hard. The boundary's `INSERT` names `price_basis`,
-  `price_as_of` and `price_gated`. Without them it applies cleanly — a plpgsql
-  body is not validated at creation — and fails on the first approval. The
-  boundary now carries an apply-time column assertion that refuses rather than
-  letting that happen; it was proved by dropping exactly those three columns.
-- **3 before 4** is what the version numbers already give, and it is correct:
-  the boundary's justification for `SECURITY DEFINER` is that direct `INSERT`
-  is closed. Between the two there is a window of seconds with no execution
-  path at all. Accepted.
-- **5 after 1** is asserted by `20261220150000` itself, which refuses if
-  `price_basis` does not exist.
-- **5 should be in the same maintenance window as 1.** Between them, those 52
-  trades are read-only.
+The constraint name was also wrong in the first draft
+(`accepted_trades_direction_consistent`; the real name is
+`accepted_trade_direction_matches_action`), found the same way.
 
 ### Checksums
 
+Migrations:
+
 ```
-b9ed2d10339756d5cbbea630849477c81f636ed1bcd901eacddf33a67718a261  20261211170000_accepted_trade_price_provenance.sql
+7122449e7ef9e3d9be68933ee0545625d0f0d329c7f0a3330bdca6fc554b78be  20261220150000_price_provenance_guards_writes_not_annotations.sql
 02c8ce5ccaaa3f065f2f0d9f1bbcc7f48f0508cd16e1a55c01d1ca5fe3d00825  20261219200000_accepted_trade_direction_invariant.sql
 4371117e74e23f6f5b87592fc15da9af603bdb95d9adf86e87fe1fb302fd41b0  20261219210000_contain_accepted_trade_execution.sql
 9ec8e52a7320dbb415a393e7889656c61aabd8d76709e7c8cd567d35f5dd9377  20261219220000_transactional_execution_boundary.sql
-e37189a108876f18546ff1dd6d0a74cc8a85025143be0d858d8bd0abcde38d49  20261220150000_price_provenance_guards_writes_not_annotations.sql
+```
+
+Manifests — **paste these into `acknowledge_manifest_sha` when dispatching:**
+
+```
 21af547375ae5d5436faaca141839f3364bb95506c8024501fd14529366d5fdd  execution-containment-manifest.json
+0f354202f0a5c0ab917fab07dfa6dc91496b9b85a8871a3c55ca29698c8b33c5  price-provenance-install-manifest.json
+bfb2af4b91db5a16da60ecc4799b83d64c6f90ec55801c232d67a867b5a06e12  transactional-execution-manifest.json
 ```
 
 Rollbacks:
@@ -101,13 +166,17 @@ Rollbacks:
 ```
 328856cb3769481ace830b253b5340fd1feea32ce2f40ca48fb2507f30867070  20261219210000_..._rollback.sql
 01adec4e932ff83e4d0993a10ad76f1c2e250832383e8c6007011ca763fbc4e8  20261219220000_..._rollback.sql
-e555c8b6debf02744bc0214d9d405ac767c1041c06fa1e53f3205548b5eaf7f3  20261220150000_..._rollback.sql
+ddda187cf8215adfa26d5190e93639c59b690c54051acfb09b1b6636af93e406  20261220150000_..._rollback.sql
 ```
 
-There is **no rollback for `20261211170000` or `20261219200000`** in
-`supabase/release/rollback/`. Both are additive and their reversal is a
-one-line `DROP`, recorded in each file's header. Worth writing before the
-window if you want symmetry.
+`20261211170000` no longer needs a rollback here: it is not applied on
+production. `20261219200000` still has none; its reversal is one
+`ALTER TABLE ... DROP CONSTRAINT`, recorded in its own header.
+
+**If you roll anything back, roll back the boundary, not the provenance
+correction.** Rolling back `20261220150000` restores the CHECK and re-freezes
+the contaminated trades — breaking containment's written promise a second time.
+Its own rollback header says this too.
 
 ---
 

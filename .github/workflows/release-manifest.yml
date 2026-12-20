@@ -65,6 +65,29 @@ on:
           # pending decision requests become un-approvable. Read its notes
           # before dispatching it.
           - supabase/release/execution-containment-manifest.json
+          # THE PERMANENT EXECUTION HOTFIX, added 2026-12-20, in TWO parts.
+          # Separate manifests for the same reason as the four above, and in a
+          # fixed order that is not a preference:
+          #
+          #   1. price-provenance-install-manifest.json
+          #   2. transactional-execution-manifest.json
+          #
+          # 20261219220000 raises SCHEMA MISMATCH and creates nothing if the
+          # provenance columns are absent, so dispatching 2 before 1 fails
+          # closed -- confirmed on an isolated cluster, where the boundary
+          # function was not created and nothing was left behind. Manifest 2's
+          # pre_sql also requires containment to have landed already, so it
+          # refuses to run out of sequence rather than running early.
+          #
+          # Manifest 1 deliberately does NOT include 20261211170000. That file
+          # adds the provenance columns and, in the same file, the CHECK that
+          # makes 52 of production's accepted trades read-only. The runner
+          # applies one file per transaction, so listing both would commit the
+          # blocking CHECK and only then remove it. Manifest 1 carries the
+          # columns and the replacement trigger in one transaction instead, so
+          # the CHECK is never committed here at all. Read its notes.
+          - supabase/release/price-provenance-install-manifest.json
+          - supabase/release/transactional-execution-manifest.json
       acknowledge_manifest_sha:
         description: >-
           Paste the sha256 of the CHOSEN manifest from the approval request.
