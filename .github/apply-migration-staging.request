@@ -775,12 +775,61 @@
 # added after the first hash was recorded, because wiring the application
 # revealed the function was sizing from the ANALYST's number. Any earlier hash
 # written down for this file is stale by design, not by accident.
+#
+# ── THIS REQUEST: the consolidated financial integrity release, 2026-12-20 ───
+#
+# dry_run is FALSE and all THREE versions are declared, so this run applies
+# them. Authorized in writing for one consolidated staging release.
+#
+# WHY ALL THREE AND NOT ONE. The runner applies the declared set in ASCENDING
+# version order, each file in its own transaction, and nothing else can ride
+# along. Ascending order is also the required dependency order:
+#
+#   20261219200000  direction invariant   (constraint only; no dependency)
+#   20261219210000  containment           (closes direct INSERT + legacy RPC)
+#   20261219220000  boundary              (installs the governed path)
+#
+# Containment BEFORE the boundary is the order the version numbers already
+# give, and it is the correct one: the boundary's justification for SECURITY
+# DEFINER is that direct INSERT is closed. Between the two there is a window of
+# seconds in which staging has no execution path at all. That is accepted. If
+# 220000 were to fail, 200000 and 210000 stay applied and staging execution is
+# closed until the containment rollback is run -- which needs its own request.
+#
+# WHY STAGING NOW GETS CONTAINMENT, reversing the manifest's note. The
+# execution-containment manifest says staging receives the direction invariant
+# ONLY, because revoking execution there would disable the Brightwater
+# validation. That reason is now gone: 220000 installs a SECURITY DEFINER
+# boundary that writes as its owner, so execution continues through the
+# governed path after containment. It is also the only way to TEST the
+# required acceptance criterion "legacy execution bypass refusal" -- with
+# INSERT still granted, there is no bypass to refuse.
+#
+# PRECONDITIONS MEASURED ON STAGING 2026-12-20, all passing:
+#   all 25 columns the boundary writes      present
+#   portfolios.funding_model                absent (220000 adds it)
+#   execute_decision_trade                  absent (220000 adds it)
+#   apply_trade_to_holdings                 present, exactly one overload
+#   colliding decision_request_id groups     0 (the UNIQUE index can be built)
+#   rows violating the direction constraint  0 (it is added VALID, not NOT VALID)
+#   20261211170000 (price provenance)       recorded applied
+#   all three declared versions              absent from the ledger
+#
+# REHEARSED, not inspected: the three files were applied in this exact order to
+# a disposable PostgreSQL 17.11 database carrying staging's measured
+# privileges. All three applied; 52 database checks then passed WITH
+# containment in force, including that the legacy RPC is not callable by
+# authenticated while the boundary still executes.
 # ---------------------------------------------------------------------------
 {
   "version": "20261219200000",
-  "expect_versions": ["20261219200000"],
+  "expect_versions": [
+    "20261219200000",
+    "20261219210000",
+    "20261219220000"
+  ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": true
+  "dry_run": false
 }
