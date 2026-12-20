@@ -452,12 +452,91 @@ function assertTradePriceIsBookable(
   )
 }
 
+/**
+ * A committed trade may not contradict the action it claims to be.
+ *
+ * ── Why this is here and not only in `computeAcceptSizing` ───────────────
+ *
+ * `accept-sizing` refuses a reversed direction too, which is what gives the
+ * PM a useful message in the approval preview. But `computeAcceptSizing` is
+ * reached by exactly ONE of the six callers that reach this function:
+ *
+ *     acceptFromInboxToAcceptedTrade   sized   <- the only one
+ *     createCorrectionTrade            unsized
+ *     bulkPromoteFromSimulation        unsized
+ *     createAdHocAcceptedTrade         unsized
+ *     bulkPromoteWithBatch             unsized
+ *     executeSimVariants (Trade Lab)   unsized
+ *
+ * So a guard placed only in the sizing path leaves five ways to book a buy
+ * that sells. `createAcceptedTrade` is the funnel all six pass through, and
+ * it is where `assertTradePriceIsBookable` already stands for the same
+ * reason -- so the direction rule goes beside it, not upstream of it.
+ *
+ * ── What is deliberately allowed ─────────────────────────────────────────
+ *
+ * A null or zero `delta_shares` passes. A trade with no share movement
+ * cannot reverse one: `apply_trade_to_holdings` writes nothing for it, and 4
+ * of production's 56 rows are legitimately unsized. A `hold` action, a new
+ * position and a full close all pass, because none of them pairs a
+ * direction-bearing action with a delta of the opposite sign.
+ *
+ * This is the application-side half. The database constraint in
+ * `20261219120000_accepted_trade_direction_invariant.sql` is the same rule
+ * at the only boundary a client cannot route around, because
+ * `accepted_trades` is inserted directly through PostgREST and its RLS
+ * policies gate WHO may write, never WHAT.
+ */
+export class ReversedTradeDirectionError extends Error {
+  readonly action: string
+  readonly deltaShares: number
+  constructor(subject: string, action: string, deltaShares: number) {
+    const claimed = action === 'buy' || action === 'add' ? 'increase' : 'reduce'
+    const actual = deltaShares > 0 ? 'buys' : 'sells'
+    super(
+      `Refusing to book ${subject}: the trade is recorded as "${action}", which should `
+      + `${claimed} the position, but it ${actual} ${Math.abs(deltaShares).toLocaleString()} `
+      + 'shares. A committed trade may not reverse the action it is recorded as. '
+      + 'Re-size the trade, or record it explicitly as the action it has become.',
+    )
+    this.name = 'ReversedTradeDirectionError'
+    this.action = action
+    this.deltaShares = deltaShares
+  }
+}
+
+/** Throws `ReversedTradeDirectionError` when the action and the delta disagree. */
+function assertTradeDirectionMatchesAction(input: CreateAcceptedTradeInput): void {
+  const delta = input.delta_shares
+  const action = input.action
+  if (delta == null || delta === 0 || !action) return
+
+  const increases = action === 'buy' || action === 'add'
+  const decreases = action === 'sell' || action === 'trim'
+  if (!increases && !decreases) return
+
+  if ((increases && delta < 0) || (decreases && delta > 0)) {
+    throw new ReversedTradeDirectionError(
+      input.asset_symbol ?? `asset ${input.asset_id}`,
+      action,
+      delta,
+    )
+  }
+}
+
 export async function createAcceptedTrade(
   input: CreateAcceptedTradeInput
 ): Promise<AcceptedTradeWithJoins> {
   // Before the insert, and therefore before `applyTradeToHoldings` below.
   // Throws `UnusablePriceError`, naming the asset and the reason.
   const priceVerdict = assertTradePriceIsBookable(input)
+
+  /*
+   * Same position in the sequence, and for the same reason: a refused trade
+   * must cause zero writes. Both of these run before the insert, so before
+   * any holdings movement, any cash movement and any decision-status change.
+   */
+  assertTradeDirectionMatchesAction(input)
 
   const { data, error } = await db
     .from('accepted_trades')

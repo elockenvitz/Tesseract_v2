@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { useOrganizationOptional } from '../contexts/OrganizationContext'
 import { currentBook, type CurrentBook, type HoldingRow } from '../lib/holdings/portfolio-context'
+import { fetchBookMarks, marksAssetsOf } from '../lib/portfolio/book-marks'
 import { fetchUnappliedEvents } from '../lib/market-data/unapplied-events'
 
 /**
@@ -52,7 +53,9 @@ export function useCurrentBook(options?: { enabled?: boolean }) {
     queryFn: async () => {
       const { data } = await supabase
         .from('portfolio_holdings')
-        .select('portfolio_id, asset_id, shares, price, date, assets(symbol, company_name), portfolios!inner(name, organization_id)')
+        // `current_symbol` is selected because the close lookup asks under the
+        // TRADED ticker; without it a renamed position is unpriceable.
+        .select('portfolio_id, asset_id, shares, price, date, assets(id, symbol, current_symbol, company_name), portfolios!inner(name, organization_id)')
         .eq('portfolios.organization_id', currentOrgId!)
         // Newest first, so a truncating limit drops the OLDEST rows rather
         // than an arbitrary slice. Unordered, `limit` cut a nondeterministic
@@ -60,9 +63,31 @@ export function useCurrentBook(options?: { enabled?: boolean }) {
         .order('date', { ascending: false, nullsFirst: false })
         .limit(5000)
 
+      /*
+       * ── Valued at the market, like every other surface ──────────────────
+       *
+       * This call passed no marks, so `markFor` fell back to each row's
+       * CARRYING price for the numerator and the denominator. That is the
+       * basis every decision surface built on this hook was reading --
+       * including the Decision Inbox weight and, through `basisFromBook`,
+       * the approval preview.
+       *
+       * On Brightwater Global Equity it showed NVDA at 10.39% (137,223 at
+       * cost 186.50) where the Portfolio lens and the asset page showed
+       * 7.70% (the same shares at the 136.645 close). Same rows, same
+       * arithmetic, different money.
+       *
+       * `resolveAcceptSizingBasis` now values the COMMIT through these same
+       * canonical marks. Leaving this hook on carrying would have fixed the
+       * write and left the preview promising a different trade -- the one
+       * divergence this module exists to prevent -- so the two move together.
+       */
+      const rows = (data ?? []) as unknown as HoldingRow[]
+      const marks = await fetchBookMarks(marksAssetsOf(data ?? []))
+
       // The date rule is applied inside `currentBook`, not here. Trusting the
       // caller to pre-filter is what produced 22 of 27 drifted query sites.
-      return currentBook((data ?? []) as unknown as HoldingRow[])
+      return currentBook(rows, marks)
     },
   })
 }

@@ -438,6 +438,21 @@ describe('execution.recorded', () => {
 // 8. Accepted with modification: two different numbers, both kept
 // ───────────────────────────────────────────────────────────────────────────
 
+/*
+ * The sizing strings here are ABSOLUTE target weights, and they used to be
+ * 1 and 0.5 against a position the mock holds at 10.00%.
+ *
+ * That made the narrative and the arithmetic disagree: the block is named
+ * "+100bps / +50bps" and the action is `add`, but an absolute target of 0.5%
+ * on a 10% holding is a 95% LIQUIDATION. The old sizing path executed it
+ * anyway, which is the defect the direction invariant in `accept-sizing`
+ * now refuses -- an add is not permitted to resolve to a sale.
+ *
+ * The numbers are restated as the targets the names always claimed: 11% is
+ * the analyst's +100bps on a 10% position, 10.5% is the PM's +50bps. Every
+ * assertion below is unchanged in kind -- the PM's number is kept, it
+ * differs from the analyst's, and the decision is recorded as modified.
+ */
 describe('the analyst recommended +100bps and the PM decided +50bps', () => {
   const request = {
     id: 'dr-1',
@@ -445,7 +460,7 @@ describe('the analyst recommended +100bps and the PM decided +50bps', () => {
     trade_queue_item_id: 'tq-1',
     proposal_id: 'prop-1',
     requested_action: 'add',
-    sizing_weight: 1, // the analyst's +100bps
+    sizing_weight: 11, // the analyst's +100bps: 10% held -> 11% target
     context_note: null,
     trade_queue_item: { assets: { id: 'a-aapl' }, thesis_text: null, rationale: null },
   } as never
@@ -454,22 +469,22 @@ describe('the analyst recommended +100bps and the PM decided +50bps', () => {
     db.applyData = NOT_APPLIED
     await acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
-      sizingInput: '0.5',
+      sizingInput: '10.5',
       context: { actorId: 'u1' } as never,
     })
     const insert = arg0(
       db.calls.find(c => c.table === 'accepted_trades' && has(c.ops, 'insert'))!.ops,
       'insert',
     )
-    expect(insert?.sizing_input).toBe('0.5')
-    expect(insert?.sizing_input).not.toBe('1')
+    expect(insert?.sizing_input).toBe('10.5')
+    expect(insert?.sizing_input).not.toBe('11')
   })
 
   it('marks the decision as modified, so the difference survives', async () => {
     db.applyData = NOT_APPLIED
     await acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
-      sizingInput: '0.5',
+      sizingInput: '10.5',
       context: { actorId: 'u1' } as never,
     })
     expect(drUpdates.calls[0][1].status).toBe('accepted_with_modification')
@@ -481,7 +496,7 @@ describe('the analyst recommended +100bps and the PM decided +50bps', () => {
     db.applyData = NOT_APPLIED
     await acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
-      sizingInput: '0.5',
+      sizingInput: '10.5',
       context: { actorId: 'u1' } as never,
     })
     expect(drUpdates.calls[0][1].status).toBe('accepted_with_modification')
@@ -494,7 +509,7 @@ describe('the analyst recommended +100bps and the PM decided +50bps', () => {
     db.applyData = NOT_APPLIED
     await acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
-      sizingInput: '1',
+      sizingInput: '11',
       context: { actorId: 'u1' } as never,
     })
     expect(drUpdates.calls[0][1].status).toBe('accepted')

@@ -603,11 +603,82 @@
 # EXPECTED: one row updated, notice "Brightwater demo AI request limit: 40 ->
 # 100 (1 row). Budget unchanged at 2.00".
 
+# ── 2026-12-19  Accepted-trade DIRECTION INVARIANT (P0) ────────────────────
+#
+# 20261219200000_accepted_trade_direction_invariant.sql. DDL: one CHECK
+# constraint on accepted_trades. No table, column, policy, grant, function or
+# row changes.
+#
+# WHY IT IS NEEDED AT THE DATABASE. accepted_trades is written directly
+# through PostgREST, and its RLS policies gate WHO may insert, never WHAT:
+#
+#     INSERT  portfolio_in_current_org(portfolio_id)
+#         AND user_has_portfolio_execute_authority(portfolio_id)
+#
+# apply_trade_to_holdings recomputes NOTHING. It receives p_target_shares,
+# p_delta_shares and p_price and trusts all three, validating only that the
+# price is non-null and positive, then moves shares and cash on those numbers.
+# So the client was the only place a trade's financial coherence was checked,
+# and on 2026-11-20 production recorded a decision with requested_action
+# 'buy' committed as delta_shares -1674 (accepted trade 180dc9cd, MSFT, org
+# "QA Lifecycle Validation", execution_status 'complete', never reverted).
+#
+# The application half shipped alongside this: assertTradeDirectionMatchesAction
+# in createAcceptedTrade, the funnel all SIX callers pass through. A guard in
+# the sizing path alone would have covered only one of them
+# (acceptFromInboxToAcceptedTrade); the other five -- createCorrectionTrade,
+# bulkPromoteFromSimulation, createAdHocAcceptedTrade, bulkPromoteWithBatch
+# and executeSimVariants -- never reach computeAcceptSizing.
+#
+# PROVEN ON A DISPOSABLE POSTGRESQL 17.11 CLUSTER, not assumed:
+#
+#   ADD CONSTRAINT with the violating row present          applies
+#   INSERT reversed buy / add / sell / trim                all four REFUSED
+#   INSERT correct buy / sell / unsized / zero / close     all five accepted
+#   UPDATE a post-cutoff row into a reversal               REFUSED
+#   UPDATE the violating historical row: revert it         ACCEPTED
+#   UPDATE the violating historical row: re-status it      ACCEPTED
+#
+# THE LAST TWO ARE WHY THE PREDICATE CARRIES A CUTOFF. The first draft used
+# NOT VALID alone, on the assumption that it leaves historical rows alone.
+# That assumption is FALSE and the cluster proved it: NOT VALID skips only the
+# initial validation SCAN, and every later UPDATE to a violating row is still
+# checked. With NOT VALID alone the MSFT record was frozen -- reverting it and
+# re-statusing it both failed, and the ONLY edit Postgres accepted was a
+# rewrite of its recorded action, which is precisely the alteration of a
+# historical investment record that is not authorized. The explicit
+# pre-2026-12-20 cutoff keeps pre-existing records fully maintainable while
+# holding every new write to the rule.
+#
+# WHAT IT DELIBERATELY ALLOWS. A NULL delta (a CHECK passes on NULL, and 4 of
+# production's 56 rows are legitimately unsized), a zero delta, a new position,
+# a close to zero, and any non-directional action. accepted_trades.action is
+# already CHECK-constrained to buy/sell/add/trim, so all four branches are
+# exhaustive; the NOT IN branch is unreachable today and kept for the case
+# where a non-directional action such as 'hold' migrates into this table.
+#
+# VERSION. 20261219200000 is absent from the staging ledger (confirmed by
+# read) and sorts after the newest applied version, 20261219190000, so it does
+# not land behind an already-applied migration.
+#
+# EXPECT NO VISIBLE CHANGE. No existing row moves and no surface changes. The
+# constraint only refuses a write that would reverse a trade's own direction.
+#
+# RLS: UNCHANGED. No policy, grant or ownership moves. accepted_trades keeps
+# its four per-verb policies and its execute-authority trigger.
+#
+# ROLLBACK: ALTER TABLE public.accepted_trades DROP CONSTRAINT
+#           accepted_trade_direction_matches_action;
+#
+# Staging only. PRODUCTION IS NOT AUTHORISED and is a different workflow
+# (release-manifest.yml) with its own frozen manifest and required reviewers.
+# Production additionally lacks price_basis / price_as_of / price_gated --
+# 20261211170000 never reached it -- which is a separate release requirement.
 {
-  "version": "20261219190000",
-  "expect_versions": ["20261219190000"],
+  "version": "20261219200000",
+  "expect_versions": ["20261219200000"],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",
-  "dry_run": false
+  "dry_run": true
 }

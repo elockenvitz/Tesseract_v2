@@ -40,7 +40,7 @@
 
 import { supabase } from '../supabase'
 import { currentBook, type HoldingRow } from '../holdings/portfolio-context'
-import { fetchUnappliedEvents } from '../market-data/unapplied-events'
+import { fetchBookMarks, marksAssetsOf } from '../portfolio/book-marks'
 import {
   assessCorporateActionGate,
   sizingKindOf,
@@ -175,6 +175,48 @@ export type AcceptSizingResult =
 const weightOf = (shares: number | null, price: number, totalValue: number): number =>
   totalValue > 0 ? (100 * (shares ?? 0) * price) / totalValue : 0
 
+/** Which way a position moves. */
+type SizingDirection = 'increase' | 'decrease'
+
+/**
+ * The direction a recommendation's ACTION intends.
+ *
+ * Returns null for an action that does not assert one, so the invariant that
+ * uses this stays silent rather than guessing. There is no such member of
+ * `TradeAction` today; null is here so that adding one (a `hold`, a `switch`)
+ * does not silently acquire a direction it never claimed.
+ */
+function intendedDirectionOf(action: TradeAction): SizingDirection | null {
+  switch (action) {
+    case 'buy':
+    case 'add':
+      return 'increase'
+    case 'sell':
+    case 'trim':
+      return 'decrease'
+    default:
+      return null
+  }
+}
+
+/**
+ * The direction the sizing arithmetic actually RESOLVED to.
+ *
+ * `delta_shares` is the authority when present — it is the signed number that
+ * gets written to the trade and executed against the book. `direction` is the
+ * normalizer's own verdict and backs it up for a sizing that resolved a
+ * direction without a share delta. Returns null when neither is determinable,
+ * so an unknown never manufactures a conflict.
+ */
+function resolvedDirectionOf(computed: ComputedValues): SizingDirection | null {
+  const delta = computed.delta_shares
+  if (delta != null && delta !== 0) return delta > 0 ? 'increase' : 'decrease'
+
+  if (computed.direction === 'buy') return 'increase'
+  if (computed.direction === 'sell') return 'decrease'
+  return null
+}
+
 const PILOT_ROUNDING = {
   lot_size: 1,
   min_lot_behavior: 'round' as const,
@@ -203,7 +245,16 @@ export async function resolveAcceptSizingBasis(
      * corporate action on another holding in the same book would be
      * unaskable: the denominator would be wrong with nothing able to say so.
      */
-    .select('portfolio_id, asset_id, shares, price, date, assets(symbol, asset_type)')
+    /*
+     * `id` and `current_symbol` are selected because the canonical marks read
+     * needs both: `fetchLatestClosesForAssets` looks a close up under the
+     * TRADED ticker (`current_symbol`), and the corporate-action registry
+     * scopes itself by asset id. Without `current_symbol` a renamed position
+     * asks `price_history_cache` a question it cannot answer and comes back
+     * unpriceable -- which, now that this path fails closed, would refuse the
+     * sizing outright rather than quietly mis-size it.
+     */
+    .select('portfolio_id, asset_id, shares, price, date, assets(id, symbol, current_symbol, asset_type)')
     .eq('portfolio_id', portfolioId)
     // Newest first so a truncating limit drops the OLDEST rows. Unordered,
     // `limit` cut a nondeterministic set and "latest snapshot" became
@@ -215,9 +266,36 @@ export async function resolveAcceptSizingBasis(
     return { ok: false, reason: `Could not read the portfolio's holdings to size this trade: ${error.message}` }
   }
 
+  /*
+   * ── Value this book the way the rest of the product values it ───────────
+   *
+   * This call used to be `currentBook(rows)` with no marks. `currentBook`
+   * defaults `marks` to `{}`, and with no stored close to outrank it
+   * `markFor` falls back to the row's own CARRYING price -- so both the
+   * numerator and the denominator were cost, and the commit sized against a
+   * book nobody else in the product sees.
+   *
+   * Measured on Brightwater Global Equity, NVDA at 137,223 shares:
+   *
+   *     carrying basis   186.50   10.3863% of 246,401,838   "Reduce to 8%"
+   *     market basis     136.645   7.7045% of 243,376,052   "Add to 8%"
+   *
+   * An ADD recommendation sized as a SELL of 31,528 shares. The preview had
+   * already been fixed -- `basisFromBook` below reads `position.mark` and
+   * refuses without one -- but the fix never reached the commit, which is
+   * the only path that writes shares, a notional and an execution price.
+   *
+   * `fetchBookMarks` is the same canonical read the Portfolio lens uses, and
+   * it returns the corporate-action registry too, so the separate
+   * `fetchUnappliedEvents` call this function used to make is now one read
+   * instead of two that could disagree.
+   */
+  const rows = (data ?? []) as unknown as HoldingRow[]
+  const marks = await fetchBookMarks(marksAssetsOf(data ?? []))
+
   // The snapshot-date rule lives inside `currentBook`, not here. Trusting the
   // caller to pre-filter is what drifted 22 of 27 aggregating query sites.
-  const book = currentBook((data ?? []) as unknown as HoldingRow[])
+  const book = currentBook(rows, marks)
   const totals = book.byPortfolio.get(portfolioId)
 
   if (!totals || !(totals.totalValue > 0)) {
@@ -242,47 +320,65 @@ export async function resolveAcceptSizingBasis(
    * version of this function made the decision inline and a second copy of
    * the rule lived in `basisFromBook`, which is how a preview comes to
    * disagree with the commit it was built to predict.
+   *
+   * The registry answer now comes from `fetchBookMarks` above, which asked
+   * for it over the same rows while fetching the closes. One read, so the
+   * marks and the registry cannot describe two different books.
    */
-  const bookPositions = book.positions.filter(p => p.portfolioId === portfolioId)
-  const registry = await fetchUnappliedEvents(
-    bookPositions.map(p => ({ id: p.assetId, symbol: p.symbol })),
-  )
-  const affectedSymbols = registry.ok ? [...registry.symbols].sort() : []
-  const registryOk = registry.ok
+  const affectedSymbols = marks.registryOk ? [...(marks.unappliedEvents ?? [])].sort() : []
+  const registryOk = marks.registryOk
 
   const position = book.byKey.get(`${portfolioId}:${assetId}`)
 
   if (position) {
-    const price = position.price
-    if (price == null || !(price > 0)) {
+    /*
+     * `mark`, NOT `price` -- the same rule `basisFromBook` states below, now
+     * applied on the path that actually writes.
+     *
+     * `price` is the carrying value on the holdings row. `totals.totalValue`
+     * is the book total on whatever basis `currentBook` was given. Reading
+     * `price` here put a COST numerator over that denominator, and because
+     * this function also passed no marks, the denominator was cost too: an
+     * internally consistent book that no other surface agrees with.
+     *
+     * No fallback to `price`. A fallback is how the defect returns, silently,
+     * for exactly the position whose price is hardest to sanity-check. An
+     * unpriceable position cannot be sized, and the refusal is rendered to
+     * the PM with its reason.
+     */
+    const mark = position.mark
+    if (mark == null || !(mark > 0)) {
       return {
         ok: false,
-        reason: 'The holdings snapshot carries no price for this asset, so a weight cannot be converted into shares.',
+        reason:
+          'No current market price could be established for this asset, so a target weight cannot be converted into shares. '
+          + 'Historical cost is deliberately not substituted.',
       }
     }
     return {
       currentShares: position.shares ?? 0,
-      currentWeight: weightOf(position.shares, price, totals.totalValue),
-      price,
+      currentWeight: weightOf(position.shares, mark, totals.totalValue),
+      price: mark,
       portfolioTotalValue: totals.totalValue,
       asOf: totals.asOf,
       isNewPosition: false,
-      priceBasis: 'book_mark',
       /*
-       * NOT `totals.asOf`. The snapshot date is the day the holdings row is
-       * filed under, not the day its price was true, and
-       * `apply_trade_to_holdings` copies the previous snapshot's price
-       * forward onto today -- so the first trade in a book re-dates every
-       * mark in it without anyone re-marking anything.
-       *
-       * Passing the snapshot date here is what made the safeguard disarm
-       * itself: an untouched book warned, and a book that had been traded
-       * once reported a current price and said nothing. `assessSizingPrice`
-       * now treats a `book_mark` as undated by construction and always
-       * gates it, so this field is the honest null rather than a date that
-       * means something else.
+       * Stated from the mark's real provenance rather than hardcoded, exactly
+       * as `basisFromBook` does. Hardcoding 'book_mark' became a false
+       * provenance claim the moment this path started pricing at the market
+       * close, and provenance is enforced at the write boundary.
        */
-      priceAsOf: null,
+      priceBasis: position.markOrigin === 'stored_close' ? 'stored_close' : 'book_mark',
+      /*
+       * A resolved close carries the date it was true, which is what the
+       * freshness policy in `assessSizingPrice` needs to age it. A book mark
+       * stays undated by construction: the snapshot date is the day the row
+       * is filed under, not the day its price was true, and
+       * `apply_trade_to_holdings` copies the previous snapshot's price
+       * forward -- so passing the snapshot date is what made the safeguard
+       * disarm itself once a book had been traded.
+       */
+      priceAsOf: position.markAsOf ?? null,
       registryOk,
       affectedSymbols,
     }
@@ -601,6 +697,53 @@ export function computeAcceptSizing(
   const moves = (computed.delta_shares ?? 0) !== 0 || (computed.target_shares ?? null) !== null
   if (!moves) {
     return { ok: false, reason: 'This sizing resolves to no share change, so there is nothing to execute.' }
+  }
+
+  /*
+   * ── An investment action may not reverse its own direction ─────────────
+   *
+   * A recommendation carries an INTENT -- add/buy, or trim/sell -- and the
+   * sizing arithmetic produces a DIRECTION. Until now nothing required the
+   * two to agree, so a target weight that sat below the current weight
+   * silently turned an "add" into a sale. That is not a rounding difference;
+   * it is the opposite trade, booked under the analyst's name.
+   *
+   * Measured on Brightwater Global Equity before the valuation fix above:
+   * NVDA "add toward 8%" computed a SELL of 31,528 shares (-$5,879,942),
+   * because the current weight came back as 10.39% on a cost basis instead
+   * of 7.70% on the market. The valuation fix removes that cause. This
+   * invariant removes the CLASS: any future basis, rounding or benchmark
+   * defect that flips a sign is refused here instead of being written.
+   *
+   * Placed in `computeAcceptSizing` deliberately -- the one function both
+   * the approval preview and `acceptFromInboxToAcceptedTrade` call. A check
+   * in the preview alone would be a label; a check in the commit alone would
+   * let the preview promise a trade the commit refuses. Here, the preview
+   * renders exactly the refusal the commit would raise, and
+   * `acceptFromInboxToAcceptedTrade` already throws `ApproveExecuteError`
+   * on a refusal BEFORE `createAcceptedTrade`, so a conflicting direction
+   * causes zero writes.
+   *
+   * It does not decide what the right answer is. A weight target that has
+   * already been reached or passed is a legitimate state, and the person who
+   * can resolve it is the decision maker: revise the recommendation, or size
+   * it explicitly as the reduction it has become.
+   */
+  const intended = intendedDirectionOf(action)
+  const resolved = resolvedDirectionOf(computed)
+  if (intended && resolved && intended !== resolved) {
+    const intendedWord = intended === 'increase' ? 'increase' : 'reduce'
+    const resolvedWord = resolved === 'increase' ? 'an increase' : 'a reduction'
+    const shares = Math.abs(computed.delta_shares ?? 0)
+    return {
+      ok: false,
+      reason:
+        `This recommendation asks to ${action} (${intendedWord} the position), but the sizing resolves to `
+        + `${resolvedWord} of ${shares.toLocaleString()} shares. The position is already at `
+        + `${basis.currentWeight.toFixed(2)}% against the requested target. `
+        + 'An investment action is not reversed automatically: revise the recommendation, or size it '
+        + 'explicitly as the trade it has become.',
+    }
   }
 
   const verdict = result.price_verdict
