@@ -67,76 +67,71 @@ const indexPath = join(root, 'index.html')
 /* ------------------------------------------------- the mark, from one place */
 
 const indexHtml = readFileSync(indexPath, 'utf8')
-const open = indexHtml.indexOf('<svg viewBox="0 0 100 100"')
-const close = indexHtml.indexOf('</svg>', open)
-if (open === -1 || close === -1) {
-  throw new Error('app mark SVG not found in index.html — did the boot loader change?')
-}
-const bootSvg = indexHtml.slice(open, close + '</svg>'.length)
-
-const FILL = 1.5
 /*
- * Heavier than the launcher's 1.4, and the reason is optical sizing.
+ * ── ROUTE A, 2026-12-20: the supplied cube artwork is the canonical source ──
  *
- * `TesseractLogo` passes 1.4 for a 32px mark. A favicon is drawn at 16 — half
- * that — so the same number is half the apparent weight, and the first render
- * of this icon came out as a faint scratch that disappeared against a light
- * tab strip. Stroke weight has to rise as the glyph shrinks or the figure
- * stops being a figure.
+ * This script used to EXTRACT the 32-line boot mark from index.html and
+ * re-derive a favicon from it — growing it by 1.5, thickening the pen to 2.4,
+ * and lifting the depth-shading floor from 0.30/0.88 into 0.55–1.0 so the
+ * inner frame survived at 16px. That machinery existed because the input was a
+ * 96px splash mark being squeezed into a 16px tab strip, and all of it has been
+ * deleted.
  *
- * Geometry and colour are untouched: same vertices, same edges, same amber.
- * Only the pen gets thicker.
+ * It is deleted rather than retuned because the input changed, not the taste.
+ * `tesseract-cube-favicon.svg` is a distinct supplied asset from the icon
+ * variants precisely because it is already drawn for small sizes: its depth
+ * shading, stroke weights and proportions are the designed treatment at
+ * favicon scale. Re-deriving on top of that would apply optical compensation
+ * twice, which is exactly the redrawing the brand direction rules out.
+ *
+ * So the artwork is read and hashed VERBATIM. No growth, no stroke
+ * substitution, no opacity remapping, no recolouring, no reorientation. If the
+ * icon needs to change, the artwork changes and this script is untouched.
+ *
+ * Two consequences worth knowing:
+ *
+ *   * The supplied file carries a <rect> background tile, where the derived
+ *     mark had none. The icon is therefore no longer transparent, by design —
+ *     that tile is the intended colour treatment. `omitBackground` below stays
+ *     on regardless, so the area OUTSIDE the tile is still genuinely empty.
+ *   * index.html's inline boot SVG is now decoupled from the favicon. It is
+ *     still read here (the managed <link> block lives in it), but its geometry
+ *     no longer determines the icon. Changing the boot loader no longer
+ *     silently changes the favicon, which was a real coupling: a loader tweak
+ *     would rehash every icon.
  */
-const WEIGHT = 2.4
-const LINK_RATIO = 0.6
+const ART = join(root, 'public', 'brand', 'cube', 'tesseract-cube-favicon.svg')
 
-/**
- * Lift the depth-shading floor, keeping the ordering.
- *
- * The mark fades far edges to carry the 4D projection — the splash runs from
- * about 0.30 to 0.88, which is exactly right at 96px. At 16px everything under
- * ~0.5 is gone, and what survives is the outer hexagon alone: a cube, not a
- * tesseract. The inner frame IS the mark, so losing it loses the brand.
- *
- * This compresses the range into 0.55–1.0 rather than flattening it to one
- * value. Near edges still read as nearer; the far ones merely stop vanishing.
- */
-const LO = 0.30
-const HI = 0.88
-const lift = (o) => {
-  const n = (Number(o) - LO) / (HI - LO)
-  return (0.55 + Math.max(0, Math.min(1, n)) * 0.45).toFixed(2)
+let svg
+try {
+  svg = readFileSync(ART, 'utf8')
+} catch {
+  throw new Error(
+    `canonical favicon artwork not found at ${ART}\n`
+    + 'Route A reads the supplied cube SVG directly. If the brand assets moved, '
+    + 'update ART — do not fall back to re-deriving from the boot mark.',
+  )
 }
-
-/** Scale about the centre of the 100x100 box, as `drawFrame` does for `fill`. */
-const grow = (v) => (50 + (Number(v) - 50) * FILL).toFixed(2)
-
-const lines = [...bootSvg.matchAll(/<line\b[^>]*\/>/g)].map(m => m[0])
-if (lines.length !== 32) {
-  throw new Error(`expected 32 edges in the mark, found ${lines.length}`)
-}
-
-const edges = lines.map(tag => {
-  const at = (name) => (tag.match(new RegExp(`${name}="([^"]+)"`)) || [])[1]
-  const isLink = Number(at('stroke-width')) < 2
-  return '<line '
-    + `x1="${grow(at('x1'))}" y1="${grow(at('y1'))}" `
-    + `x2="${grow(at('x2'))}" y2="${grow(at('y2'))}" `
-    + `stroke-width="${(isLink ? WEIGHT * LINK_RATIO : WEIGHT).toFixed(2)}" `
-    + `opacity="${lift(at('opacity'))}"/>`
-}).join('\n  ')
 
 /*
- * No `<rect>`, no `fill` on the root: the background is absent, not white.
- * `stroke-linecap`/`linejoin` match the splash so the joints are the same
- * shape at every size.
+ * Assert the artwork is what this script thinks it is. A silently empty or
+ * truncated file would otherwise rasterise to six blank PNGs and a valid-looking
+ * hash, and the guard downstream would confirm that the blanks match the blanks.
  */
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none"
-     stroke="#f59e0b" stroke-linecap="round" stroke-linejoin="round" role="img"
-     aria-label="Tesseract">
-  ${edges}
-</svg>
-`
+const artLines = (svg.match(/<line\b/g) || []).length
+if (!/^\s*<svg\b/.test(svg)) {
+  throw new Error(`${ART} does not begin with an <svg> element`)
+}
+if (!/viewBox="[^"]+"/.test(svg)) {
+  throw new Error(`${ART} has no viewBox; the rasteriser cannot scale it`)
+}
+if (artLines < 32) {
+  throw new Error(
+    `${ART} has only ${artLines} <line> elements. The supplied cube carries 86 `
+    + '(each edge drawn with its depth-shaded companion). Fewer than 32 means a '
+    + 'truncated or substituted file, not a design change.',
+  )
+}
 
 const hash = createHash('sha256').update(svg).digest('hex').slice(0, 8)
 
