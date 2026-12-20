@@ -49,6 +49,8 @@ const db = vi.hoisted(() => ({
   holdingsSource: 'manual_eod' as string,
   applyData: null as unknown,
   applyError: null as { message: string } | null,
+  /** Make the authoritative boundary refuse. */
+  executionError: null as { code?: string; message: string } | null,
   eventInsertThrows: false,
   tradeRow: { id: 'at-1' } as Record<string, unknown>,
   holdingRow: { id: 'h-1', shares: 11039 } as Record<string, unknown> | null,
@@ -76,6 +78,34 @@ vi.mock('../../supabase', () => ({
   supabase: {
     rpc: async (fn: string, args: Record<string, unknown>) => {
       db.rpc.push({ fn, args })
+      if (fn === 'portfolio_book_digest') return { data: 'digest-1', error: null }
+      if (fn === 'execute_decision_trade') {
+        if (db.executionError) return { data: null, error: db.executionError }
+        db.tradeRow = {
+          id: 'at-1',
+          sizing_input: args.p_sizing_input,
+          target_weight: args.p_approved_sizing_weight,
+          delta_shares: -100,
+          target_shares: 900,
+          price_at_acceptance: 250,
+          execution_status: 'complete',
+          reconciliation_status: 'matched',
+        }
+        return {
+          data: {
+            accepted_trade_id: 'at-1',
+            action: 'trim',
+            current_shares: 1000,
+            target_shares: 900,
+            delta_shares: -100,
+            price: 250,
+            price_basis: 'stored_close',
+            funding: 'cash_funded',
+            decision_status: args.p_decision_status,
+          },
+          error: null,
+        }
+      }
       if (db.applyError) return { data: null, error: db.applyError }
       return { data: db.applyData, error: null }
     },
@@ -209,6 +239,7 @@ beforeEach(() => {
   db.holdingsSource = 'manual_eod'
   db.applyData = APPLIED
   db.applyError = null
+  db.executionError = null
   db.eventInsertThrows = false
   db.tradeRow = { id: 'at-1' }
   db.holdingRow = { id: 'h-1', shares: 11039 }
@@ -465,54 +496,87 @@ describe('the analyst recommended +100bps and the PM decided +50bps', () => {
     trade_queue_item: { assets: { id: 'a-aapl' }, thesis_text: null, rationale: null },
   } as never
 
+  const executionArgs = () =>
+    db.rpc.find(r => r.fn === 'execute_decision_trade')!.args
+
   it('commits the PM amount, not the analyst amount', async () => {
-    db.applyData = NOT_APPLIED
     await acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
       sizingInput: '10.5',
       context: { actorId: 'u1' } as never,
     })
-    const insert = arg0(
-      db.calls.find(c => c.table === 'accepted_trades' && has(c.ops, 'insert'))!.ops,
-      'insert',
-    )
-    expect(insert?.sizing_input).toBe('10.5')
-    expect(insert?.sizing_input).not.toBe('11')
+    /*
+     * REWRITTEN 2026-12-19. This used to read the `accepted_trades` insert
+     * payload; the approval no longer inserts, it calls
+     * `execute_decision_trade`.
+     *
+     * The assertion matters MORE than it did, because the first version of
+     * that function sized from `decision_requests.sizing_weight` — the
+     * ANALYST's number — and ignored the PM's modification entirely. A PM
+     * who approved 10.5 against an analyst's 11 would have had 11 executed
+     * and been told nothing. This test is what caught it.
+     */
+    expect(executionArgs().p_sizing_input).toBe('10.5')
+    expect(executionArgs().p_sizing_input).not.toBe('11')
+    expect(executionArgs().p_approved_sizing_weight).not.toBeNull()
   })
 
   it('marks the decision as modified, so the difference survives', async () => {
-    db.applyData = NOT_APPLIED
     await acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
       sizingInput: '10.5',
       context: { actorId: 'u1' } as never,
     })
-    expect(drUpdates.calls[0][1].status).toBe('accepted_with_modification')
+    // Set inside the transaction now, not by a following round trip.
+    expect(executionArgs().p_decision_status).toBe('accepted_with_modification')
+    expect(drUpdates.calls).toHaveLength(0)
   })
 
-  it('keeps the PM decision even though execution could not occur', async () => {
-    // The whole point of the slice: a decision is not rolled back because
-    // the system could not execute it.
-    db.applyData = NOT_APPLIED
-    await acceptFromInboxToAcceptedTrade({
+  it('does NOT record a decision when the execution is refused', async () => {
+    /*
+     * DELIBERATE BEHAVIOUR CHANGE, recorded rather than quietly swapped.
+     *
+     * This test used to be "keeps the PM decision even though execution
+     * could not occur", and asserted that the request was marked
+     * `accepted_with_modification` with the trade left at `not_started`.
+     * That state cannot exist any more, and removing it is the point of the
+     * correction: the decision status, the trade and the position now commit
+     * in one transaction, so there is no longer an "accepted but not
+     * executed" condition for anything to observe.
+     *
+     * The honest replacement asserts the new invariant — a refused execution
+     * writes NOTHING and the recommendation stays approvable once the
+     * obstacle is cleared. The old guarantee it replaces (a decision is
+     * never lost because the system could not execute it) is preserved in
+     * substance: the PM is told what blocked it and can approve again,
+     * rather than being left with a decision record implying a position that
+     * does not exist.
+     */
+    db.executionError = {
+      code: '22023',
+      message:
+        'Cannot execute: portfolio p1 has no cash line and no declared funding '
+        + 'model, so it cannot be established whether a purchase is funded.',
+    }
+    await expect(acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
       sizingInput: '10.5',
       context: { actorId: 'u1' } as never,
-    })
-    expect(drUpdates.calls[0][1].status).toBe('accepted_with_modification')
-    expect(drUpdates.calls[0][1].acceptedTradeId).toBe('at-1')
-    // …and the execution is still honestly pending.
-    expect(outcomeUpdate()?.execution_status).toBe('not_started')
+    })).rejects.toThrow(/no cash line and no declared funding model/)
+
+    // Nothing was written anywhere.
+    expect(drUpdates.calls).toHaveLength(0)
+    expect(db.calls.filter(c => c.table === 'accepted_trades' && has(c.ops, 'insert'))).toHaveLength(0)
+    expect(db.rpc.filter(r => r.fn === 'apply_trade_to_holdings')).toHaveLength(0)
   })
 
   it('records plain acceptance when the PM takes the analyst number', async () => {
-    db.applyData = NOT_APPLIED
     await acceptFromInboxToAcceptedTrade({
       decisionRequest: request,
       sizingInput: '11',
       context: { actorId: 'u1' } as never,
     })
-    expect(drUpdates.calls[0][1].status).toBe('accepted')
+    expect(executionArgs().p_decision_status).toBe('accepted')
   })
 })
 

@@ -31,7 +31,7 @@
 BEGIN;
 
 DROP FUNCTION IF EXISTS public.execute_decision_trade(
-  uuid, numeric, numeric, text, numeric, text, uuid, text, text);
+  uuid, numeric, numeric, text, numeric, text, uuid, text, text, text, jsonb);
 
 DROP FUNCTION IF EXISTS public.portfolio_book_digest(uuid);
 

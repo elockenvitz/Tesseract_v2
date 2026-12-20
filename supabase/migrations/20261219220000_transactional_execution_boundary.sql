@@ -190,7 +190,37 @@ CREATE OR REPLACE FUNCTION public.execute_decision_trade(
   -- accepting a size they changed. That distinction is the audit trail for
   -- "who sized this", so it is carried through rather than flattened.
   p_decision_status        text    DEFAULT 'accepted',
-  p_decision_note          text    DEFAULT NULL
+  p_decision_note          text    DEFAULT NULL,
+  -- Rationale and preview provenance, carried through rather than written in a
+  -- follow-up round trip. These are the only caller-supplied values the
+  -- function stores without recomputing, and neither is a financial figure:
+  -- the note is the PM's (or analyst's) own words, and the spec records HOW
+  -- the preview was derived, which is evidence about the preview rather than
+  -- an instruction about the trade.
+  p_acceptance_note        text    DEFAULT NULL,
+  p_sizing_spec            jsonb   DEFAULT NULL,
+  /*
+   * ── THE PM'S APPROVED SIZE ───────────────────────────────────────────────
+   *
+   * The analyst proposes a size on the recommendation; the PM may change it
+   * at approval. That changed number is the DECISION INTENT, and it is the
+   * one thing in this contract the server cannot derive -- there is nowhere
+   * else it exists. The first draft of this function read
+   * `decision_requests.sizing_weight` unconditionally, which meant a PM who
+   * approved 10.5% against an analyst's 11% had 11% executed and was never
+   * told. Caught by a regression test asserting the committed amount.
+   *
+   * Passing it does NOT make the client authoritative over the arithmetic.
+   * It supplies the TARGET; price, NAV, current weight, share count,
+   * direction and notional are all still computed here. A target weight is
+   * an instruction a human gave, not a calculation a browser performed.
+   *
+   * Omitted, the decision's own sizing stands.
+   */
+  p_approved_sizing_weight numeric DEFAULT NULL,
+  p_approved_sizing_shares numeric DEFAULT NULL,
+  p_approved_sizing_mode   text    DEFAULT NULL,
+  p_sizing_input           text    DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -209,6 +239,10 @@ DECLARE
   v_cash_balance     numeric;
   v_funding          text;
   v_declared_funding text;
+  v_holdings_source  text;
+  v_sizing_mode      text;
+  v_sizing_shares    numeric;
+  v_sizing_weight    numeric;
   v_price            numeric;
   v_price_as_of      date;
   v_price_basis      text := 'stored_close';
@@ -417,8 +451,35 @@ BEGIN
    ORDER BY a.symbol
    LIMIT 1;
 
-  SELECT p.funding_model INTO v_declared_funding
+  SELECT p.funding_model, p.holdings_source::text
+    INTO v_declared_funding, v_holdings_source
     FROM public.portfolios p WHERE p.id = v_portfolio_id;
+
+  /*
+   * ── Assumed execution is only legitimate for a modelled book ───────────
+   *
+   * `holdings_source` says where a portfolio's positions come from.
+   * `manual_eod` and `paper` are modelled books: the pilot contract takes a
+   * PM's approval as sufficient cause to move them, which is what this
+   * function does. `live_feed` is not -- its positions arrive from an
+   * execution feed, and writing a position into one would assert a fill
+   * that no broker confirmed.
+   *
+   * The legacy path handled this by finalizing differently per source,
+   * leaving a live_feed trade at `not_started` for a trader. This function
+   * commits as `complete`, so it must REFUSE a live_feed book rather than
+   * quietly convert a hand-off into an assumed execution.
+   *
+   * All 40 production portfolios are `manual_eod` today, so nothing is
+   * blocked by this in practice. It is here because the alternative is a
+   * silent behaviour change waiting for the first live_feed portfolio.
+   */
+  IF v_holdings_source IS NOT NULL AND v_holdings_source NOT IN ('manual_eod', 'paper') THEN
+    RAISE EXCEPTION
+      'Cannot execute: portfolio % takes its positions from %, so a position cannot be assumed from an approval. The trade must be executed and reported by the trader, then imported.',
+      v_portfolio_id, v_holdings_source
+      USING ERRCODE = '55000';
+  END IF;
 
   IF v_cash_asset_id IS NOT NULL THEN
     v_funding := 'cash_funded';
@@ -432,11 +493,17 @@ BEGIN
   END IF;
 
   -- ── Target sizing, computed HERE and not taken from the client. ──────────
-  IF v_decision.sizing_mode = 'shares' AND v_decision.sizing_shares IS NOT NULL THEN
-    v_target_shares := trunc(v_decision.sizing_shares);
+  -- The PM's approved size wins over the analyst's stored one. See the
+  -- parameter comments: this is the decision, not a calculation.
+  v_sizing_mode   := coalesce(p_approved_sizing_mode, v_decision.sizing_mode);
+  v_sizing_shares := coalesce(p_approved_sizing_shares, v_decision.sizing_shares);
+  v_sizing_weight := coalesce(p_approved_sizing_weight, v_decision.sizing_weight);
+
+  IF v_sizing_mode = 'shares' AND v_sizing_shares IS NOT NULL THEN
+    v_target_shares := trunc(v_sizing_shares);
     v_target_weight := (v_target_shares * v_price) / v_nav * 100;
   ELSE
-    v_target_weight := v_decision.sizing_weight;
+    v_target_weight := v_sizing_weight;
     IF v_target_weight IS NULL THEN
       RAISE EXCEPTION 'Decision request % carries no sizing instruction.', p_decision_request_id
         USING ERRCODE = '22023';
@@ -550,13 +617,16 @@ BEGIN
     target_shares, delta_shares, notional_value, price_at_acceptance,
     price_basis, price_as_of, price_gated, source, decision_request_id,
     trade_queue_item_id, accepted_by, execution_status, execution_completed_at,
-    executed_by, reconciliation_status, is_active, corrects_accepted_trade_id
+    executed_by, reconciliation_status, is_active, corrects_accepted_trade_id,
+    acceptance_note, sizing_spec, created_by
   ) VALUES (
-    v_portfolio_id, v_asset_id, v_action, v_target_weight::text, v_target_weight,
+    v_portfolio_id, v_asset_id, v_action,
+    coalesce(p_sizing_input, v_target_weight::text), v_target_weight,
     v_target_weight - v_current_weight, v_target_shares, v_delta_shares,
     v_notional, v_price, v_price_basis, v_price_as_of, false, 'inbox',
     p_decision_request_id, v_decision.trade_queue_item_id, v_uid, 'complete',
-    now(), v_uid, 'matched', true, p_corrects_accepted_trade_id
+    now(), v_uid, 'matched', true, p_corrects_accepted_trade_id,
+    p_acceptance_note, p_sizing_spec, v_uid
   )
   RETURNING id INTO v_trade_id;
 
@@ -669,12 +739,12 @@ END
 $function$;
 
 -- A new function in this project is born anon-executable. It is not left so.
-REVOKE ALL ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text) FROM anon;
-GRANT EXECUTE ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text)
+REVOKE ALL ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text, text, jsonb, numeric, numeric, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text, text, jsonb, numeric, numeric, text, text) FROM anon;
+GRANT EXECUTE ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text, text, jsonb, numeric, numeric, text, text)
   TO authenticated, service_role;
 
-COMMENT ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text) IS
+COMMENT ON FUNCTION public.execute_decision_trade(uuid, numeric, numeric, text, numeric, text, uuid, text, text, text, jsonb, numeric, numeric, text, text) IS
   'The single governed door for committing a trade against a recommendation. '
   'SECURITY DEFINER because accepted_trades is closed to clients; the caller '
   'is derived from auth.uid() and the portfolio from the decision record, so '
@@ -697,12 +767,12 @@ BEGIN
   END IF;
 
   IF has_function_privilege('anon',
-       'public.execute_decision_trade(uuid,numeric,numeric,text,numeric,text,uuid,text,text)', 'EXECUTE') THEN
+       'public.execute_decision_trade(uuid,numeric,numeric,text,numeric,text,uuid,text,text,text,jsonb,numeric,numeric,text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'execute_decision_trade is anon-executable.';
   END IF;
 
   IF NOT has_function_privilege('authenticated',
-       'public.execute_decision_trade(uuid,numeric,numeric,text,numeric,text,uuid,text,text)', 'EXECUTE') THEN
+       'public.execute_decision_trade(uuid,numeric,numeric,text,numeric,text,uuid,text,text,text,jsonb,numeric,numeric,text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'authenticated cannot execute the one door it is meant to use.';
   END IF;
 

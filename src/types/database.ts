@@ -1071,60 +1071,6 @@ export interface Database {
     }
     Functions: {
       /**
-       * The transactional execution boundary (20261219220000).
-       *
-       * Declared here for the same reason as the three below: without an entry
-       * the call falls through to the untyped overload, which narrows the
-       * argument object to `undefined` and errors. Declaring it means a typo in
-       * a parameter name is caught at compile time instead of arriving as a
-       * runtime "function does not exist" during an approval.
-       *
-       * Note what is ABSENT from Args and cannot be supplied: portfolio_id,
-       * organization_id, asset_id, the share count, the price and the NAV. The
-       * server derives every one of them from the decision record. The numbers
-       * that ARE here (p_expected_price, p_expected_delta_shares, p_book_digest)
-       * are the preview's claim about what the PM saw, which the server checks
-       * and refuses on disagreement — they are evidence, not instructions.
-       */
-      execute_decision_trade: {
-        Args: {
-          p_decision_request_id: string
-          p_expected_price?: number | null
-          p_expected_delta_shares?: number | null
-          p_book_digest?: string | null
-          p_price_override?: number | null
-          p_price_override_reason?: string | null
-          p_corrects_accepted_trade_id?: string | null
-          p_decision_status?: string
-          p_decision_note?: string | null
-        }
-        /** The committed trade and the figures it was committed on. */
-        Returns: {
-          accepted_trade_id: string
-          action: string
-          current_shares: number
-          target_shares: number
-          delta_shares: number
-          price: number
-          price_basis: string
-          price_as_of: string | null
-          notional: number
-          current_weight: number
-          target_weight: number
-          weight_after: number
-          nav_before: number
-          nav_after: number
-          funding: string
-          decision_status: string
-          book_digest: string
-        }
-      }
-      portfolio_book_digest: {
-        Args: { p_portfolio_id: string }
-        /** null when the caller is outside the portfolio's organization. */
-        Returns: string | null
-      }
-      /**
        * Security Release B. These three replace call sites that used to write
        * `messages` and `audit_events` directly; `authenticated` no longer holds
        * the UPDATE / INSERT grants those needed.

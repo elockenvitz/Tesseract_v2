@@ -127,6 +127,7 @@ import {
   executeSimVariants,
   CorporateActionReviewRequiredError,
 } from '../lib/services/execute-sim-variants-service'
+import { refuseUnintegratedExecution } from '../lib/services/accepted-trade-service'
 import { parseSizingInput, toSizingSpec, type SizingSpec } from '../lib/trade-lab/sizing-parser'
 import { detectDirectionConflict, normalizeSizing } from '../lib/trade-lab/normalize-sizing'
 import { buildPairInfoByAsset } from '../lib/trade-lab/pair-info'
@@ -1582,6 +1583,18 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
        * note about timing.
        */
       const ideaCase = (idea.thesis_text || idea.rationale || '').trim()
+      /*
+       * Disabled pending integration with the authoritative execution
+       * boundary. This path commits through `createAcceptedTrade`, which
+       * inserts a trade and then separately moves holdings, so a failure
+       * between the two can leave a trade recorded with no position behind
+       * it. Containment already refuses it at the database; this names the
+       * capability so a PM is told what is unavailable and why.
+       *
+       * Building, editing and reviewing a simulation is untouched — that
+       * writes to `simulations`, not `accepted_trades`.
+       */
+      refuseUnintegratedExecution('executing simulation variants')
       const result = await executeSimVariants({
         variants: [variant],
         portfolioId: selectedPortfolioId,
@@ -1842,6 +1855,18 @@ export function SimulationPage({ simulationId: propSimulationId, tabId, onClose,
         return `${parts.join(' · ')} · ${mm}/${dd}/${yyyy}`
       })()
 
+      /*
+       * Disabled pending integration with the authoritative execution
+       * boundary. This path commits through `createAcceptedTrade`, which
+       * inserts a trade and then separately moves holdings, so a failure
+       * between the two can leave a trade recorded with no position behind
+       * it. Containment already refuses it at the database; this names the
+       * capability so a PM is told what is unavailable and why.
+       *
+       * Building, editing and reviewing a simulation is untouched — that
+       * writes to `simulations`, not `accepted_trades`.
+       */
+      refuseUnintegratedExecution('executing simulation variants')
       const result = await executeSimVariants({
         variants: variantsToExecute as any,
         portfolioId: selectedPortfolioId,

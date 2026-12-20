@@ -1,4 +1,13 @@
 import { supabase } from '../supabase'
+import { typedRpcClient } from '../supabase-typed'
+import {
+  ApproveExecuteError,
+  classifyExecutionRefusal,
+  duplicateExecutionMessage,
+  isDuplicateExecutionConflict,
+  isOpenTradeConflict,
+  openTradeConflictMessage,
+} from './approve-errors'
 
 /**
  * The client half of the transactional execution boundary.
@@ -24,6 +33,52 @@ import { supabase } from '../supabase'
  * against the old book is stale even though the traded line is untouched.
  */
 
+/**
+ * The two functions this module calls, declared so their arguments are
+ * actually checked.
+ *
+ * An RPC argument is matched by NAME server-side. A misspelled parameter does
+ * not fail loudly -- PostgREST reports "function does not exist" without
+ * saying which name was wrong, at runtime, mid-approval. Declaring the
+ * contract turns that into a compile error.
+ *
+ * Note what `Args` does NOT contain and therefore cannot be sent:
+ * portfolio_id, organization_id, asset_id, the share count, the price or the
+ * NAV. The server derives every one of them from the decision record. The
+ * numbers that ARE here -- p_expected_price, p_expected_delta_shares,
+ * p_book_digest -- are the preview's claim about what the PM saw, which the
+ * server checks and refuses on disagreement. They are evidence, not
+ * instructions.
+ */
+interface ExecutionRpcs {
+  execute_decision_trade: {
+    Args: {
+      p_decision_request_id: string
+      p_expected_price: number | null
+      p_expected_delta_shares: number | null
+      p_book_digest: string | null
+      p_price_override: number | null
+      p_price_override_reason: string | null
+      p_corrects_accepted_trade_id: string | null
+      p_decision_status: 'accepted' | 'accepted_with_modification'
+      p_decision_note: string | null
+      p_acceptance_note: string | null
+      p_sizing_spec: unknown
+      p_approved_sizing_weight: number | null
+      p_approved_sizing_shares: number | null
+      p_approved_sizing_mode: string | null
+      p_sizing_input: string | null
+    }
+    Returns: ExecutedTradeResult
+  }
+  portfolio_book_digest: {
+    Args: { p_portfolio_id: string }
+    Returns: string | null
+  }
+}
+
+const rpc = typedRpcClient<ExecutionRpcs>(supabase)
+
 export interface ExecuteDecisionTradeParams {
   decisionRequestId: string
   /** The price the PM saw. The server refuses if its own price differs. */
@@ -38,6 +93,35 @@ export interface ExecuteDecisionTradeParams {
   correctsAcceptedTradeId?: string | null
   priceOverride?: number | null
   priceOverrideReason?: string | null
+  /** The PM's rationale, committed with the decision rather than after it. */
+  decisionNote?: string | null
+  /**
+   * The rationale stored on the trade itself. Falls back through the PM's
+   * note, the analyst's "why now", and the idea's thesis — the existing
+   * behaviour, preserved, because 15 of 52 committed production trades have
+   * no note and all three sources were already in hand when that happened.
+   */
+  acceptanceNote?: string | null
+  /** How the preview derived its size. Provenance, not an instruction. */
+  sizingSpec?: unknown
+  /**
+   * Display-only, for the conflict messages. Not sent to the server.
+   * A PM told "SHOP already has an open trade in Growth" can act; one told
+   * "asset 26003bd1 already has an open trade" cannot.
+   */
+  symbol?: string | null
+  portfolioName?: string | null
+  /**
+   * The size the PM actually approved, which may differ from the analyst's.
+   * The TARGET is an instruction a human gave; everything derived from it —
+   * price, NAV, share count, direction, notional — is still computed by the
+   * boundary.
+   */
+  approvedSizingWeight?: number | null
+  approvedSizingShares?: number | null
+  approvedSizingMode?: string | null
+  /** The PM's raw input string, recorded on the trade as before. */
+  sizingInput?: string | null
 }
 
 export interface ExecutedTradeResult {
@@ -84,11 +168,11 @@ export class ExecutionRefusedError extends Error {
  * the commit then treats as "no digest supplied" rather than as a match.
  */
 export async function fetchBookDigest(portfolioId: string): Promise<string | null> {
-  const { data, error } = await supabase.rpc('portfolio_book_digest', {
+  const { data, error } = await rpc.rpc('portfolio_book_digest', {
     p_portfolio_id: portfolioId,
   })
   if (error) return null
-  return (data as string | null) ?? null
+  return data ?? null
 }
 
 /**
@@ -103,7 +187,7 @@ export async function fetchBookDigest(portfolioId: string): Promise<string | nul
 export async function executeDecisionTrade(
   params: ExecuteDecisionTradeParams,
 ): Promise<ExecutedTradeResult> {
-  const { data, error } = await supabase.rpc('execute_decision_trade', {
+  const { data, error } = await rpc.rpc('execute_decision_trade', {
     p_decision_request_id: params.decisionRequestId,
     p_expected_price: params.expectedPrice ?? null,
     p_expected_delta_shares: params.expectedDeltaShares ?? null,
@@ -112,33 +196,60 @@ export async function executeDecisionTrade(
     p_price_override_reason: params.priceOverrideReason ?? null,
     p_corrects_accepted_trade_id: params.correctsAcceptedTradeId ?? null,
     p_decision_status: params.modified ? 'accepted_with_modification' : 'accepted',
+    // Caught by the contract above on the first compile: this was omitted, so
+    // the PM's rationale would have been dropped from the committed decision
+    // with no error anywhere. That is the whole reason the contract exists.
+    p_decision_note: params.decisionNote ?? null,
+    p_acceptance_note: params.acceptanceNote ?? null,
+    p_sizing_spec: params.sizingSpec ?? null,
+    /*
+     * The PM's approved size. The decision record holds the ANALYST's size;
+     * if the PM changed it at approval, this is the only place the changed
+     * number exists, and without it the boundary would execute the analyst's
+     * amount and tell nobody.
+     */
+    p_approved_sizing_weight: params.approvedSizingWeight ?? null,
+    p_approved_sizing_shares: params.approvedSizingShares ?? null,
+    p_approved_sizing_mode: params.approvedSizingMode ?? null,
+    p_sizing_input: params.sizingInput ?? null,
   })
 
   if (error) {
     /*
-     * The server's refusals are written as sentences for a PM. Surface them
-     * verbatim rather than wrapping them in a generic failure message — the
-     * whole point of computing the refusal server-side is that it can say
-     * precisely which figure disagreed.
+     * ── Refusals reach the PM in product language, always ────────────────
      *
-     * The one exception is the duplicate-execution index, which surfaces as
-     * a raw Postgres constraint violation. Production has already shown what
-     * an unexplained "duplicate key value violates unique constraint" does to
-     * a PM mid-approval, so it is translated here.
+     * Two of these arrive as raw Postgres unique violations and must be
+     * translated. Production has already shown what an untranslated
+     * `duplicate key value violates unique constraint "idx_..."` does to a
+     * PM mid-approval, which is why `approve-errors` exists and why these
+     * reuse it rather than inventing a second vocabulary.
+     *
+     * Everything else the boundary refuses is already written as a sentence
+     * for a PM — it names which figure disagreed and what to do about it —
+     * so the message is surfaced VERBATIM. Rewriting it here would discard
+     * the one thing computing the refusal server-side buys: the server knows
+     * the actual numbers and the browser does not.
+     *
+     * The `kind` is attached either way, so a caller can branch on the
+     * category without matching on prose.
      */
-    if (
-      error.message?.includes('idx_accepted_trades_one_execution_per_decision')
-      || error.code === '23505'
-    ) {
-      throw new ExecutionRefusedError(
-        'This recommendation has already been executed. A trade already exists '
-        + 'against it, so approving again would book the position twice. If the '
-        + 'original trade was wrong, record a correction against it rather than '
-        + 'executing this recommendation a second time.',
-        error.code,
+    if (isDuplicateExecutionConflict(error)) {
+      throw new ApproveExecuteError('already_executed', duplicateExecutionMessage(params.symbol ?? null))
+    }
+    if (isOpenTradeConflict(error)) {
+      throw new ApproveExecuteError(
+        'open_trade_exists',
+        openTradeConflictMessage(params.symbol ?? null, params.portfolioName ?? null),
       )
     }
-    throw new ExecutionRefusedError(error.message, error.code)
+
+    const kind = classifyExecutionRefusal(error)
+    const message = error.message
+      ?? 'The execution was refused, but the reason did not reach the browser. '
+       + 'Reload the portfolio and check whether the trade was booked before '
+       + 'trying again.'
+    if (kind) throw new ApproveExecuteError(kind, message)
+    throw new ExecutionRefusedError(message, error.code)
   }
 
   if (!data) {
@@ -148,5 +259,5 @@ export async function executeDecisionTrade(
     )
   }
 
-  return data as ExecutedTradeResult
+  return data
 }
