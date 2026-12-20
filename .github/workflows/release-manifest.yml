@@ -89,6 +89,14 @@ on:
           - supabase/release/price-provenance-install-manifest.json
           - supabase/release/transactional-execution-manifest.json
           - supabase/release/anon-access-containment-manifest.json
+          # The six remaining migrations of the consolidated production release,
+          # added 2026-12-19. 20261214000000 is deliberately NOT in it: that one
+          # already has its own frozen, sha256-approved manifest above, and
+          # appending it here would invalidate that approval. The two must be
+          # released in that order -- 20261214030000's precondition asserts the
+          # helper 20261214000000 creates, so dispatching this manifest first is
+          # refused during classification, before any statement runs.
+          - supabase/release/list-isolation-and-trade-authority-manifest.json
       acknowledge_manifest_sha:
         description: >-
           Paste the sha256 of the CHOSEN manifest from the approval request.
@@ -181,6 +189,10 @@ jobs:
             supabase/release/price-provenance-install-manifest.json) ;;
             supabase/release/transactional-execution-manifest.json) ;;
             supabase/release/anon-access-containment-manifest.json) ;;
+            # Added to BOTH lists in the same change, 2026-12-19, which is the
+            # whole point of the note above: the two previous additions were
+            # made to the options only and were then refused by this step.
+            supabase/release/list-isolation-and-trade-authority-manifest.json) ;;
             *)
               echo "::error::manifest '$IN_MANIFEST' is not on the approved allowlist. Refusing."
               echo "::error::If this manifest is on the dispatch choice list, the two"
