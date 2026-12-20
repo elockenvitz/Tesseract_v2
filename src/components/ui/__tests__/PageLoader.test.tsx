@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, act } from '@testing-library/react'
 
-import { PageLoader, DELAY_MS, MIN_VISIBLE_MS, LOADER_ANCHOR } from '../PageLoader'
+// MIN_VISIBLE_MS is deliberately NOT imported: the 450ms hold it named was
+// removed, the constant is retained at 0 only so an older import still resolves,
+// and importing it unused is a typecheck error.
+import { PageLoader, DELAY_MS, LOADER_ANCHOR } from '../PageLoader'
 
 /**
  * The thresholds are the whole reason this component exists, so they are what
