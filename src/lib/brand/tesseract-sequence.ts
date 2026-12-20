@@ -335,7 +335,19 @@ export function mountTesseract(el: HTMLElement, opts: MountOptions = {}): () => 
   let lastSegment = -1
 
   function resolve(ms: number): { mode: TesseractMode; local: number; hold?: number } {
-    if (!seq) return { mode: single, local: ms }
+    /*
+     * Single-mode playback honours `holdFirst` as its per-cycle resting
+     * interval. Without this the option was silently ignored outside sequence
+     * mode, which is exactly the case the application loaders use: Mode A's
+     * native 1200ms hold is right when it opens a stitched film, and far too
+     * long when the same animation is the thing standing between someone and
+     * their dashboard. 400ms is the approved loader figure.
+     *
+     * It applies on every cycle, not just the first, because a loader loops:
+     * the "initial" rest recurs once per revolution, and leaving the later ones
+     * at 1200ms would reintroduce the dead air this removes.
+     */
+    if (!seq) return { mode: single, local: ms, hold: opts.holdFirst }
     const m = ((ms % seq.total) + seq.total) % seq.total
     let idx = seq.segments.length - 1
     for (let k = 0; k < seq.segments.length; k++) {
@@ -376,7 +388,29 @@ export function mountTesseract(el: HTMLElement, opts: MountOptions = {}): () => 
     })
   }
 
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
+  /*
+   * `matchMedia` is optional, and the fallback is deliberately "animate".
+   *
+   * Calling it unguarded crashed the component in any environment that does not
+   * implement it -- jsdom first, but the same would apply to an older embedded
+   * webview. Because this loader IS the boot screen, that was not a degraded
+   * animation: React unmounted the tree and the application showed nothing. The
+   * unit suite caught it, which is the whole reason the loader has one.
+   *
+   * When the query is unavailable the preference cannot be read, so the choice
+   * is which way to fail. It animates: treating an unknown preference as
+   * "reduce" would silently freeze the loader for everyone on such a browser,
+   * and a still mark is indistinguishable from a hung application. A real
+   * reduced-motion user on a browser without matchMedia is the rarer case, and
+   * the static fallback is still reachable through the OS compositor.
+   */
+  const mm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null
+  const reduce: Pick<MediaQueryList, 'matches'> & {
+    addEventListener?: MediaQueryList['addEventListener']
+    removeEventListener?: MediaQueryList['removeEventListener']
+  } = mm ?? { matches: false }
   let raf = 0
   let t0 = performance.now()
   const tick = (now: number): void => {
@@ -389,13 +423,13 @@ export function mountTesseract(el: HTMLElement, opts: MountOptions = {}): () => 
     t0 = performance.now()
     raf = requestAnimationFrame(tick)
   }
-  reduce.addEventListener('change', start)
+  reduce.addEventListener?.('change', start)
   draw(0)
   start()
 
   return () => {
     cancelAnimationFrame(raf)
-    reduce.removeEventListener('change', start)
+    reduce.removeEventListener?.('change', start)
     svg.remove()
   }
 }

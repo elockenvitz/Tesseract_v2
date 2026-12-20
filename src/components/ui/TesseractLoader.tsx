@@ -1,4 +1,4 @@
-import { TesseractMark } from './TesseractMark'
+import { TesseractMotion, LOADER_HOLD_MS } from './TesseractMotion'
 
 /**
  * The branded loading state: the Tesseract turning through itself.
@@ -27,8 +27,28 @@ interface TesseractLoaderProps {
   compact?: boolean
 }
 
-/** One loop. Three beats — invert, turn, invert — so ~1.8s per inversion. */
-const PERIOD_MS = 4500
+/*
+ * ── 2026-12-20: Mode A, the approved application loading animation ──
+ *
+ * This drew `TesseractMark` on a 4500ms three-beat loop. It now plays Mode A
+ * ("depth tumble") through the shared engine in `lib/brand/tesseract-sequence`,
+ * which is the same code that drew the approved review preview and which takes
+ * its VERTICES and EDGES from `lib/brand/tesseract-geometry`. One animation
+ * system, one geometry.
+ *
+ * `TesseractMark` is NOT retired: it remains the static logo mark used by
+ * `TesseractLogo` in the header, nav drawer, auth layout and landing page. This
+ * change is scoped to the LOADING state.
+ *
+ * The resting interval is 400ms rather than Mode A's native 1200ms. 1200ms is
+ * right when the mode opens the stitched marketing sequence and too long when
+ * the animation is what stands between someone and their dashboard.
+ *
+ * Nothing here gates rendering. The loader is shown while data is in flight and
+ * is unmounted the moment its caller has what it needs, mid-animation if that
+ * is when it happens — there is no minimum display time and no "wait for the
+ * animation to finish" anywhere in this file or in the engine.
+ */
 
 export function TesseractLoader({
   size = 80,
@@ -39,7 +59,7 @@ export function TesseractLoader({
 }: TesseractLoaderProps) {
   return (
     <div className={`flex flex-col items-center justify-center ${className}`} data-testid="tesseract-loader">
-      <TesseractMark size={size} periodMs={PERIOD_MS} animate />
+      <TesseractMotion mode="tumble" size={size} holdMs={LOADER_HOLD_MS} />
 
       {showText && (
         <p className={compact

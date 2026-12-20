@@ -94,7 +94,13 @@ describe('it announces itself without interrupting', () => {
     vi.useFakeTimers()
     const { container } = render(<PageLoader loading />)
     tick(DELAY_MS + 10)
-    expect(container.querySelector('[data-testid="tesseract-mark"]')).toBeTruthy()
+    const motion = container.querySelector('[data-testid="tesseract-motion"]')
+    expect(motion).toBeTruthy()
+    // "labels itself" is the point of this test, so assert the label rather than
+    // only the element: the engine puts role/aria-label on the <svg> it mounts.
+    const svg = motion!.querySelector('svg')!
+    expect(svg.getAttribute('role')).toBe('img')
+    expect(svg.getAttribute('aria-label')).toBeTruthy()
     vi.useRealTimers()
   })
 })
@@ -107,8 +113,20 @@ describe('one figure across the whole cold start', () => {
     vi.useFakeTimers()
     const { container } = render(<PageLoader loading />)
     tick(DELAY_MS + 10)
-    const svg = container.querySelector('[data-testid="tesseract-mark"]')!
-    expect(svg.getAttribute('width')).toBe('96')
+    // 2026-12-20: Mode A replaced the resting mark here. The handover invariant
+    // is UNCHANGED and is the reason this test exists -- the splash and React's
+    // first frame must occupy the same box in the same coordinate space, or the
+    // mount reads as a second loading screen instead of a continuation.
+    //
+    // The 96px box moved to the host element and the coordinate space stayed on
+    // the <svg>, so both halves are still asserted, just one level apart. The
+    // engine's resting frame is drawn from the same VERTICES/EDGES the splash
+    // uses, and Mode A opens on that resting frame, so the first thing React
+    // paints is what the splash was already showing.
+    const host = container.querySelector('[data-testid="tesseract-motion"]') as HTMLElement
+    expect(host.style.width).toBe('96px')
+    expect(host.style.height).toBe('96px')
+    const svg = host.querySelector('svg')!
     expect(svg.getAttribute('viewBox')).toBe('0 0 100 100')
     vi.useRealTimers()
   })
