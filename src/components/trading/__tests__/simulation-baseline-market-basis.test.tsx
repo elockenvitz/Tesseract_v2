@@ -66,18 +66,53 @@ interface InsertedSimulation {
   baseline_total_value: number
 }
 const state = vi.hoisted(() => ({
-  /** Payload captured at the `simulations` insert. */
-  inserted: null as { baseline_holdings: { symbol: string; shares: number; price: number;
-    value: number; weight: number }[]; baseline_total_value: number } | null,
+  /*
+   * Payload captured at the `simulations` insert.
+   *
+   * Typed as the untyped thing it actually is. The mock's `insert` receives an
+   * arbitrary `Record<string, unknown>` from the component -- it has no
+   * knowledge of the shape -- so declaring the precise shape HERE was a lie
+   * that cost a TS2739 at the assignment, and the narrowing it was meant to
+   * provide already lives in `captured()` one function below.
+   *
+   * Nothing is weakened by this: every assertion reads through `captured()`,
+   * which still asserts the precise `InsertedSimulation` shape, and the two
+   * tests that only check "did anything get inserted" compare against null.
+   */
+  inserted: null as Record<string, unknown> | null,
   /** Closes the mocked market-data reader returns. */
   closes: new Map<string, { close: number; date: string }>(),
   holdings: [] as Record<string, unknown>[],
 }))
 
-/** Narrow once, so each test reads the payload without repeating the guard. */
+/*
+ * Narrow once, so each test reads the payload without repeating the guard.
+ *
+ * This CHECKS rather than casts. `state.inserted` is whatever the component
+ * handed the mocked `insert`, so a cast would assert the shape instead of
+ * establishing it — and would hide the one failure that matters most here: a
+ * simulation persisted with no baseline at all, or with the baseline under a
+ * different key. That failure would otherwise surface as `undefined` deep in an
+ * expectation, reading like a wrong number rather than a missing field.
+ */
 function captured(): InsertedSimulation {
-  if (!state.inserted) throw new Error('no simulation was inserted')
-  return state.inserted as InsertedSimulation
+  const row = state.inserted
+  if (!row) throw new Error('no simulation was inserted')
+  if (!Array.isArray(row.baseline_holdings)) {
+    throw new Error(
+      `the inserted simulation has no baseline_holdings array (got ${typeof row.baseline_holdings}). `
+      + `Keys present: ${Object.keys(row).join(', ')}`,
+    )
+  }
+  if (typeof row.baseline_total_value !== 'number') {
+    throw new Error(
+      `the inserted simulation has no numeric baseline_total_value (got ${typeof row.baseline_total_value})`,
+    )
+  }
+  return {
+    baseline_holdings: row.baseline_holdings as InsertedBaselineRow[],
+    baseline_total_value: row.baseline_total_value,
+  }
 }
 
 vi.mock('../../../lib/market-data/latest-closes', () => ({
