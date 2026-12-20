@@ -134,6 +134,12 @@ jobs:
       # succeeded, a human approved the production gate, and the job then refused.
       # This fails CI on that drift instead, before anyone spends an approval.
       - run: npm run guard:release-allowlist
+      # Validates the release CONTRACT for every approved manifest -- structure,
+      # identity anchors, SQL file presence and checksums, rollback artifacts.
+      # No --db here, so pre_sql/verify_sql are not parsed: CI has no database to
+      # parse them against, and inventing one would make the check lie. The SQL
+      # parse runs locally against an isolated database before a dispatch.
+      - run: npm run guard:release-contract
 
   test:
     name: Unit tests

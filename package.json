@@ -75,6 +75,7 @@
     "guard:social-preview": "node scripts/guard-social-preview.mjs",
     "guard:favicon": "node scripts/guard-favicon.mjs",
     "guard:release-allowlist": "node scripts/guard-release-allowlist.mjs",
+    "guard:release-contract": "node scripts/release/acceptance-check.mjs",
     "guard:selftest": "node scripts/guard-selftest.mjs",
     "guard:layout": "vite build --config vite.gallery.config.ts && playwright test --project=phone",
     "test": "vitest",

@@ -145,7 +145,11 @@
     "instead re-freezes the 52 contaminated trades, which is how containment's",
     "written promise gets broken a second time."
   ],
-  "known_applied_anchors": [],
+  "known_applied_anchors": [
+    "20260203004535",
+    "20260203004619",
+    "20261116020000"
+  ],
   "migrations": [
     {
       "version": "20261219200000",

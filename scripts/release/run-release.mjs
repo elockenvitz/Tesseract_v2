@@ -204,6 +204,47 @@ log(`checksums: all ${entries.length} files match the frozen manifest`)
 /* ── 3. Identity. Which database is this, really? ────────────────────────── */
 
 const anchors = manifest.known_applied_anchors
+
+/*
+ * ── 2026-12-20: refuse an empty anchor list instead of emitting broken SQL ──
+ *
+ * `known_applied_anchors` IS the identity check. It is the only thing in this
+ * runner that establishes which database it is connected to -- the connection
+ * string is supplied by the caller, so without the anchors a correctly-formed
+ * release would apply to whatever host the environment happened to name.
+ *
+ * Two manifests were frozen with `[]`. The old code joined that to the empty
+ * string and asked `... where version in ()`, which PostgreSQL rejects as a
+ * syntax error. Production refused the release, which was the right outcome
+ * reached for the wrong reason: the message read as a bug in the runner rather
+ * than as "this manifest has no identity contract", and it was found during an
+ * apply operation after a human had approved the gate.
+ *
+ * Failing closed here is deliberate, and so is NOT papering over it by skipping
+ * the query when the list is empty. That would have turned a loud crash into a
+ * silent omission of the check -- the release would then apply with no identity
+ * verification at all, which is strictly worse than refusing.
+ *
+ * An empty array is therefore an invalid manifest, not a manifest that opts out.
+ */
+if (!Array.isArray(anchors)) {
+  fail('manifest has no known_applied_anchors array. This field is the database '
+    + 'identity check; a manifest without it cannot be verified against a target.')
+}
+if (anchors.length === 0) {
+  fail('manifest declares an EMPTY known_applied_anchors list.\n'
+    + '  This field is the only check that establishes which database the runner is\n'
+    + '  connected to, so an empty list means the release has no identity contract.\n'
+    + '  Refusing rather than applying unverified, and refusing rather than skipping\n'
+    + '  the check -- skipping it would be a silent loss of the control.\n'
+    + '  Add the anchors this release expects to find already applied, then re-freeze\n'
+    + '  the manifest and re-authorize its checksum.')
+}
+for (const a of anchors) {
+  if (!/^\d{14}$/.test(String(a))) {
+    fail(`known_applied_anchors contains a value that is not a 14-digit version: ${a}`)
+  }
+}
 const anchorList = anchors.map(a => `'${a}'`).join(',')
 const anchorsFound = Number(sql(
   `select count(*) from supabase_migrations.schema_migrations where version in (${anchorList})`))

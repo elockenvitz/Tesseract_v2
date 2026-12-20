@@ -145,7 +145,11 @@
     "  Read its header first: running it REINSTATES the defect, and it",
     "  deliberately does not drop the columns."
   ],
-  "known_applied_anchors": [],
+  "known_applied_anchors": [
+    "20260203004535",
+    "20260203004619",
+    "20261116020000"
+  ],
   "migrations": [
     {
       "version": "20261220150000",
