@@ -164,8 +164,25 @@ jobs:
             supabase/release/coverage-admin-remediation-manifest.json) ;;
             supabase/release/assets-write-surface-manifest.json) ;;
             supabase/release/execution-containment-manifest.json) ;;
+            # THE PERMANENT EXECUTION HOTFIX, added to this allowlist 2026-12-20.
+            #
+            # These two were added to the `options:` choice list above when they
+            # were frozen, and NOT here. The dispatch succeeded, the production
+            # gate was approved, and the job then refused at this step -- which is
+            # the allowlist doing exactly its job, since from its point of view an
+            # unlisted manifest is an operator aiming the runner at an arbitrary
+            # file. The defect was the omission, not the refusal.
+            #
+            # Two lists govern one decision, so adding to one and not the other is
+            # a standing hazard. `npm run guard:release-allowlist` now fails when
+            # they disagree; it is the reason this comment does not need to ask
+            # anyone to remember.
+            supabase/release/price-provenance-install-manifest.json) ;;
+            supabase/release/transactional-execution-manifest.json) ;;
             *)
               echo "::error::manifest '$IN_MANIFEST' is not on the approved allowlist. Refusing."
+              echo "::error::If this manifest is on the dispatch choice list, the two"
+              echo "::error::allowlists have drifted. Run npm run guard:release-allowlist."
               exit 1 ;;
           esac
 

@@ -128,6 +128,12 @@ jobs:
       # The browser tab. Decodes the icons' alpha channel, because "transparent"
       # is invisible in a file listing and the previous icon was a black plate.
       - run: npm run guard:favicon
+      # Added 2026-12-20. The release workflow carries two manifest allowlists --
+      # the dispatch choice list and the runtime case/esac block -- and on
+      # 2026-12-20 a manifest was in the first and not the second. The dispatch
+      # succeeded, a human approved the production gate, and the job then refused.
+      # This fails CI on that drift instead, before anyone spends an approval.
+      - run: npm run guard:release-allowlist
 
   test:
     name: Unit tests
