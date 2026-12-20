@@ -276,32 +276,111 @@ describe('a fresh, well-formed capture with no findings', () => {
   })
 })
 
-describe('a fresh capture carrying the REAL production findings', () => {
+describe('a fresh capture carrying a GENUINE unresolved finding', () => {
   /*
-   * The cases above deliberately removed the production findings so that
-   * freshness could be tested on its own. These put them back, so nothing
-   * here can be mistaken for "the findings are resolved". They are not:
-   * the guard fails on the live capture, and that is the correct verdict.
+   * The cases above deliberately removed the findings so that freshness could
+   * be tested on its own. These put a finding back, so nothing above can be
+   * mistaken for "a green freshness suite means a clean security posture".
+   *
+   * ── 2026-12-20: why these stopped reading the live capture ───────────────
+   *
+   * They used to assert against the REAL inventory, on the reasoning that the
+   * production findings were the most honest fixture available. Then anonymous
+   * access containment (20261220210000) revoked anon's grants on
+   * `team_access_requests` and three sibling tables, and all three cases broke:
+   * the capture no longer carried an unresolved finding, so the suite that
+   * proved "the guard fails on a dirty posture" started failing because the
+   * posture had been cleaned.
+   *
+   * That is the same dependency the freshness cases were corrected for, pointing
+   * the other way: a test must not rest on what production happens to contain on
+   * the day it runs, in EITHER direction. So the finding is now injected --
+   * one wholly-open policy on an anon-writable table, built from the clean base
+   * -- which keeps the assertions deterministic and keeps them about the guard's
+   * detection rather than about the live posture.
+   *
+   * The live posture is asserted separately below, from the capture's own grant
+   * data, so the fact that anon was contained stays visible and checked rather
+   * than becoming an invisible reason these fixtures changed.
    */
-  it('FAILS -- a green freshness suite is not a clean security posture', () => {
-    const p = fixture('fresh-real', inv => { inv.captured_at = capturedAt(0) })
-    expect(runGuard(p).status).toBe(EXIT.FAIL)
+  const dirty = (name) => cleanFixture(name, inv => {
+    inv.captured_at = capturedAt(0)
+    const t = inv.tables.find(x => x.name === 'team_access_requests')
+    // Grant anon the write back IN THE FIXTURE ONLY, so the finding is
+    // anon-reachable and therefore reported at its highest severity.
+    t.anon = 'DELETE,INSERT,SELECT,UPDATE'
+    t.rls = true
+    inv.policies.push({
+      table: 'team_access_requests',
+      name: 'INJECTED wide open policy',
+      cmd: 'ALL',
+      roles: 'public',
+      permissive: 'PERMISSIVE',
+      unconditional: true,
+      qual_class: 'OPEN', check_class: 'OPEN',
+      qual_branches: 1, qual_open: 1, qual_open_self: 1,
+      check_branches: 1, check_open: 1, check_open_self: 1,
+    })
   })
 
-  it('names team_access_requests, which anon can still write', () => {
-    const p = fixture('fresh-real-tar', inv => { inv.captured_at = capturedAt(0) })
-    const { out } = runGuard(p, ['--json'])
+  it('FAILS -- a green freshness suite is not a clean security posture', () => {
+    expect(runGuard(dirty('fresh-dirty')).status).toBe(EXIT.FAIL)
+  })
+
+  it('names the table the injected policy exposes, at anon severity', () => {
+    const { out } = runGuard(dirty('fresh-dirty-tar'), ['--json'])
     const fresh = JSON.parse(out.slice(out.indexOf('{'))).fresh
     expect(fresh.filter(f => f.table === 'team_access_requests').length).toBeGreaterThan(0)
-    expect(fresh.some(f => f.severity === 'SEV1_ANON_WHOLLY_OPEN')).toBe(true)
+    expect(fresh.some(f => String(f.severity).startsWith('SEV1_ANON'))).toBe(true)
   })
 
   it('reports every new finding as unresolved, not as an exception', () => {
-    const p = fixture('fresh-real-known', inv => { inv.captured_at = capturedAt(0) })
-    const { out } = runGuard(p, ['--json'])
+    const { out } = runGuard(dirty('fresh-dirty-known'), ['--json'])
     const fresh = JSON.parse(out.slice(out.indexOf('{'))).fresh
     expect(fresh.length).toBeGreaterThan(0)
     expect(fresh.every(f => f.known === false)).toBe(true)
+  })
+})
+
+describe('the LIVE capture, asserted from its own grant data', () => {
+  /*
+   * Not a verdict check. These read the committed inventory directly, so the
+   * production posture the fixtures above no longer depend on is still
+   * observed -- and so a silent regression (anon's grants coming back) fails
+   * here rather than quietly re-arming the fixtures.
+   */
+  const CONTAINED = [
+    'asset_lists', 'asset_list_items', 'asset_list_collaborations', 'team_access_requests',
+  ]
+
+  it('shows anon holding NO privilege on the four contained tables', () => {
+    for (const name of CONTAINED) {
+      const t = base.tables.find(x => x.name === name)
+      expect(t, `${name} missing from the capture`).toBeDefined()
+      expect(String(t.anon ?? ''), `anon still holds a grant on ${name}`).toBe('')
+    }
+  })
+
+  it('shows authenticated RETAINING its access on all four', () => {
+    // Containment that also broke the legitimate path would be a worse outcome
+    // than the exposure it closed.
+    for (const name of CONTAINED) {
+      const t = base.tables.find(x => x.name === name)
+      for (const verb of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+        expect(String(t.auth ?? ''), `${name} lost authenticated ${verb}`).toContain(verb)
+      }
+    }
+  })
+
+  it('carries the reviewed-helper fingerprints a recognition depends on', () => {
+    // Without these the guard refuses every per-finding recognition, so their
+    // absence must be caught here rather than showing up as four new findings.
+    expect(base.reviewed_helpers, 'capture has no reviewed_helpers map').toBeDefined()
+    expect(Object.keys(base.reviewed_helpers).length).toBeGreaterThan(0)
+    for (const [sig, fp] of Object.entries(base.reviewed_helpers)) {
+      expect(fp, `${sig} is not resolvable in the database`).not.toBe('MISSING')
+      expect(String(fp)).toMatch(/^[0-9a-f]{32}$/)
+    }
   })
 })
 
