@@ -43,10 +43,56 @@ const DAY_MS = 86_400_000
 
 let dir
 let base
+let clean
+let removedForClean
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), 'policy-inventory-'))
   base = JSON.parse(readFileSync(COMMITTED, 'utf8'))
+
+  /*
+   * ── 2026-12-20: the freshness cases need a findings-FREE base ────────────
+   *
+   * The comment above says each case starts from the committed capture
+   * "whose verdict is known to be 0 new findings". That stopped being true
+   * when the capture was refreshed from production on 2026-12-20: the real
+   * inventory now carries four findings that are not in KNOWN_UNRESOLVED
+   * (two policies on team_access_requests, plus user_profile_extended_select_admin).
+   *
+   * That broke four tests, and the breakage was correct -- the guard really
+   * does fail on that capture. But it meant "a fresh capture PASSES" was
+   * quietly asserting "production has no new policy findings", which is a
+   * different claim and not this file's job. A test for freshness semantics
+   * must not change colour because production's security posture changed.
+   *
+   * So the freshness cases now run against `clean`: the same capture with
+   * exactly the finding-producing policies removed. The removal list is not
+   * hardcoded -- it is read from the guard's OWN --json output, so it tracks
+   * the capture instead of drifting from it.
+   *
+   * The detection cases keep using `base`, and a new case asserts the real
+   * capture FAILS and names the real findings. Removing a policy here does
+   * not suppress anything: the guard is untouched, KNOWN_UNRESOLVED is
+   * untouched, and the production findings are asserted directly below.
+   */
+  const probePath = join(dir, 'probe-fresh.json')
+  const probe = JSON.parse(JSON.stringify(base))
+  probe.captured_at = new Date().toISOString()
+  writeFileSync(probePath, JSON.stringify(probe), 'utf8')
+  const probeRun = runGuard(probePath, ['--json'])
+  const payload = JSON.parse(probeRun.out.slice(probeRun.out.indexOf('{')))
+
+  removedForClean = payload.fresh.map(f => `${f.table}\u0000${f.policy}`)
+  const drop = new Set(removedForClean)
+  clean = JSON.parse(JSON.stringify(base))
+  // The inventory keys a policy as { table, name }; the guard reports it as
+  // { table, policy }. Matching on the wrong field removes nothing and leaves
+  // the "clean" base identical to the real one, so the construction is
+  // asserted in its own test below rather than assumed.
+  clean.policies = clean.policies.filter(p => !drop.has(`${p.table}\u0000${p.name}`))
+  if (clean.policies.length === base.policies.length && removedForClean.length > 0) {
+    throw new Error('findings-free base removed nothing -- the policy key fields changed')
+  }
 })
 
 afterAll(() => {
@@ -56,6 +102,19 @@ afterAll(() => {
 /** Write a variant of the committed capture and return its path. */
 function fixture(name, mutate) {
   const copy = JSON.parse(JSON.stringify(base))
+  mutate(copy)
+  const p = join(dir, `${name}.json`)
+  writeFileSync(p, JSON.stringify(copy), 'utf8')
+  return p
+}
+
+/*
+ * Same, but from the findings-free variant. Use this wherever the case is
+ * about freshness, schema or shape -- anything whose verdict must not depend
+ * on production's current security posture.
+ */
+function cleanFixture(name, mutate) {
+  const copy = JSON.parse(JSON.stringify(clean))
   mutate(copy)
   const p = join(dir, `${name}.json`)
   writeFileSync(p, JSON.stringify(copy), 'utf8')
@@ -170,7 +229,7 @@ describe('a capture whose schema the detectors cannot read', () => {
 
 describe('a capture that is merely old', () => {
   it('is UNVERIFIED when nothing new is found', () => {
-    const p = fixture('stale', inv => { inv.captured_at = capturedAt(40) })
+    const p = cleanFixture('stale', inv => { inv.captured_at = capturedAt(40) })
     const { status, out } = runGuard(p)
     expect(status).toBe(EXIT.UNVERIFIED)
     expect(out).toMatch(/not a pass/)
@@ -189,23 +248,60 @@ describe('a capture that is merely old', () => {
   })
 })
 
-describe('a fresh, well-formed capture', () => {
+describe('a fresh, well-formed capture with no findings', () => {
+  it('the findings-free base really is findings-free', () => {
+    // Guards the construction itself. If the removal stopped working, every
+    // case below would pass or fail for the wrong reason.
+    const p = cleanFixture('clean-probe', inv => { inv.captured_at = capturedAt(0) })
+    const { out } = runGuard(p, ['--json'])
+    expect(JSON.parse(out.slice(out.indexOf('{'))).fresh).toEqual([])
+  })
+
   it('PASSES', () => {
-    const p = fixture('fresh', inv => { inv.captured_at = capturedAt(0) })
+    const p = cleanFixture('fresh', inv => { inv.captured_at = capturedAt(0) })
     expect(runGuard(p).status).toBe(EXIT.PASS)
   })
 
   it('says in the same breath that it proved nothing about effective authorization', () => {
-    const p = fixture('fresh-static-only', inv => { inv.captured_at = capturedAt(0) })
+    const p = cleanFixture('fresh-static-only', inv => { inv.captured_at = capturedAt(0) })
     expect(runGuard(p).out).toMatch(/STATIC ONLY/)
   })
 
   it('FAILS on a finding that is not in KNOWN_UNRESOLVED', () => {
-    const p = fixture('fresh-with-finding', inv => {
+    const p = cleanFixture('fresh-with-finding', inv => {
       inv.captured_at = capturedAt(0)
       renameToUnknownTable(inv)
     })
     expect(runGuard(p).status).toBe(EXIT.FAIL)
+  })
+})
+
+describe('a fresh capture carrying the REAL production findings', () => {
+  /*
+   * The cases above deliberately removed the production findings so that
+   * freshness could be tested on its own. These put them back, so nothing
+   * here can be mistaken for "the findings are resolved". They are not:
+   * the guard fails on the live capture, and that is the correct verdict.
+   */
+  it('FAILS -- a green freshness suite is not a clean security posture', () => {
+    const p = fixture('fresh-real', inv => { inv.captured_at = capturedAt(0) })
+    expect(runGuard(p).status).toBe(EXIT.FAIL)
+  })
+
+  it('names team_access_requests, which anon can still write', () => {
+    const p = fixture('fresh-real-tar', inv => { inv.captured_at = capturedAt(0) })
+    const { out } = runGuard(p, ['--json'])
+    const fresh = JSON.parse(out.slice(out.indexOf('{'))).fresh
+    expect(fresh.filter(f => f.table === 'team_access_requests').length).toBeGreaterThan(0)
+    expect(fresh.some(f => f.severity === 'SEV1_ANON_WHOLLY_OPEN')).toBe(true)
+  })
+
+  it('reports every new finding as unresolved, not as an exception', () => {
+    const p = fixture('fresh-real-known', inv => { inv.captured_at = capturedAt(0) })
+    const { out } = runGuard(p, ['--json'])
+    const fresh = JSON.parse(out.slice(out.indexOf('{'))).fresh
+    expect(fresh.length).toBeGreaterThan(0)
+    expect(fresh.every(f => f.known === false)).toBe(true)
   })
 })
 
@@ -246,7 +342,7 @@ describe('an inventory that is not usable as one', () => {
 
   it('is BROKEN when captured_at is missing entirely', () => {
     // No timestamp means the age is unknown, which cannot be treated as new.
-    const p = fixture('no-timestamp', inv => { delete inv.captured_at })
+    const p = cleanFixture('no-timestamp', inv => { delete inv.captured_at })
     expect(runGuard(p).status).toBe(EXIT.UNVERIFIED)
   })
 })
