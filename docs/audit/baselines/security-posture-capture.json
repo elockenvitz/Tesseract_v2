@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-10T03:48:40.918Z",
+  "captured_at": "2026-12-20T17:48:07.647Z",
   "project_ref": "wfcebeagznzgeuyysbnt",
   "captured_by": "scripts/capture-security-posture.mjs",
   "edgeFunctions": [
     {
       "slug": "ai-chat",
       "status": "ACTIVE",
-      "version": 44,
+      "version": 45,
       "verify_jwt": true,
-      "updated_at": 1796691643183,
-      "updated_at_iso": "2026-12-08T01:00:43.183Z",
+      "updated_at": 1797713810930,
+      "updated_at_iso": "2026-12-19T20:56:50.930Z",
       "provenance": "ci",
-      "ezbr_sha256": "7465cc471af03b9038bbdf3c8c1ac89bba5651f4d1c4354a2762cda708100169"
+      "ezbr_sha256": "64b2b3e0987a4c275a0cb69d109fb22c7a863a0c381a042b38524692a6ca630e"
     },
     {
       "slug": "article-extract",
@@ -23,16 +23,6 @@
       "updated_at_iso": "2026-08-14T18:03:37.331Z",
       "provenance": "cli",
       "ezbr_sha256": "4edbb9a517da2c38e49cf578fdd001ed6d17bd7dd723dacd4628bc6d55169a31"
-    },
-    {
-      "slug": "calendar-oauth-callback",
-      "status": "ACTIVE",
-      "version": 17,
-      "verify_jwt": false,
-      "updated_at": 1769284155083,
-      "updated_at_iso": "2026-01-24T19:49:15.083Z",
-      "provenance": "cli",
-      "ezbr_sha256": "9b906e778aab4df3a771e914e43dc4b765daf643355da73ea37b18afda1a21e9"
     },
     {
       "slug": "calendar-oauth-start",
@@ -157,12 +147,12 @@
     {
       "slug": "yahoo-chart-proxy",
       "status": "ACTIVE",
-      "version": 19,
+      "version": 20,
       "verify_jwt": true,
-      "updated_at": 1794160919658,
-      "updated_at_iso": "2026-11-08T18:01:59.658Z",
+      "updated_at": 1797713944781,
+      "updated_at_iso": "2026-12-19T20:59:04.781Z",
       "provenance": "ci",
-      "ezbr_sha256": "b957f15858edc12b01c8c729a65ef4408c8e978429c2b28e94cb92b9b107f9ac"
+      "ezbr_sha256": "5160d864dfed55a1680e097f72021dd17c2ce285fe130e11ead4dc851654e79d"
     }
   ],
   "views": [
@@ -249,8 +239,8 @@
     }
   ],
   "anonDefinerFunctions": {
-    "callableCount": 23,
-    "triggerOnlyCount": 95,
+    "callableCount": 27,
+    "triggerOnlyCount": 96,
     "callable": [
       {
         "name": "can_view_contribution",
@@ -302,6 +292,13 @@
         "search_path_pinned": true
       },
       {
+        "name": "is_active_member_of_org",
+        "args": "p_org_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
         "name": "is_active_org_admin_of_current_org",
         "args": "",
         "returns": "boolean",
@@ -342,6 +339,13 @@
         "returns": "boolean",
         "volatility": "STABLE",
         "search_path_pinned": false
+      },
+      {
+        "name": "list_org_gate",
+        "args": "p_org_id uuid, p_owner uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
       },
       {
         "name": "portfolio_in_current_org",
@@ -407,8 +411,22 @@
         "search_path_pinned": true
       },
       {
+        "name": "user_is_active_member_of_org",
+        "args": "p_user uuid, p_org_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
         "name": "user_is_portfolio_member",
         "args": "p_portfolio_id uuid, p_user_id uuid",
+        "returns": "boolean",
+        "volatility": "STABLE",
+        "search_path_pinned": true
+      },
+      {
+        "name": "users_share_active_org",
+        "args": "p_a uuid, p_b uuid",
         "returns": "boolean",
         "volatility": "STABLE",
         "search_path_pinned": true
