@@ -576,9 +576,344 @@
 #             20261219160000 is WITHDRAWN and is not in this request. It
 #             would have revoked UPDATE on users.user_type, which onboarding
 #             writes, and that column gates nothing.
+# ── 2026-12-19  Brightwater DEMO AI request limit, 40 -> 100 ────────────────
+#
+# Demo-readiness, authorized for video recording. NOT a schema change: one
+# UPDATE to organization_ai_entitlements for a single organization id.
+#
+# WHY: measured on staging 2026-12-19, request_count was 40 of 40 while
+# actual_usd was $0.793681 of a $2.00 cap. The request counter was stopping the
+# org at 40% of its approved spend, at ~$0.0198 per request.
+#
+# WHAT IS NOT TOUCHED: monthly_budget_usd. It stays at $2.00, and the migration
+# raises an exception if it changes. The two ceilings are separate AND'd
+# predicates in reserve_platform_ai_budget():
+#
+#     and c.reserved_usd + p_estimate_usd <= v_budget
+#     and (v_req_limit is null or c.request_count < v_req_limit)
+#
+# so raising the request limit cannot relax the money limit. A spend-side
+# refusal resolves to 'budget_exhausted', not 'request_limit_reached'.
+#
+# PRODUCTION SAFETY: scoped to organization 456942a9-…, verified on 2026-12-19
+# to have 0 rows in `organizations` and 0 in `organization_ai_entitlements` on
+# production. Against production the statement matches nothing. It cannot
+# create an entitlement, so it can never switch AI on for an unentitled org.
+#
+# EXPECTED: one row updated, notice "Brightwater demo AI request limit: 40 ->
+# 100 (1 row). Budget unchanged at 2.00".
+
+# ── 2026-12-19  Accepted-trade DIRECTION INVARIANT (P0) ────────────────────
+#
+# 20261219200000_accepted_trade_direction_invariant.sql. DDL: one CHECK
+# constraint on accepted_trades. No table, column, policy, grant, function or
+# row changes.
+#
+# WHY IT IS NEEDED AT THE DATABASE. accepted_trades is written directly
+# through PostgREST, and its RLS policies gate WHO may insert, never WHAT:
+#
+#     INSERT  portfolio_in_current_org(portfolio_id)
+#         AND user_has_portfolio_execute_authority(portfolio_id)
+#
+# apply_trade_to_holdings recomputes NOTHING. It receives p_target_shares,
+# p_delta_shares and p_price and trusts all three, validating only that the
+# price is non-null and positive, then moves shares and cash on those numbers.
+# So the client was the only place a trade's financial coherence was checked,
+# and on 2026-11-20 production recorded a decision with requested_action
+# 'buy' committed as delta_shares -1674 (accepted trade 180dc9cd, MSFT, org
+# "QA Lifecycle Validation", execution_status 'complete', never reverted).
+#
+# The application half shipped alongside this: assertTradeDirectionMatchesAction
+# in createAcceptedTrade, the funnel all SIX callers pass through. A guard in
+# the sizing path alone would have covered only one of them
+# (acceptFromInboxToAcceptedTrade); the other five -- createCorrectionTrade,
+# bulkPromoteFromSimulation, createAdHocAcceptedTrade, bulkPromoteWithBatch
+# and executeSimVariants -- never reach computeAcceptSizing.
+#
+# THE GRANDFATHER CLAUSE NAMES A PRIMARY KEY, NOT A DATE. The draft reviewed
+# on 2026-12-19 exempted historical rows with
+# `created_at < '2026-12-20'`. THAT WAS BYPASSABLE. Measured on production:
+# created_at has DEFAULT now() but no column ACL and no BEFORE trigger pinning
+# it, while `authenticated` holds table-wide INSERT and UPDATE. A DEFAULT is
+# only what the column gets when the writer says nothing, so a client could
+# INSERT a new reversed trade carrying created_at '2026-01-01' and satisfy the
+# predicate. The exemption is now `id = '180dc9cd-...'`: a second row with
+# that id is refused by the PRIMARY KEY before the CHECK is consulted, so it
+# cannot be forged.
+#
+# Because the exemption is by identity, every existing row satisfies the
+# predicate and the constraint is created VALID rather than NOT VALID --
+# enforced AND proven, not asserted over an unscanned table. That also removes
+# the first draft's defect: NOT VALID skips only the initial validation SCAN,
+# and every later UPDATE to a violating row is still checked, which froze the
+# MSFT record and permitted only a rewrite of its recorded action.
+#
+# PROVEN ON A DISPOSABLE POSTGRESQL 17.11 CLUSTER, 22 checks, all green:
+#
+#   ADD CONSTRAINT with the violating row present, VALID    applies
+#   revert / re-status the grandfathered row                both ACCEPTED
+#   its recorded action and quantity afterwards             UNCHANGED
+#   INSERT reversed buy / add / sell / trim                 all four REFUSED
+#   INSERT a reversed buy BACKDATED to 2026-01-01           REFUSED
+#   INSERT a second row claiming the exempt id              REFUSED (pkey)
+#   INSERT buy/add/sell/trim/unsized/zero/no-action         all seven accepted
+#   UPDATE a new row into a reversal                        REFUSED
+#   NON-VACUITY: drop the constraint, same probe            ACCEPTED
+#
+# The migration also self-tests inside its own transaction: it inserts a
+# reversed buy, requires a check_violation, and raises
+# 'CONSTRAINT IS VACUOUS' if the row is accepted. A migration that adds a
+# CHECK and never exercises it has proven only that the SQL parsed.
+#
+# NOT IN THIS REQUEST: 20261219210000_contain_accepted_trade_execution.sql.
+# That revokes trade execution and is PRODUCTION-ONLY, released through
+# supabase/release/execution-containment-manifest.json. Applying it to staging
+# would disable the environment the corrected path was validated in.
+#
+# WHAT IT DELIBERATELY ALLOWS. A NULL delta (a CHECK passes on NULL, and 4 of
+# production's 56 rows are legitimately unsized), a zero delta, a new position,
+# a close to zero, and any non-directional action. accepted_trades.action is
+# already CHECK-constrained to buy/sell/add/trim, so all four branches are
+# exhaustive; the NOT IN branch is unreachable today and kept for the case
+# where a non-directional action such as 'hold' migrates into this table.
+#
+# VERSION. 20261219200000 is absent from the staging ledger (confirmed by
+# read) and sorts after the newest applied version, 20261219190000, so it does
+# not land behind an already-applied migration.
+#
+# EXPECT NO VISIBLE CHANGE. No existing row moves and no surface changes. The
+# constraint only refuses a write that would reverse a trade's own direction.
+#
+# RLS: UNCHANGED. No policy, grant or ownership moves. accepted_trades keeps
+# its four per-verb policies and its execute-authority trigger.
+#
+# ROLLBACK: ALTER TABLE public.accepted_trades DROP CONSTRAINT
+#           accepted_trade_direction_matches_action;
+#
+# Staging only. PRODUCTION IS NOT AUTHORISED and is a different workflow
+# (release-manifest.yml) with its own frozen manifest and required reviewers.
+# Production additionally lacks price_basis / price_as_of / price_gated --
+# 20261211170000 never reached it -- which is a separate release requirement.
+# ---------------------------------------------------------------------------
+# NEXT RUN AFTER THIS ONE: 20261219220000_transactional_execution_boundary
+#
+# This workflow applies ONE migration per run, so the financial integrity set
+# needs two runs against staging, IN THIS ORDER:
+#
+#   run 1  20261219200000  the direction invariant   <- the body below
+#   run 2  20261219220000  the execution boundary
+#
+# The order is load-bearing. The boundary's own self-test inserts and rolls
+# back a probe trade; if the direction constraint is not yet present, that
+# probe proves less than it claims. Applying the boundary first would leave a
+# window in which a trade can be committed through the new RPC without the
+# invariant that refuses a reversed one.
+#
+# 20261219220000 sha256:
+#   dfc4553d313cf7b192943859a912a471f3b8dc1f02e10cb258fbe38fbc9d3abb
+#
+# WHAT RUN 2 CHANGES
+#   * adds portfolios.funding_model (nullable text, CHECK-constrained)
+#   * adds idx_accepted_trades_one_execution_per_decision -- UNIQUE on
+#     decision_request_id, NOT predicated on is_active or execution_status
+#   * adds public.portfolio_book_digest(uuid)      SECURITY DEFINER, org-gated
+#   * adds public.execute_decision_trade(...)      SECURITY DEFINER, the single
+#     governed path for committing a trade against a recommendation
+#
+# RLS POSTURE: no policy is created, altered or widened. The two new functions
+# are SECURITY DEFINER and therefore bypass RLS BY DESIGN, which is why both
+# authorize their own caller before touching anything:
+#   * execute_decision_trade derives the caller from auth.uid() and the
+#     portfolio from the decision record -- neither is a parameter -- then
+#     requires portfolio_in_current_org AND user_has_portfolio_execute_authority.
+#   * portfolio_book_digest carries portfolio_in_current_org in its own WHERE
+#     clause, so an out-of-org caller receives NULL rather than a digest.
+# Both have EXECUTE revoked from PUBLIC and anon and granted only to
+# authenticated and service_role. Postgres grants EXECUTE to PUBLIC by default,
+# so the explicit REVOKE is the control, not the GRANT.
+#
+# PRE-CONDITION FOR RUN 2: the duplicate-execution index is UNIQUE over all
+# history. If staging already holds two non-correction trades sharing one
+# decision_request_id, CREATE UNIQUE INDEX will fail and the run aborts with
+# nothing applied. Staging was checked on 2026-12-19 and holds no such pair.
+#
+# ROLLBACK: supabase/release/rollback/
+#             20261219220000_transactional_execution_boundary_rollback.sql
+# It does NOT restore the execution grants containment removed -- withdrawing
+# the boundary must not silently reopen the hole it replaced.
+#
+# WIRED TO THE APPLICATION as of 2026-12-19 (commits 8cfe25d0, 04e4d61c).
+# SUPERSEDES the note that previously stood here, which said the inbox still
+# used the legacy sequence. It does not: acceptFromInboxToAcceptedTrade calls
+# execute_decision_trade and the legacy write sequence is gone, with no
+# fallback. This changes the ORDER REQUIREMENT -- see below.
+#
+# ORDERING, and why it is strict in one direction only:
+#   Run 2 (20261219220000) must be applied to staging BEFORE the frontend that
+#   calls it is served. The RPC is the only path the Decision Inbox has; with
+#   the migration unapplied, every approval fails with "function
+#   public.execute_decision_trade does not exist".
+#   The reverse is safe: the migration applied without the new frontend simply
+#   adds an unused function. So apply the migration first, verify, then serve.
+#
+#   Within the database, 20261219210000 (containment) must precede
+#   20261219220000 (boundary): the boundary's whole justification for
+#   SECURITY DEFINER is that containment has closed direct INSERT on
+#   accepted_trades. Applied in the other order there is a window in which
+#   both the governed path and the legacy grant are open at once.
+#
+# CHECKSUMS as of 2026-12-19 (sha256, full file):
+#   20261219200000_accepted_trade_direction_invariant.sql
+#     02c8ce5ccaaa3f065f2f0d9f1bbcc7f48f0508cd16e1a55c01d1ca5fe3d00825
+#   20261219210000_contain_accepted_trade_execution.sql
+#     4371117e74e23f6f5b87592fc15da9af603bdb95d9adf86e87fe1fb302fd41b0
+#   20261219220000_transactional_execution_boundary.sql
+#     9ec8e52a7320dbb415a393e7889656c61aabd8d76709e7c8cd567d35f5dd9377
+#
+# The boundary's checksum CHANGED during integration -- the PM-approved sizing
+# arguments (p_approved_sizing_weight / _shares / _mode, p_sizing_input) were
+# added after the first hash was recorded, because wiring the application
+# revealed the function was sizing from the ANALYST's number. Any earlier hash
+# written down for this file is stale by design, not by accident.
+#
+# ── THIS REQUEST: the consolidated financial integrity release, 2026-12-20 ───
+#
+# dry_run is FALSE and all THREE versions are declared, so this run applies
+# them. Authorized in writing for one consolidated staging release.
+#
+# WHY ALL THREE AND NOT ONE. The runner applies the declared set in ASCENDING
+# version order, each file in its own transaction, and nothing else can ride
+# along. Ascending order is also the required dependency order:
+#
+#   20261219200000  direction invariant   (constraint only; no dependency)
+#   20261219210000  containment           (closes direct INSERT + legacy RPC)
+#   20261219220000  boundary              (installs the governed path)
+#
+# Containment BEFORE the boundary is the order the version numbers already
+# give, and it is the correct one: the boundary's justification for SECURITY
+# DEFINER is that direct INSERT is closed. Between the two there is a window of
+# seconds in which staging has no execution path at all. That is accepted. If
+# 220000 were to fail, 200000 and 210000 stay applied and staging execution is
+# closed until the containment rollback is run -- which needs its own request.
+#
+# WHY STAGING NOW GETS CONTAINMENT, reversing the manifest's note. The
+# execution-containment manifest says staging receives the direction invariant
+# ONLY, because revoking execution there would disable the Brightwater
+# validation. That reason is now gone: 220000 installs a SECURITY DEFINER
+# boundary that writes as its owner, so execution continues through the
+# governed path after containment. It is also the only way to TEST the
+# required acceptance criterion "legacy execution bypass refusal" -- with
+# INSERT still granted, there is no bypass to refuse.
+#
+# PRECONDITIONS MEASURED ON STAGING 2026-12-20, all passing:
+#   all 25 columns the boundary writes      present
+#   portfolios.funding_model                absent (220000 adds it)
+#   execute_decision_trade                  absent (220000 adds it)
+#   apply_trade_to_holdings                 present, exactly one overload
+#   colliding decision_request_id groups     0 (the UNIQUE index can be built)
+#   rows violating the direction constraint  0 (it is added VALID, not NOT VALID)
+#   20261211170000 (price provenance)       recorded applied
+#   all three declared versions              absent from the ledger
+#
+# REHEARSED, not inspected: the three files were applied in this exact order to
+# a disposable PostgreSQL 17.11 database carrying staging's measured
+# privileges. All three applied; 52 database checks then passed WITH
+# containment in force, including that the legacy RPC is not callable by
+# authenticated while the boundary still executes.
+# ---------------------------------------------------------------------------
+# ── THIS REQUEST: the final financial integrity release, 2026-12-20 ─────────
+#
+# The previous run (50633385851, 23s, success) applied 20261219200000,
+# 20261219210000 and 20261219220000. Those three are now RECORDED in the
+# staging ledger and are therefore REMOVED from expect_versions: this workflow
+# refuses any declared version that is already recorded, by design. Verified
+# read-only against pdajkwtrrjcqnjsyvyqt on 2026-12-20:
+#
+#   20261219200000 / 210000 / 220000   3 recorded
+#   20261220140000                     0 recorded   <- declared below
+#   20261220150000                     0 recorded   <- declared below
+#
+# ── What the two declared versions do ───────────────────────────────────────
+#
+# 20261220140000  Declares the synthetic Brightwater Global Equity
+#                 demonstration book an unfunded_model. One column, one row.
+#                 Authorized explicitly for staging only, 2026-12-20.
+#
+#                 It CANNOT classify a production portfolio: that portfolio
+#                 and that organization do not exist on production (measured
+#                 read-only, 0 rows for each), so there it matches nothing and
+#                 says so in a NOTICE. Not a flag -- the row is not there.
+#
+#                 Depends on portfolios.funding_model, added by 20261219220000,
+#                 which is already applied here (funding_col = 1, verified).
+#
+# 20261220150000  Replaces the accepted_trades_price_provenance CHECK with a
+#                 BEFORE INSERT OR UPDATE trigger.
+#
+#                 WHY: a CHECK is re-evaluated on EVERY update of a row,
+#                 against the WHOLE row, no matter which column changed.
+#                 `NOT VALID` only skips the apply-time scan. So a historical
+#                 trade with a positive price, a position move and no
+#                 provenance becomes READ-ONLY -- un-annotatable and
+#                 un-revertible. On production that is 52 of 56 trades,
+#                 measured read-only today. Containment deliberately KEPT
+#                 UPDATE on accepted_trades so those records stay
+#                 maintainable; the CHECK makes that retained privilege
+#                 useless.
+#
+#                 STAGING IS NOT AFFECTED and that is why it was nearly
+#                 missed: all 17 staging trades already carry a price_basis,
+#                 so staging_blocked = 0. This release ships the correction to
+#                 staging so the mechanism is proven on a real Supabase
+#                 database before production ever sees the CHECK -- which,
+#                 under the production plan, it now never will.
+#
+#                 The file also self-provisions the three provenance columns,
+#                 their comments and the price_gated index, so PRODUCTION can
+#                 apply ONE file rather than two. run-release.mjs applies one
+#                 file per transaction; applying 20261211170000 and then this
+#                 one would commit the blocking CHECK and only afterwards
+#                 remove it, leaving an interval -- and, if the second file
+#                 failed, a permanent state -- in which historical maintenance
+#                 is blocked. Here on staging those statements are no-ops
+#                 (prov_cols = 3 already).
+#
+# ── Preconditions, measured read-only on staging 2026-12-20 ─────────────────
+#
+#   funding_model column                        1   (140000's dependency met)
+#   notional_value/target_weight/delta_weight   3   (the trigger reads all
+#                                                   three; a table without
+#                                                   them makes the plpgsql
+#                                                   body fail at FIRST
+#                                                   EXECUTION, not at create)
+#   price_basis/price_as_of/price_gated         3
+#   accepted_trades_price_provenance CHECK      1   (to be swapped)
+#   provenance trigger                          0   (to be installed)
+#   accepted_trades                            17 rows, 0 blocked
+#   portfolios carrying a funding_model          0
+#   Brightwater funding_model                NULL
+#
+# Both files are also verified on an isolated PostgreSQL 17.11 cluster:
+#   - against a database built to staging's EXACT current shape, applied in
+#     this ascending order, one psql --single-transaction per file, exactly as
+#     this workflow does it: both APPLIED, end state check=0 trigger=1
+#     gated_idx=1 brightwater=unfunded_model classified=1
+#   - against a database built to PRODUCTION's exact pre-state (0 provenance
+#     columns, 4 historical row shapes including the already-reverted ones):
+#     20261220150000 alone, 33/33 acceptance checks pass
+#   - supabase/tests/accepted-trade-price-provenance-trigger.sql: 16/16
+#   - rollback round trip: the rollback reinstates the defect (proven by an
+#     actually-refused annotation) and re-applying restores maintainability
+#
+# Expected cost: ONE staging Netlify build. The staging site treats `staging`
+# as its production branch, so any push to it builds exactly once. No deploy
+# preview, no retry, no second push.
 {
-  "version": "20261219170000",
-  "expect_versions": ["20261219170000"],
+  "version": "20261220140000",
+  "expect_versions": [
+    "20261220140000",
+    "20261220150000"
+  ],
   "confirm_staging_ref": "pdajkwtrrjcqnjsyvyqt",
   "pooler_host": "aws-1-us-east-1.pooler.supabase.com",
   "pooler_port": "5432",

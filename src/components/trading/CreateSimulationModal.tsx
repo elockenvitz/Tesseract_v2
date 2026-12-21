@@ -10,6 +10,8 @@ import { TextArea } from '../ui/TextArea'
 import type { TradeQueueItemWithDetails, BaselineHolding } from '../../types/trading'
 import { clsx } from 'clsx'
 import { latestSnapshotRows } from '../../lib/holdings/latest-snapshot'
+import { buildBaselineHoldings } from '../../lib/trade-lab/baseline-holdings'
+import { fetchBookMarks, marksAssetsOf } from '../../lib/portfolio/book-marks'
 
 interface CreateSimulationModalProps {
   isOpen: boolean
@@ -86,7 +88,7 @@ export function CreateSimulationModal({
         .from('portfolio_holdings')
         .select(`
           *,
-          assets (id, symbol, company_name, sector)
+          assets (id, symbol, current_symbol, company_name, sector)
         `)
         .eq('portfolio_id', portfolioId)
 
@@ -99,28 +101,89 @@ export function CreateSimulationModal({
     enabled: isOpen && !!portfolioId,
   })
 
+  /*
+   * ONE baseline derivation, read by both the summary below and the insert.
+   *
+   * The modal used to compute the book twice and differently: the summary
+   * printed `shares * h.price` (the CARRYING price) and the insert computed
+   * its own `shares * h.price` again. Deriving it once here means the number
+   * a PM reads before pressing Create is by construction the number that is
+   * persisted -- the two cannot drift, because there is only one of them.
+   */
+  const { data: baseline } = useQuery({
+    queryKey: ['simulation-baseline', portfolioId, (holdings ?? []).length],
+    queryFn: async () => {
+      const rows = holdings ?? []
+      // Marks are read once, so the whole baseline shares one clock reading.
+      const marks = await fetchBookMarks(marksAssetsOf(rows))
+      return buildBaselineHoldings(rows, marks)
+    },
+    enabled: isOpen && !!portfolioId && !!holdings && holdings.length > 0,
+  })
+
   // Create simulation mutation
   const createMutation = useMutation({
     mutationFn: async () => {
-      // Calculate baseline holdings
-      const baselineHoldings: BaselineHolding[] = (holdings || []).map(h => {
-        const value = (h.shares || 0) * (h.price || 0)
-        return {
-          asset_id: h.asset_id,
-          symbol: h.assets?.symbol || '',
-          company_name: h.assets?.company_name || '',
-          sector: h.assets?.sector || null,
-          shares: h.shares || 0,
-          price: h.price || 0,
-          value,
-          weight: 0, // Will be calculated after we have total
-        }
-      })
+      /*
+       * The baseline is valued at the MARKET mark, not the carrying price.
+       *
+       * This block used to read:
+       *
+       *     const value = (h.shares || 0) * (h.price || 0)
+       *
+       * where `h` is a `select *` row from `portfolio_holdings`, so `h.price`
+       * is the CARRYING price -- what the position cost, or whatever the last
+       * upload or trade stamped on it. Every weight frozen into
+       * `simulations.baseline_holdings` was therefore computed on cost, and
+       * the record is persisted rather than merely displayed.
+       *
+       * `buildBaselineHoldings` already existed for exactly this: it was
+       * written to fix the identical arithmetic in `SimulationPage`, and this
+       * modal was simply missed. It resolves every mark through `markFor`,
+       * the same authority `buildBook`, `currentBook` and the decision
+       * surfaces use, and it does NOT value an unpriceable position at zero
+       * and quietly renormalise the rest -- it reports it in `unpriced`.
+       *
+       * Measured on Brightwater staging 2026-12-19, the two bases are far
+       * apart: NFLX 96.15 carrying vs 60.63 close (+58.6%), ASML +42.4%,
+       * TSM +35.3%, CAT -31.9%, AAPL -23.9%.
+       *
+       * `marks` must be read before the derivation so there is ONE clock
+       * reading for the whole baseline. The close is keyed on the TRADED
+       * ticker, which is why the select above carries `current_symbol`.
+       */
+      if (!baseline) {
+        throw new Error(
+          'The portfolio baseline has not finished loading. Wait for the '
+          + 'Current Portfolio summary to appear and try again.',
+        )
+      }
+      const baselineHoldings: BaselineHolding[] = baseline.holdings
+      const totalValue = baseline.totalValue
 
-      const totalValue = baselineHoldings.reduce((sum, h) => sum + h.value, 0)
-      baselineHoldings.forEach(h => {
-        h.weight = totalValue > 0 ? (h.value / totalValue) * 100 : 0
-      })
+      /*
+       * Fail closed, on BOTH ways a baseline can be wrong.
+       *
+       * `unpriced` means a line had no usable number at all, so the weights
+       * would be computed against a partial denominator.
+       *
+       * `carryingPriced` means a line DID get a number and it was the wrong
+       * kind: `markFor` falls back to the row's carrying price when no stored
+       * close can be found, so a baseline can come back fully "priced" while
+       * silently mixing market values and historical cost. That is the more
+       * dangerous of the two, because nothing about it looks partial. Cash is
+       * already excluded there -- par is its correct mark.
+       */
+      const unusable = [...baseline.unpriced, ...baseline.carryingPriced]
+      if (unusable.length > 0) {
+        throw new Error(
+          `Cannot build a simulation baseline: no current market price for `
+          + `${unusable.join(', ')}. Those positions would be valued at what `
+          + `they cost rather than what they are worth, so every weight in it `
+          + `would be wrong. Refresh the price data for those positions and `
+          + `try again.`,
+        )
+      }
 
       // Create simulation
       const { data: simulation, error: simError } = await supabase
@@ -200,6 +263,25 @@ export function CreateSimulationModal({
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
+          {/*
+            * Until this existed the mutation had no onError and no error
+            * display, so every failure was swallowed: a PM pressed Create
+            * Simulation and the modal simply sat there. That is tolerable
+            * for a transient network fault and NOT tolerable for the
+            * baseline refusal above, which is a deliberate, explanatory
+            * stop -- a fail-closed path that fails silently is a button
+            * that does nothing.
+            */}
+          {createMutation.isError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-error-200 bg-error-50 p-3 text-sm text-error-800 dark:border-error-800 dark:bg-error-900/30 dark:text-error-200"
+            >
+              {createMutation.error instanceof Error
+                ? createMutation.error.message
+                : 'The simulation could not be created.'}
+            </div>
+          )}
           {/* Selected Trades Preview */}
           {selectedTrades && selectedTrades.length > 0 && (
             <div>
@@ -295,7 +377,14 @@ export function CreateSimulationModal({
                 </div>
                 <div>
                   <div className="text-lg font-semibold text-gray-900 dark:text-white">
-                    ${holdings.reduce((sum, h) => sum + (h.shares || 0) * (h.price || 0), 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                    {/*
+                      * The same market-basis total the insert persists, not a
+                      * second derivation at the carrying price. This read
+                      * `holdings.reduce((s, h) => s + h.shares * h.price, 0)`,
+                      * so the modal showed a COST total beside a book it was
+                      * about to record at market.
+                      */}
+                    ${(baseline?.totalValue ?? 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                   </div>
                   <div className="text-gray-500 dark:text-gray-400">Total Value</div>
                 </div>

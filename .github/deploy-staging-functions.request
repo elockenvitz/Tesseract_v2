@@ -184,3 +184,53 @@ ai-chat
 # Also worth a look: the answer must not print a user id. The prompt rule
 # forbids it explicitly, and a UUID in a reply is the failure this change
 # exists to remove.
+#
+# ===========================================================================
+# 2026-12-19 — ai-chat, for STAGING/PRODUCTION SOURCE PARITY before recording.
+#
+# WHY: staging runs ai-chat v10; production runs v45 (deployed 2026-12-19 from
+# commit 8ad429a5). The deployed staging bundle was checked for the refusal
+# strings and does NOT carry the quota-message fix:
+#
+#     "used all of its AI requests for this month"      -> 0 occurrences
+#     request_limit_reached / org_request_limit_reached -> 0 occurrences
+#     "not enabled for your organization"               -> 1 occurrence
+#
+# So on staging today an EXHAUSTED QUOTA still renders "AI features are not
+# enabled for your organization" — which is false. Brightwater's entitlement
+# has platform_ai_enabled = true; it had simply used 40 of 40 requests. That
+# message on camera would tell a viewer the firm has no AI entitlement.
+#
+# The fix is already on this branch. _shared/platform-ai.ts now maps
+# 'request_limit_reached' to a 429 saying the organization has used all of its
+# AI requests for the month, keeps 'not_entitled' for the 403, and refuses to
+# say "not enabled" for an unmapped reason. Verified before this request:
+# `git diff origin/staging origin/main -- supabase/functions/ai-chat
+# supabase/functions/_shared` is EMPTY, so this deploy carries the same source
+# that produced production v45. The staging version NUMBER will differ (v10 ->
+# v11); source parity is the thing being asserted, not the integer.
+#
+# Deployed alongside migration 20261219190000, which raises Brightwater's
+# monthly request limit 40 -> 100 under the UNCHANGED $2.00 cap.
+#
+# WHAT TO VERIFY AFTER THIS RUN, from the Brightwater PM seat, inside the eight
+# authorized provider-backed requests:
+#
+#   1. The NVDA valuation cases. EXPECT 159.50 as the probability-weighted
+#      value across Base 150 at 55%, Bull 240 at 25%, Bear 85 at 20%. NVDA is
+#      the CONTROL — one author, weights summing to 100, no superseded case.
+#      If it moves, something in the resolution changed and should not have.
+#
+#   2. GOOGL. EXPECT 279.75 (rendered 280) from the CURRENT coverage ladder
+#      340/285/190, with the superseded 185 Base of 1 Aug 2025 named, attributed
+#      to the PM seat, and explicitly EXCLUDED from the weighted number. This
+#      duplicate is deliberate demo content for the #606 case-resolution
+#      contract — it is NOT a defect and must not be "corrected" away.
+#
+#   3. Cost per request in ai_usage_log, against the $0.04954 / 932 output
+#      tokens measured on 2026-12-15.
+#
+# Budget after the raise: 100 requests, $2.00 cap, $0.79 already spent. The
+# money ceiling and the request ceiling are separate AND'd predicates in
+# reserve_platform_ai_budget(), so the $2.00 still binds independently.
+# ===========================================================================

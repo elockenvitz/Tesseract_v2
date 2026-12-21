@@ -57,6 +57,7 @@
  */
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { reviewedHelperSignatures } from '../unconditional-policy-guard.mjs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { classifyPredicateText, callerBindingProfile } from '../lib/policy-predicate.mjs'
@@ -256,6 +257,14 @@ const Q = {
    * from `anon`, `authenticated`, `authenticator` or `service_role` — the roles
    * PostgREST sets per request.
    */
+  reviewed_helpers_probe: `
+    select p.oid::regprocedure::text as sig, md5(pg_get_functiondef(p.oid)) as fingerprint
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public'
+       and p.oid::regprocedure::text = any($SIGS$)
+     order by 1
+  `,
+
   roles: `
     with recursive entry(oid) as (
       select oid from pg_roles
@@ -388,6 +397,18 @@ const baseline = {
   server_version: meta[0].server_version,
   counts: {},
   tables, policies, functions, triggers, buckets, roles,
+  /*
+   * Fingerprints of the authorization helpers that a per-finding recognition in
+   * the guard rests on. One md5 of pg_get_functiondef per signature -- a
+   * fingerprint, not a body, so nothing about the logic leaks into the repo.
+   *
+   * The signature list is imported from the guard rather than restated here, so
+   * the two cannot drift: adding a recognition automatically starts fingerprinting
+   * the helper it depends on. If a helper is edited, the fingerprint moves and
+   * the guard puts the finding back to NEW -- which is the only reason this
+   * exists.
+   */
+  reviewed_helpers: await reviewedHelperFingerprints(creds),
 }
 baseline.counts = summarize(baseline)
 
@@ -403,6 +424,22 @@ if (SUMMARY_ONLY) {
  * proof-of-work check and its report both lean on table/policy totals, and a
  * count is an aggregate, not a map.
  */
+/*
+ * Fingerprint each helper a guard recognition depends on.
+ *
+ * A signature the database does not have is recorded as MISSING rather than
+ * omitted: an absent key and a changed key must both break the recognition, and
+ * silently dropping it would let a DROPPED helper read as "nothing to check".
+ */
+async function reviewedHelperFingerprints(creds) {
+  const sigs = reviewedHelperSignatures()
+  if (!sigs.length) return {}
+  const literal = `array[${sigs.map(s => `'${s.replace(/'/g, "''")}'`).join(',')}]::text[]`
+  const rows = await query(creds, Q.reviewed_helpers_probe.replace('$SIGS$', literal))
+  const got = Object.fromEntries((rows ?? []).map(r => [r.sig, r.fingerprint]))
+  return Object.fromEntries(sigs.map(s => [s, got[s] ?? 'MISSING']))
+}
+
 function minimal(b) {
   const drop = (o, keys) => Object.fromEntries(
     Object.entries(o).filter(([k]) => !keys.includes(k)))
@@ -416,6 +453,7 @@ function minimal(b) {
     // Role names and reachability flags only. No membership graph, no password
     // state — and the guard cannot judge a policy's role without them.
     roles: b.roles,
+    reviewed_helpers: b.reviewed_helpers,
   }
 }
 

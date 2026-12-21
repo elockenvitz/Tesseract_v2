@@ -245,6 +245,69 @@ export type TypedClient<Tables extends object> = {
 }
 
 /**
+ * A function contract: its argument object and what it returns.
+ *
+ * `rpc` needs the same treatment `from` got, for the same reason. The
+ * generated schema resolves to `never`, so `supabase.rpc('name', { ... })`
+ * narrows its argument to `undefined` and reports
+ *
+ *   TS2345: Argument of type '{ ... }' is not assignable to parameter of
+ *           type 'undefined'
+ *
+ * at every call site -- including ones whose function IS declared in
+ * `src/types/database.ts`. Declaring `execute_decision_trade` there was tried
+ * first and changed nothing, which is the proof that the generated file is
+ * inert rather than merely incomplete: `record_audit_event` is declared there
+ * and errors identically.
+ *
+ * What the argument narrowing costs is not cosmetic. An RPC argument is
+ * matched by NAME server-side, and a misspelled parameter does not fail --
+ * PostgREST reports "function does not exist" with no indication of which
+ * name was wrong, at runtime, in the middle of an approval. Declaring the
+ * contract here means a typo stops compiling.
+ */
+export interface RpcContract {
+  Args: object
+  Returns: unknown
+}
+
+/**
+ * The RPC surface. Deliberately narrow in the same way `TypedTable` is: a
+ * function that is not declared is a compile error at the call site, which is
+ * the correct outcome rather than a silent widening.
+ */
+/*
+ * `Fns extends object`, not `Record<string, RpcContract>`, for exactly the
+ * reason recorded above `TypedClient`: TypeScript gives an implicit index
+ * signature to type aliases and not to interfaces, so an adopting module that
+ * declares its contract as an `interface` -- which is the natural way to write
+ * it -- gets TS2344 instead. That trap was hit here on the first compile.
+ *
+ * The per-call indexed access below still requires each member to carry `Args`
+ * and `Returns`, so a malformed contract is caught at the call site rather
+ * than waved through.
+ */
+export type TypedRpcClient<Fns extends object> = {
+  rpc<K extends keyof Fns & string>(
+    fn: K,
+    args: Fns[K] extends RpcContract ? Fns[K]['Args'] : never,
+  ): PromiseLike<PostgrestResult<Fns[K] extends RpcContract ? Fns[K]['Returns'] : never>>
+}
+
+/**
+ * Describe an existing Supabase client with the caller's FUNCTION contract.
+ *
+ * Shares the single documented cast's rationale with `typedClient` above: the
+ * real client implements these calls, and only the generated types cannot say
+ * so.
+ */
+export function typedRpcClient<Fns extends object>(
+  client: unknown,
+): TypedRpcClient<Fns> {
+  return client as TypedRpcClient<Fns>
+}
+
+/**
  * Describe an existing Supabase client with the caller's statement contract.
  *
  * Takes `unknown` on purpose: the real client's generated type is `never`-shaped

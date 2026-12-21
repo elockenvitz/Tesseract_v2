@@ -52,9 +52,14 @@ describe('the loader it uses', () => {
 
   it('draws the existing mark with its copy, at a fixed size so nothing shifts while it turns', () => {
     const { getByTestId, getByText } = render(<TesseractLoader size={64} compact text="Loading workbench..." />)
-    const mark = getByTestId('tesseract-mark')
-    expect(mark.getAttribute('width')).toBe('64')
-    expect(mark.getAttribute('height')).toBe('64')
+    // 2026-12-20: the loader plays Mode A through the shared engine, which sizes
+    // its <svg> at 100% and lets the host carry the pixel box. The assertion is
+    // unchanged in substance -- a fixed 64px frame, so nothing reflows while the
+    // figure turns -- it just reads the element that now holds the dimensions.
+    const mark = getByTestId('tesseract-motion')
+    expect(mark.style.width).toBe('64px')
+    expect(mark.style.height).toBe('64px')
+    expect(mark.getAttribute('data-mode')).toBe('tumble')
     expect(getByText('Loading workbench...')).toBeTruthy()
   })
 
@@ -71,6 +76,9 @@ describe('the loader it uses', () => {
     stubRaf(frames)
     const { getByTestId } = render(<TesseractLoader size={64} compact text="Loading workbench..." />)
     expect(frames).toHaveLength(0)
-    expect(getByTestId('tesseract-mark').querySelectorAll('line').length).toBeGreaterThan(0)
+    // Still the real assertion: reduced motion must draw a STILL figure, not an
+    // empty box. A loader that renders nothing is indistinguishable from a hung
+    // application, which is the failure this guards.
+    expect(getByTestId('tesseract-motion').querySelectorAll('line').length).toBeGreaterThan(0)
   })
 })

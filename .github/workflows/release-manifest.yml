@@ -58,6 +58,37 @@ on:
           # invalidate that approval and drag the whole release back through
           # authorization.
           - supabase/release/assets-write-surface-manifest.json
+          # TEMPORARY EXECUTION CONTAINMENT, added 2026-12-19. Separate for
+          # the same reason as the two above. Unlike every other manifest
+          # here, this one REMOVES FUNCTION DELIBERATELY: after it runs, no
+          # signed-in user can commit a trade on production, and all 33
+          # pending decision requests become un-approvable. Read its notes
+          # before dispatching it.
+          - supabase/release/execution-containment-manifest.json
+          # THE PERMANENT EXECUTION HOTFIX, added 2026-12-20, in TWO parts.
+          # Separate manifests for the same reason as the four above, and in a
+          # fixed order that is not a preference:
+          #
+          #   1. price-provenance-install-manifest.json
+          #   2. transactional-execution-manifest.json
+          #
+          # 20261219220000 raises SCHEMA MISMATCH and creates nothing if the
+          # provenance columns are absent, so dispatching 2 before 1 fails
+          # closed -- confirmed on an isolated cluster, where the boundary
+          # function was not created and nothing was left behind. Manifest 2's
+          # pre_sql also requires containment to have landed already, so it
+          # refuses to run out of sequence rather than running early.
+          #
+          # Manifest 1 deliberately does NOT include 20261211170000. That file
+          # adds the provenance columns and, in the same file, the CHECK that
+          # makes 52 of production's accepted trades read-only. The runner
+          # applies one file per transaction, so listing both would commit the
+          # blocking CHECK and only then remove it. Manifest 1 carries the
+          # columns and the replacement trigger in one transaction instead, so
+          # the CHECK is never committed here at all. Read its notes.
+          - supabase/release/price-provenance-install-manifest.json
+          - supabase/release/transactional-execution-manifest.json
+          - supabase/release/anon-access-containment-manifest.json
           # The six remaining migrations of the consolidated production release,
           # added 2026-12-19. 20261214000000 is deliberately NOT in it: that one
           # already has its own frozen, sha256-approved manifest above, and
@@ -141,12 +172,31 @@ jobs:
             supabase/release/demo-split-correction-manifest.json) ;;
             supabase/release/coverage-admin-remediation-manifest.json) ;;
             supabase/release/assets-write-surface-manifest.json) ;;
+            supabase/release/execution-containment-manifest.json) ;;
+            # THE PERMANENT EXECUTION HOTFIX, added to this allowlist 2026-12-20.
+            #
+            # These two were added to the `options:` choice list above when they
+            # were frozen, and NOT here. The dispatch succeeded, the production
+            # gate was approved, and the job then refused at this step -- which is
+            # the allowlist doing exactly its job, since from its point of view an
+            # unlisted manifest is an operator aiming the runner at an arbitrary
+            # file. The defect was the omission, not the refusal.
+            #
+            # Two lists govern one decision, so adding to one and not the other is
+            # a standing hazard. `npm run guard:release-allowlist` now fails when
+            # they disagree; it is the reason this comment does not need to ask
+            # anyone to remember.
+            supabase/release/price-provenance-install-manifest.json) ;;
+            supabase/release/transactional-execution-manifest.json) ;;
+            supabase/release/anon-access-containment-manifest.json) ;;
             # Added to BOTH lists in the same change, 2026-12-19, which is the
             # whole point of the note above: the two previous additions were
             # made to the options only and were then refused by this step.
             supabase/release/list-isolation-and-trade-authority-manifest.json) ;;
             *)
               echo "::error::manifest '$IN_MANIFEST' is not on the approved allowlist. Refusing."
+              echo "::error::If this manifest is on the dispatch choice list, the two"
+              echo "::error::allowlists have drifted. Run npm run guard:release-allowlist."
               exit 1 ;;
           esac
 

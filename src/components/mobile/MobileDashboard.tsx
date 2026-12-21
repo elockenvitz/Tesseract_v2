@@ -98,6 +98,7 @@ import { scenarioReviewOptions } from '../../lib/signals/scenario-review'
 import { deriveScenarioState, dislocationPct } from '../../lib/signals/scenario-state'
 import { staleTargetSeverity, targetHitSeverity } from '../../lib/signals/lens-severity'
 import { currentBook } from '../../lib/holdings/portfolio-context'
+import { fetchBookMarks, marksAssetsOf } from '../../lib/portfolio/book-marks'
 import { frameworkCapitalFor } from '../../lib/signals/framework-break'
 import {
   portfolioIssueFromFilterKey, PORTFOLIO_FILTER_OPTIONS, unwrittenPositionCapital,
@@ -1550,7 +1551,19 @@ export function MobileDashboard({ onNavigate }: MobileDashboardProps) {
        * own latest snapshot date, and refuses a share claim from a book too
        * small to support one.
        */
-      const book = currentBook((holdings as any[]) ?? [])
+      /*
+       * Marks are read, not defaulted. `currentBook(rows)` with no second
+       * argument leaves `markFor` falling back to each row's own CARRYING
+       * price for both the numerator and the denominator of a weight, so the
+       * active-risk card measured the book at cost while the Portfolio lens
+       * measured it at market. Same rows, same arithmetic, different money.
+       *
+       * The select above already carries `current_symbol`, which is what the
+       * close is keyed on, so this is reuse of the canonical reader rather
+       * than a new price path.
+       */
+      const marks = await fetchBookMarks(marksAssetsOf((holdings as any[]) ?? []))
+      const book = currentBook((holdings as any[]) ?? [], marks)
       if (!book.positions.length) return { rows: [], notHeldCount: 0, notHeldActivePct: 0 }
 
       /**

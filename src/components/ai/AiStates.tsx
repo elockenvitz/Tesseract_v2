@@ -15,8 +15,9 @@
  * gone from the thread too. `AiErrorNotice` takes a retry.
  */
 import type { ReactNode } from 'react'
-import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react'
+import { AlertCircle, RotateCcw, Sparkles } from 'lucide-react'
 import { clsx } from 'clsx'
+import { TesseractMotion, LOADER_HOLD_MS } from '../ui/TesseractMotion'
 
 /**
  * The working row, shown only until prose starts arriving.
@@ -34,7 +35,17 @@ export function AiThinking({ status, onStop }: { status?: string | null; onStop?
       */}
       <div className="py-1">
         <div className="flex items-center gap-2">
-          <Loader2 className="h-4 w-4 animate-spin text-primary-500" />
+          {/*
+            2026-12-20: the approved ACT AI processing animation is Mode B
+            ("dissolve to dots"), the SECONDARY brand identity, at 20px. It
+            replaces a Lucide spinner here and only here -- this is the one
+            place in the app that represents ACT AI thinking, which is why it
+            earns a branded treatment where ordinary data fetching does not.
+
+            Ordinary skeletons and button-level spinners elsewhere are
+            deliberately untouched.
+          */}
+          <TesseractMotion mode="dots" size={20} holdMs={LOADER_HOLD_MS} label="Working" />
           <span className="text-sm text-gray-600 dark:text-gray-400">{status ?? 'Working…'}</span>
           {onStop && (
             <button

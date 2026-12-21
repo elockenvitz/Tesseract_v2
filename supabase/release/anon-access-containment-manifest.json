@@ -1,0 +1,35 @@
+{
+  "release": "anon-access-containment",
+  "project_ref": "wfcebeagznzgeuyysbnt",
+  "frozen_at": "2026-12-20",
+  "notes": [
+    "Targeted anonymous-access containment, exactly the scope approved on",
+    "2026-12-20: revoke anon from four tables and the four membership helpers",
+    "their policies call. No policy rewritten, no function body changed, no",
+    "authenticated privilege reduced. The table grant is revoked BEFORE the",
+    "function EXECUTE so that a 0-row denial never becomes a visible",
+    "'permission denied for function'. Verification asserts BOTH that anon",
+    "holds nothing AND that the authenticated path still works, inside the",
+    "same transaction, so a half-applied containment cannot commit.",
+    "Does NOT close the authenticated cross-org membership oracle: those two",
+    "helpers never read auth.uid() and authenticated keeps EXECUTE because",
+    "twelve live policies need it. Out of scope and documented."
+  ],
+  "known_applied_anchors": [
+    "20260203004535",
+    "20260203004619",
+    "20261116020000"
+  ],
+  "migrations": [
+    {
+      "version": "20261220210000",
+      "file": "supabase/migrations/20261220210000_anon_access_containment.sql",
+      "sha256": "bc0a0cd0a0d5fe08c6adb0295183c56a36568501f2a980872dd01d41972dd8e7",
+      "op": "apply",
+      "self_managed_transaction": true,
+      "pre_note": "Revokes anon's SELECT/INSERT/UPDATE/DELETE on asset_lists, asset_list_items and asset_list_collaborations and anon's INSERT/UPDATE/DELETE on team_access_requests (anon has no SELECT there, revoked 2026-12-14), then revokes EXECUTE from PUBLIC and anon on the four membership helpers and re-grants it to authenticated and service_role. The file opens its own BEGIN and closes its own COMMIT, so self_managed_transaction is true. pre_sql confirms anon still holds the privileges at dispatch time, so a containment already applied by another route stops the release instead of being replayed, and that all four helper signatures resolve.",
+      "pre_sql": "select has_table_privilege('anon','public.asset_lists','SELECT') and has_table_privilege('anon','public.team_access_requests','INSERT') and not has_table_privilege('anon','public.team_access_requests','SELECT') and has_function_privilege('anon','public.users_share_active_org(uuid, uuid)','EXECUTE') and to_regprocedure('public.user_is_active_member_of_org(uuid, uuid)') is not null and to_regprocedure('public.users_share_active_org(uuid, uuid)') is not null and to_regprocedure('public.is_active_member_of_org(uuid)') is not null and to_regprocedure('public.list_org_gate(uuid, uuid)') is not null",
+      "verify_sql": "select not has_table_privilege('anon','public.asset_lists','SELECT') and not has_table_privilege('anon','public.asset_list_items','SELECT') and not has_table_privilege('anon','public.asset_list_collaborations','SELECT') and not has_table_privilege('anon','public.team_access_requests','INSERT') and not has_function_privilege('anon','public.users_share_active_org(uuid, uuid)','EXECUTE') and not has_function_privilege('anon','public.user_is_active_member_of_org(uuid, uuid)','EXECUTE') and not has_function_privilege('anon','public.is_active_member_of_org(uuid)','EXECUTE') and not has_function_privilege('anon','public.list_org_gate(uuid, uuid)','EXECUTE') and has_table_privilege('authenticated','public.asset_lists','SELECT') and has_table_privilege('authenticated','public.team_access_requests','INSERT') and has_function_privilege('authenticated','public.users_share_active_org(uuid, uuid)','EXECUTE') and has_function_privilege('authenticated','public.list_org_gate(uuid, uuid)','EXECUTE')"
+    }
+  ]
+}

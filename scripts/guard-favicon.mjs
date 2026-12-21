@@ -163,12 +163,57 @@ for (const l of links) {
 
   if (l.file.endsWith('.svg')) {
     const svg = bytes.toString('utf8')
-    ok('the SVG paints no background',
-      !/<rect\b/.test(svg) && !/\bfill="(?!none)[^"]*"/.test(svg.split('>')[0] + '>'),
-      'A background rect or a root fill is an opaque plate by another name.')
-    ok('the SVG uses the brand amber', svg.includes('#f59e0b'))
-    ok('the SVG carries the full mark', (svg.match(/<line\b/g) || []).length === 32,
-      `${(svg.match(/<line\b/g) || []).length} edges — the mark has 32.`)
+    /*
+     * ── ROUTE A, 2026-12-20: these three were restated, not removed ──
+     *
+     * They used to assert the DERIVED mark's properties: no <rect>, the literal
+     * amber #f59e0b, and exactly 32 edges. The supplied cube artwork satisfies
+     * none of those — it carries an intentional navy tile, a 19-shade amber
+     * depth ramp instead of one flat hex, and 86 lines because each edge is
+     * drawn with its depth-shaded companion.
+     *
+     * Deleting them would have been the easy way to a green run and would have
+     * left the icon unguarded. Each is rewritten to assert the SAME INTENT
+     * against the new source:
+     *
+     *   "no background"  -> the plate must be the brand navy, never white. The
+     *                       original bug was an icon that looked transparent and
+     *                       rendered as a white box in a dark tab strip. A navy
+     *                       tile is the designed treatment; a white one is still
+     *                       that bug.
+     *   "brand amber"    -> the amber must still be amber, and still a RAMP. A
+     *                       single flat colour means the depth shading was
+     *                       flattened, which is the redrawing the brand
+     *                       direction forbids.
+     *   "full mark"      -> still a tesseract, not a cube. 86 lines for this
+     *                       asset; anything under 32 is a simplified
+     *                       substitute.
+     */
+    const rect = svg.match(/<rect\b[^>]*>/)
+    const plate = rect && (rect[0].match(/fill="([^"]+)"/) || [])[1]
+    ok('the icon plate is the brand navy, not a white box',
+      !plate || plate.toLowerCase() === '#0a0e17',
+      `the background rect is ${plate}, not #0A0E17. A light plate is the `
+      + 'white-box-in-a-dark-tab-strip bug this check has always guarded.')
+
+    const ambers = [...new Set(
+      (svg.match(/#[0-9A-Fa-f]{6}/g) || [])
+        .map(c => c.toLowerCase())
+        .filter(c => {
+          const r = parseInt(c.slice(1, 3), 16)
+          const g = parseInt(c.slice(3, 5), 16)
+          const b = parseInt(c.slice(5, 7), 16)
+          return r > g && g > b && r > 60      // warm, ordered: the amber family
+        }),
+    )]
+    ok('the SVG keeps the amber depth ramp', ambers.length >= 8,
+      `only ${ambers.length} distinct amber shade(s). The supplied artwork `
+      + 'carries 19. One flat colour means the depth shading was flattened.')
+
+    const edgeCount = (svg.match(/<line\b/g) || []).length
+    ok('the SVG carries the full tesseract, not a cube', edgeCount >= 32,
+      `${edgeCount} lines — under 32 means a simplified mark. The supplied cube `
+      + 'favicon carries 86 (each edge plus its depth-shaded companion).')
     // The published name must agree with the bytes, or a changed icon keeps a
     // cached URL. Checked against the SVG only: it is the hash's source.
     const actual = createHash('sha256').update(svg).digest('hex').slice(0, 8)
@@ -185,6 +230,44 @@ const strays = readdirSync(pub).filter(f =>
   /^(favicon|apple-touch-icon)\b/.test(f) && !referenced.has(f))
 ok('no unreferenced icon files are left in public/', strays.length === 0,
   `${strays.join(', ')} — a file nothing points at is the old icon waiting to come back.`)
+
+/*
+ * ── ROUTE A, 2026-12-20: the published icon must BE the supplied artwork ──
+ *
+ * The hash check above proves the filename matches the bytes it names. It
+ * cannot prove those bytes came from the current artwork — edit
+ * `public/brand/cube/tesseract-cube-favicon.svg`, do not re-run the generator,
+ * and every check above still passes while the site serves the previous icon.
+ * That is the "stale" case, and until Route A it was not detectable: the old
+ * pipeline DERIVED the icon from the boot mark, so there was no source file to
+ * compare a published icon against.
+ *
+ * Under Route A the published SVG is the artwork verbatim, so the comparison is
+ * byte equality. This is the check that lets the guard see a stale icon at all.
+ */
+const ART = join(root, 'public', 'brand', 'cube', 'tesseract-cube-favicon.svg')
+if (!existsSync(ART)) {
+  ok('the canonical cube artwork is present', false,
+    `${ART} is missing. Route A reads it as the icon source, so the pipeline `
+    + 'cannot run and the published icon cannot be validated.')
+} else {
+  const art = readFileSync(ART)
+  const publishedSvg = readdirSync(join(root, 'public'))
+    .find(f => /^favicon\.[0-9a-f]{8}\.svg$/.test(f))
+  if (!publishedSvg) {
+    ok('a hashed favicon SVG is published', false,
+      'no favicon.<hash>.svg in public/ — run `node scripts/build-favicon.mjs`.')
+  } else {
+    const pub = readFileSync(join(root, 'public', publishedSvg))
+    ok('the published icon is the supplied cube artwork, byte for byte',
+      Buffer.compare(art, pub) === 0,
+      `${publishedSvg} differs from public/brand/cube/tesseract-cube-favicon.svg. `
+      + 'Either the artwork changed without regenerating the icons (stale), or '
+      + 'something rewrote the published SVG (inconsistent). Re-run '
+      + '`node scripts/build-favicon.mjs`. Do NOT edit the published file to '
+      + 'match — the artwork is the source.')
+  }
+}
 
 // The social preview is a separate artefact and must not be disturbed by this.
 ok('the social preview is untouched by the icon pipeline',

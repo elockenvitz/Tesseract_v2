@@ -18,6 +18,7 @@ import { archiveCommittedVariant } from './intent-variant-service'
 import { moveTradeIdea, reconcileOutcomeAfterRevert } from './trade-idea-service'
 import { FINAL_STAGE } from '../ideas/stage-model'
 import { resolveAcceptSizingBasis, computeAcceptSizing, isRefusal } from '../decisions/accept-sizing'
+import { executeDecisionTrade, fetchBookDigest } from '../decisions/execute-decision-trade'
 import {
   assertBookablePrice,
   type PriceBasis,
@@ -452,12 +453,209 @@ function assertTradePriceIsBookable(
   )
 }
 
+/**
+ * A committed trade may not contradict the action it claims to be.
+ *
+ * ── Why this is here and not only in `computeAcceptSizing` ───────────────
+ *
+ * `accept-sizing` refuses a reversed direction too, which is what gives the
+ * PM a useful message in the approval preview. But `computeAcceptSizing` is
+ * reached by exactly ONE of the six callers that reach this function:
+ *
+ *     acceptFromInboxToAcceptedTrade   sized   <- the only one
+ *     createCorrectionTrade            unsized
+ *     bulkPromoteFromSimulation        unsized
+ *     createAdHocAcceptedTrade         unsized
+ *     bulkPromoteWithBatch             unsized
+ *     executeSimVariants (Trade Lab)   unsized
+ *
+ * So a guard placed only in the sizing path leaves five ways to book a buy
+ * that sells. `createAcceptedTrade` is the funnel all six pass through, and
+ * it is where `assertTradePriceIsBookable` already stands for the same
+ * reason -- so the direction rule goes beside it, not upstream of it.
+ *
+ * ── What is deliberately allowed ─────────────────────────────────────────
+ *
+ * A null or zero `delta_shares` passes. A trade with no share movement
+ * cannot reverse one: `apply_trade_to_holdings` writes nothing for it, and 4
+ * of production's 56 rows are legitimately unsized. A `hold` action, a new
+ * position and a full close all pass, because none of them pairs a
+ * direction-bearing action with a delta of the opposite sign.
+ *
+ * This is the application-side half. The database constraint in
+ * `20261219120000_accepted_trade_direction_invariant.sql` is the same rule
+ * at the only boundary a client cannot route around, because
+ * `accepted_trades` is inserted directly through PostgREST and its RLS
+ * policies gate WHO may write, never WHAT.
+ */
+export class ReversedTradeDirectionError extends Error {
+  readonly action: string
+  readonly deltaShares: number
+  constructor(subject: string, action: string, deltaShares: number) {
+    const claimed = action === 'buy' || action === 'add' ? 'increase' : 'reduce'
+    const actual = deltaShares > 0 ? 'buys' : 'sells'
+    super(
+      `Refusing to book ${subject}: the trade is recorded as "${action}", which should `
+      + `${claimed} the position, but it ${actual} ${Math.abs(deltaShares).toLocaleString()} `
+      + 'shares. A committed trade may not reverse the action it is recorded as. '
+      + 'Re-size the trade, or record it explicitly as the action it has become.',
+    )
+    this.name = 'ReversedTradeDirectionError'
+    this.action = action
+    this.deltaShares = deltaShares
+  }
+}
+
+/** Throws `ReversedTradeDirectionError` when the action and the delta disagree. */
+function assertTradeDirectionMatchesAction(input: CreateAcceptedTradeInput): void {
+  const delta = input.delta_shares
+  const action = input.action
+  if (delta == null || delta === 0 || !action) return
+
+  const increases = action === 'buy' || action === 'add'
+  const decreases = action === 'sell' || action === 'trim'
+  if (!increases && !decreases) return
+
+  if ((increases && delta < 0) || (decreases && delta > 0)) {
+    throw new ReversedTradeDirectionError(
+      input.asset_symbol ?? `asset ${input.asset_id}`,
+      action,
+      delta,
+    )
+  }
+}
+
+/**
+ * Raised when an execution path that has not yet been moved onto the
+ * authoritative boundary tries to write a trade.
+ */
+export class ExecutionPathNotIntegratedError extends Error {
+  readonly capability: string
+  constructor(capability: string, message: string) {
+    super(message)
+    this.name = 'ExecutionPathNotIntegratedError'
+    this.capability = capability
+  }
+}
+
+/**
+ * Refuse an execution path that has not yet been moved onto the authoritative
+ * boundary.
+ *
+ * ── Why a client-side refusal when the database already refuses ──────────
+ *
+ * It does not replace the database control and must not be mistaken for one.
+ * After containment (20261219210000), `authenticated` holds no INSERT on
+ * `accepted_trades` and no EXECUTE on `apply_trade_to_holdings`, so all five
+ * of these paths already fail at the server. That grant is the actual
+ * boundary: it holds whatever the browser believes, including against a user
+ * who edits this bundle or calls PostgREST directly.
+ *
+ * What the server cannot do is explain itself. It answers
+ * `permission denied for table accepted_trades`, which tells a portfolio
+ * manager nothing about what to do next. This throws first so the message
+ * names the capability and the reason, with the grant standing behind it as
+ * the thing that is actually load-bearing.
+ *
+ * ── Why at the entry points rather than inside `createAcceptedTrade` ─────
+ *
+ * It was written there first. Two problems. The gates at the top of that
+ * function — the price check and the direction invariant — would have been
+ * masked: a reversed trade would stop reporting
+ * `ReversedTradeDirectionError` and start reporting "this path is
+ * unavailable", so the tests proving the direction invariant would still
+ * pass while no longer observing it. And an unconditional throw mid-function
+ * left ~200 lines of unreachable code that TypeScript then reported two new
+ * diagnostics against.
+ *
+ * Refusing at each entry point keeps those gates intact and observable,
+ * creates no dead code, and makes every blocked path greppable by this
+ * function's name.
+ *
+ * ── Why not delete these paths ───────────────────────────────────────────
+ *
+ * Each is a real feature with its own preview, callers and tests. Deleting
+ * them would be a larger change than the correction they are blocked by and
+ * would discard working UI that only needs rerouting.
+ */
+export function refuseUnintegratedExecution(capability: string): void {
+  /*
+   * Declared `void`, not `never`, and that is deliberate rather than sloppy.
+   *
+   * A `never` return tells TypeScript the call cannot complete, so every
+   * statement after it in the calling function becomes unreachable and its
+   * control-flow analysis types the lot as `never`. Measured: 59 new
+   * diagnostics across these five entry points, things like
+   * "Property 'map' does not exist on type 'never'" — noise that buries any
+   * real error in files this correction has to stay reviewable in.
+   *
+   * `void` keeps the bodies analyzed exactly as before. The runtime
+   * behaviour is identical: it throws, and nothing after it runs.
+   */
+  throw new ExecutionPathNotIntegratedError(
+    capability,
+    `${capability.charAt(0).toUpperCase()}${capability.slice(1)} is temporarily `
+    + `unavailable. Committing a trade now goes through a single transaction `
+    + `that moves the position, the cash and the decision together, and this `
+    + `path has not been moved onto it yet, so it could still leave a trade `
+    + `recorded with no position behind it. Approving a recommendation from `
+    + `the Decision Inbox works normally. Simulations can still be built and `
+    + `reviewed; only promoting one to a committed trade is blocked.`,
+  )
+}
+
 export async function createAcceptedTrade(
   input: CreateAcceptedTradeInput
 ): Promise<AcceptedTradeWithJoins> {
+  /*
+   * ── THIS IS THE LEGACY WRITE PATH, AND IT IS CLOSED ─────────────────────
+   *
+   * Six entry points used to reach `accepted_trades` through this function.
+   * The Decision Inbox no longer does — it calls `execute_decision_trade`,
+   * which commits the trade, holdings, cash, event, decision status and
+   * proposal lifecycle in one transaction. The other five still arrive here,
+   * and this function cannot offer them any of those guarantees: it inserts,
+   * then separately calls `apply_trade_to_holdings`, and a failure between
+   * the two leaves a trade with no position behind it.
+   *
+   * ── Why a client-side refusal when the database already refuses ─────────
+   *
+   * It does not replace the database control, and it must not be mistaken
+   * for one. After containment (20261219210000), `authenticated` holds no
+   * INSERT on `accepted_trades` and no EXECUTE on `apply_trade_to_holdings`,
+   * so every one of these paths already fails at the server. That is the
+   * actual boundary, and it holds whatever the browser believes — a user
+   * editing this bundle, or calling PostgREST directly, still cannot write.
+   *
+   * What the server CANNOT do is explain itself. It answers
+   * `permission denied for table accepted_trades`, which tells a portfolio
+   * manager nothing about what to do next. So this throws first, naming the
+   * capability and the reason, and the grant stands behind it as the thing
+   * that is actually load-bearing.
+   *
+   * ── Why not simply delete these paths ──────────────────────────────────
+   *
+   * Each is a real feature with its own preview, its own tests and its own
+   * callers. Deleting them would be a larger change than the correction they
+   * are blocked by, and it would discard working UI that only needs
+   * rerouting. They are disabled, not removed, and the refusal names what is
+   * needed to restore each.
+   *
+   * Trade Lab simulation itself is untouched: building, editing and viewing
+   * a simulation writes to `simulations`, not to `accepted_trades`, and
+   * remains fully available. Only PROMOTING one to a committed trade is
+   * blocked.
+   */
   // Before the insert, and therefore before `applyTradeToHoldings` below.
   // Throws `UnusablePriceError`, naming the asset and the reason.
   const priceVerdict = assertTradePriceIsBookable(input)
+
+  /*
+   * Same position in the sequence, and for the same reason: a refused trade
+   * must cause zero writes. Both of these run before the insert, so before
+   * any holdings movement, any cash movement and any decision-status change.
+   */
+  assertTradeDirectionMatchesAction(input)
 
   const { data, error } = await db
     .from('accepted_trades')
@@ -1290,11 +1488,29 @@ export async function acceptFromInboxToAcceptedTrade(
    * never lost because it could not be priced, and sizing is never invented
    * to make the flow look complete.
    */
-  const basis = await resolveAcceptSizingBasis(
-    decisionRequest.portfolio_id,
-    assetId,
-    decisionRequest.trade_queue_item?.assets?.symbol ?? null,
-  )
+  /*
+   * The preview's book read and the digest of that book, issued together.
+   *
+   * `resolveAcceptSizingBasis` loads the holdings the preview is computed
+   * from; `fetchBookDigest` asks the server to describe the same snapshot.
+   * They are issued concurrently so they observe the book as nearly at one
+   * moment as two statements can, and the digest then travels with the
+   * approval: if any position moves before the PM commits, the authoritative
+   * boundary refuses rather than sizing against a book that no longer exists.
+   *
+   * The digest is computed SERVER-side, by `portfolio_book_digest`, and never
+   * recomputed here. A second implementation of the same hash in the browser
+   * is the duplication this correction exists to remove -- and a digest the
+   * client could compute is a digest the client could also fabricate.
+   */
+  const [basis, previewBookDigest] = await Promise.all([
+    resolveAcceptSizingBasis(
+      decisionRequest.portfolio_id,
+      assetId,
+      decisionRequest.trade_queue_item?.assets?.symbol ?? null,
+    ),
+    fetchBookDigest(decisionRequest.portfolio_id),
+  ])
   /*
    * ── The authoritative corporate-action check ──────────────────────────
    *
@@ -1310,7 +1526,6 @@ export async function acceptFromInboxToAcceptedTrade(
   const sized = isRefusal(basis)
     ? basis
     : computeAcceptSizing(basis, sizingInput, rawAction, assetId, {
-        symbol: decisionRequest.trade_queue_item?.assets?.symbol ?? null,
         intent: 'commit',
         acknowledgedUnverified,
       })
@@ -1342,102 +1557,146 @@ export async function acceptFromInboxToAcceptedTrade(
   }
   const computed = sized.computed
 
-  // Create accepted trade
-  const trade = await createAcceptedTrade({
-    portfolio_id: decisionRequest.portfolio_id,
-    asset_id: assetId,
-    action: rawAction,
-    sizing_input: sizingInput,
-    sizing_spec: sized.spec,
-    // Shares columns are Postgres integers; mirror the Trade Lab rounding.
-    target_weight: computed.target_weight ?? null,
-    target_shares: roundIntOrNull(computed.target_shares),
-    delta_weight: computed.delta_weight ?? null,
-    delta_shares: roundIntOrNull(computed.delta_shares),
-    notional_value: computed.notional_value ?? null,
-    price_at_acceptance: computed.price_used ?? null,
+  /*
+   * ── THE COMMIT. One call, one transaction. ──────────────────────────────
+   *
+   * This replaced a sequence of writes that could each fail independently:
+   * createAcceptedTrade (which itself inserted the trade and then called
+   * apply_trade_to_holdings), then updateDecisionRequest, then the proposal
+   * deactivation. A failure between any two left the book in a state nobody
+   * decided -- a trade with no holdings move, holdings moved with the
+   * decision still pending, a committed trade whose proposal stayed open.
+   *
+   * `execute_decision_trade` commits the trade, the holdings row, the cash
+   * line, the execution event with its price provenance, the decision status
+   * and the proposal lifecycle together, or commits none of them.
+   *
+   * ── What the preview is now FOR ─────────────────────────────────────────
+   *
+   * Everything above still runs: the book is read, the corporate-action
+   * registry is consulted, the price is gated, the size is computed. But the
+   * resulting numbers are no longer what gets written. They are sent as
+   * `expectedPrice` and `expectedDeltaShares` -- a claim about what the PM
+   * saw -- and the server refuses the commit if its own computation
+   * disagrees. The preview proposes; the boundary decides.
+   *
+   * That inversion is the point. Previously the browser decided the share
+   * count and the database wrote whatever it was handed, so a preview
+   * computed on a stale book, or on the wrong basis, committed silently.
+   *
+   * ── NO FALLBACK ────────────────────────────────────────────────────────
+   *
+   * If this call fails, the approval fails. There is deliberately no retry
+   * through the old path and no catch that degrades to a direct insert.
+   * `authenticated` no longer holds INSERT on accepted_trades or EXECUTE on
+   * apply_trade_to_holdings, so a fallback could not succeed anyway -- but
+   * the absence of one here is the readable statement of intent, rather than
+   * something a reader has to infer from a grant.
+   */
+  const committed = await executeDecisionTrade({
+    decisionRequestId: decisionRequest.id,
+    // What the PM saw. Checked, not trusted.
+    expectedPrice: computed.price_used ?? null,
+    expectedDeltaShares: roundIntOrNull(computed.delta_shares),
+    // The book the preview was computed against.
+    bookDigest: previewBookDigest,
+    modified: isModified,
+    decisionNote: decisionNote || null,
     /*
-     * The provenance the write boundary checks. It comes from the same
-     * normalization that produced the share count, so the number and its
-     * source cannot drift apart.
+     * The acceptance note's existing fallback chain, preserved exactly.
      *
-     * `allow_stale_basis` is true because this path sizes against the book's
-     * own carrying price on purpose: `target = current + delta` only closes
-     * when both sides are measured in the same money. The gating is recorded
-     * rather than waved through -- `computed.price_gated` is true for every
-     * book mark now, and `sized.priceWarning` carries the sentence the PM
-     * sees. Undated-with-a-basis and unsourced are still refused outright.
-     *
-     * C-1: `allow_severely_stale_basis` is deliberately NOT set here, and
-     * that absence is the fix. This is a financial commitment boundary -- it
-     * writes shares, a notional and an assumed execution price -- so a dated
-     * price past SEVERE_STALE_AFTER_MS now REFUSES rather than being waved
-     * through by the flag above. The refusal carries the age and the as-of
-     * so the PM is told what is wrong and what to do, instead of receiving a
-     * confidently wrong share count.
-     *
-     * Adding the flag here would undo C-1. If a case ever genuinely needs
-     * it, the acknowledgment belongs in front of the user with the share and
-     * cash comparison attached, not as a default on this object.
+     * An explicit PM note wins; otherwise the analyst's "why now" on the
+     * request, then the idea's thesis, then its rationale. Falls back, never
+     * overwrites. 15 of 52 committed production trades carry no note at all
+     * while all of these were sitting in this very object -- that is the
+     * defect this chain fixed, and moving the write into the RPC must not
+     * undo it.
      */
-    price_basis: computed.price_basis ?? null,
-    price_as_of: computed.price_as_of ?? null,
-    allow_stale_basis: true,
-    /*
-     * Provenance for whatever evidence this produces. Nothing observed a
-     * fill and nobody attested to one — a PM decision implied it, and the
-     * record says exactly that so a future broker-confirmed execution stays
-     * distinguishable.
-     */
-    execution_origin: EXECUTION_ORIGIN.pmAssumed,
-    asset_symbol: decisionRequest.trade_queue_item?.assets?.symbol ?? null,
-    portfolio_name: (decisionRequest as { portfolio?: { name?: string } }).portfolio?.name ?? null,
-    source: 'inbox',
-    decision_request_id: decisionRequest.id,
-    trade_queue_item_id: decisionRequest.trade_queue_item_id,
-    proposal_id: decisionRequest.proposal_id ?? null,
-    accepted_by: context.actorId,
-    /*
-     * The same precedence the Trade Lab execute path uses, for the same
-     * reason: a committed trade should not be the one record with no stated
-     * reason when a reason was sitting in the caller's own argument.
-     *
-     * This was `decisionNote || null`. The PM's note is optional in the single
-     * accept and is passed as `undefined` outright by the pair-leg accept, so
-     * the common case wrote NULL -- 15 of 52 committed trades in production
-     * have no note at all. Meanwhile `decisionRequest.context_note` (the
-     * analyst's "why now" on the request) and the idea's own rationale were
-     * both already in hand, in this very object, and discarded.
-     *
-     * Falls back, never overwrites: an explicit PM note still wins. The text
-     * is the analyst's existing words placed in the existing canonical field
-     * -- no new column, and nothing invented when all three are empty.
-     */
-    acceptance_note:
+    acceptanceNote:
       (decisionNote && decisionNote.trim())
       || (decisionRequest.context_note && decisionRequest.context_note.trim())
       || (decisionRequest.trade_queue_item?.thesis_text?.trim())
       || (decisionRequest.trade_queue_item?.rationale?.trim())
       || null,
+    sizingSpec: sized.spec ?? null,
+    /*
+     * The PM's approved size, from the preview that just resolved it. The
+     * decision record holds the ANALYST's number; this is the one the PM
+     * actually approved, and the boundary sizes against it.
+     */
+    approvedSizingWeight: computed.target_weight ?? null,
+    approvedSizingMode: 'weight',
+    sizingInput,
+    // Display-only, so a conflict names the security rather than a UUID.
+    symbol: decisionRequest.trade_queue_item?.assets?.symbol ?? null,
+    portfolioName: (decisionRequest as { portfolio?: { name?: string } }).portfolio?.name ?? null,
   })
 
-  // Update decision request status + link to the accepted trade
-  const status = isModified ? 'accepted_with_modification' : 'accepted'
-  await updateDecisionRequest(decisionRequest.id, {
-    status,
-    decisionNote: decisionNote || null,
-    acceptedTradeId: trade.id,
-  })
+  /*
+   * Read the committed row back for the caller's shape.
+   *
+   * A plain read, AFTER the transaction committed. It cannot partially
+   * succeed and it writes nothing, so it is outside the boundary on purpose
+   * -- putting a projection inside a financial transaction would mean a
+   * formatting problem could roll back a trade.
+   */
+  const { data: committedRow, error: readBackError } = await supabase
+    .from('accepted_trades')
+    .select(TRADE_SELECT)
+    .eq('id', committed.accepted_trade_id)
+    .single()
 
-  // Deactivate ALL active proposals for this trade idea + portfolio.
-  // Once the PM accepts a recommendation, all pending proposals for the same
-  // asset/idea are fulfilled — they should not remain in Trade Lab's Recommendations.
-  await supabase
-    .from('trade_proposals')
-    .update({ is_active: false, updated_at: new Date().toISOString() })
-    .eq('trade_queue_item_id', decisionRequest.trade_queue_item_id)
-    .eq('portfolio_id', decisionRequest.portfolio_id)
-    .eq('is_active', true)
+  if (readBackError || !committedRow) {
+    /*
+     * The trade IS committed -- this is a read failing, not the execution.
+     * Saying "the approval failed" here would be a lie that invites the PM to
+     * approve again, and the duplicate guard would then refuse the retry with
+     * a message about an already-executed recommendation. So the message says
+     * what actually happened.
+     */
+    throw new Error(
+      `The trade was committed (${committed.accepted_trade_id}) but could not be `
+      + `read back to update this screen. Do NOT approve again — the position `
+      + `has already moved. Reload the portfolio to see it.`,
+    )
+  }
+
+  const trade = committedRow as unknown as AcceptedTradeWithJoins
+
+  /*
+   * ── The Memory Spine's execution event ──────────────────────────────────
+   *
+   * RESTORED. The first version of this rewire dropped it, and a test caught
+   * it: `execution.recorded` used to be emitted inside
+   * `createAcceptedTrade`'s `executionProven` branch, which the inbox path no
+   * longer goes through. Removing the legacy sequence quietly removed the
+   * Spine event with it, so an executed trade would have left no execution
+   * record in memory at all.
+   *
+   * It stays AFTER the commit, deliberately. The trade is already durable;
+   * this is a derived record, and a failure to write it must not roll back a
+   * position that has moved. `provenance` says `pm-assumed` rather than
+   * `observed:holdings-apply` because the governed boundary moved the modeled
+   * book on a PM's authority — nobody observed a fill, and the Spine must not
+   * imply otherwise.
+   */
+  if (committed.delta_shares !== 0) {
+    const organizationId = await resolveOrganizationIdForPortfolio(decisionRequest.portfolio_id)
+    if (organizationId) {
+      await recordExecutionRecorded({
+        organizationId,
+        actorId: context.actorId,
+        acceptedTradeId: committed.accepted_trade_id,
+        portfolioId: decisionRequest.portfolio_id,
+        assetId,
+        decisionRequestId: decisionRequest.id,
+        tradeQueueItemId: decisionRequest.trade_queue_item_id ?? null,
+        proposalId: decisionRequest.proposal_id ?? null,
+        action: committed.action,
+        provenance: `pm-assumed:execute_decision_trade:${committed.funding}`,
+      })
+    }
+  }
 
   // Per-portfolio resolution: mark THIS portfolio's track as accepted, but
   // leave other portfolios' tracks untouched. The trade idea card stays

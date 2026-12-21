@@ -296,18 +296,26 @@ describe('the gate sits where every path must pass', () => {
      *
      * `createAdHocAcceptedTrade` is the deliberate exception: it passes no
      * price and no shares, so there is nothing to vouch for.
+     *
+     * UPDATED 2026-12-19: FOUR call sites, not five. The Decision Inbox left
+     * this function — it commits through `execute_decision_trade`, which
+     * establishes the price and its provenance server-side rather than being
+     * handed them. The count is asserted exactly so that a path REAPPEARING
+     * here fails: re-routing the inbox back through the legacy writer would
+     * take the count to five and break this test, which is the point.
      */
     const sites = service
       .split('createAcceptedTrade({')
       .slice(1)
       .map((s) => s.slice(0, s.indexOf('})')))
 
-    // correction, inbox, promote, batch promote, ad hoc
-    expect(sites).toHaveLength(5)
+    // correction, promote, batch promote, ad hoc. The inbox is no longer here.
+    expect(sites).toHaveLength(4)
+    expect(service).not.toContain('// Create accepted trade')
 
     // Every site that passes a price must also say where it came from.
     const priced = sites.filter((s) => s.includes('price_at_acceptance:'))
-    expect(priced).toHaveLength(4)
+    expect(priced).toHaveLength(3)
     expect(priced.filter((s) => !s.includes('price_basis:'))).toEqual([])
 
     // And the one that does not is the ad hoc path, named rather than

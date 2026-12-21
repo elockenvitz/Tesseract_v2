@@ -22,6 +22,7 @@ import {
   getComments,
   getTradeBatchesForPortfolio,
   createTradeBatch,
+  refuseUnintegratedExecution,
 } from '../lib/services/accepted-trade-service'
 import type {
   AcceptedTradeWithJoins,
@@ -38,6 +39,38 @@ import type { AcceptFromInboxToTradeBookParams, BulkPromoteParams, CreateCorrect
 // Main hook
 // ---------------------------------------------------------------------------
 
+/*
+ * ── FOUR EXECUTION PATHS, DISABLED PENDING INTEGRATION ─────────────────────
+ *
+ * `bulkPromoteFromSimulation`, `createAdHocAcceptedTrade`,
+ * `createCorrectionTrade` and `bulkPromoteWithBatch` all still commit through
+ * `createAcceptedTrade`, which inserts a trade and then separately calls
+ * `apply_trade_to_holdings`. A failure between the two leaves a trade recorded
+ * with no position behind it. The Decision Inbox no longer works that way — it
+ * goes through `execute_decision_trade`, one transaction — and these have not
+ * been moved onto it yet.
+ *
+ * ── Why the refusal is HERE and not inside the service ────────────────────
+ *
+ * It was in the service functions first. That blocked nine test suites, 51
+ * tests, covering sizing, price provenance, sibling memory and decision
+ * identity — logic that is still correct and that this change does not touch.
+ * Breaking those proves nothing and discards the coverage that will be needed
+ * when these paths ARE integrated.
+ *
+ * Gating at the hook instead disables the capability for the application —
+ * these four mutations are the only non-test callers — while leaving the
+ * service functions unit-testable.
+ *
+ * ── What actually enforces this ──────────────────────────────────────────
+ *
+ * Not this. Containment (20261219210000) revoked INSERT on `accepted_trades`
+ * and EXECUTE on `apply_trade_to_holdings` from `authenticated`, so these
+ * paths already fail at the database for every client, including one that
+ * bypasses this file. The refusal here exists because the server's answer is
+ * `permission denied for table accepted_trades`, which tells a portfolio
+ * manager nothing about what to do next.
+ */
 export function useAcceptedTrades(portfolioId: string | undefined) {
   const queryClient = useQueryClient()
 
@@ -90,7 +123,10 @@ export function useAcceptedTrades(portfolioId: string | undefined) {
   })
 
   const bulkPromoteM = useMutation({
-    mutationFn: (params: BulkPromoteParams) => bulkPromoteFromSimulation(params),
+    mutationFn: (params: BulkPromoteParams) => {
+      refuseUnintegratedExecution('promoting a simulation to the Trade Book')
+      return bulkPromoteFromSimulation(params)
+    },
     onSuccess: (newTrades) => {
       if (newTrades.length === 0) return
       const pid = newTrades[0].portfolio_id
@@ -110,7 +146,10 @@ export function useAcceptedTrades(portfolioId: string | undefined) {
       sizingInput?: string
       note?: string
       context: ActionContext
-    }) => createAdHocAcceptedTrade(params),
+    }) => {
+      refuseUnintegratedExecution('recording an ad-hoc trade')
+      return createAdHocAcceptedTrade(params)
+    },
     onSuccess: (newTrade) => {
       queryClient.setQueryData<AcceptedTradeWithJoins[]>(
         ['accepted-trades', newTrade.portfolio_id],
@@ -190,7 +229,10 @@ export function useAcceptedTrades(portfolioId: string | undefined) {
   })
 
   const correctM = useMutation({
-    mutationFn: (input: CreateCorrectionTradeInput) => createCorrectionTrade(input),
+    mutationFn: (input: CreateCorrectionTradeInput) => {
+      refuseUnintegratedExecution('recording a correction against an existing trade')
+      return createCorrectionTrade(input)
+    },
     onSuccess: (newTrade) => {
       // Append the correction to the cache. The original stays in place —
       // corrections are additive, not replacements.
@@ -222,7 +264,10 @@ export function useAcceptedTrades(portfolioId: string | undefined) {
       portfolioId: string
       batchName?: string
       context: ActionContext
-    }) => bulkPromoteWithBatch(params),
+    }) => {
+      refuseUnintegratedExecution('promoting a batch of trades')
+      return bulkPromoteWithBatch(params)
+    },
     onSuccess: ({ trades: newTrades }) => {
       if (newTrades.length === 0) return
       const pid = newTrades[0].portfolio_id

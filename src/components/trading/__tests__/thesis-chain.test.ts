@@ -90,7 +90,20 @@ describe('single execute records why', () => {
 describe('an inbox accept keeps the reason it was given', () => {
   const svc = src('lib/services/accepted-trade-service.ts')
   const fn = svc.slice(svc.indexOf('export async function acceptFromInboxToAcceptedTrade'))
-  const body = fn.slice(0, fn.indexOf('// Update decision request status'))
+  /*
+   * The slice boundary moved. It used to end at
+   * `// Update decision request status`, a comment that no longer exists:
+   * the decision status is now set inside `execute_decision_trade`, in the
+   * same transaction as the trade. With the anchor gone `indexOf` returned
+   * -1 and `slice(0, -1)` silently took almost the whole file, so these
+   * assertions were scanning far more than the function they name.
+   *
+   * These are source-text assertions, which cannot observe behaviour. The
+   * precedence they describe is now also covered behaviourally, against the
+   * arguments the approval actually sends, in
+   * `pilot-assumed-execution.test.ts` -> "sends the rationale it was given".
+   */
+  const body = fn.slice(0, fn.indexOf('// Read the committed row back'))
 
   it('falls back through the context it already holds', () => {
     expect(body).toContain('decisionRequest.context_note')
@@ -100,7 +113,7 @@ describe('an inbox accept keeps the reason it was given', () => {
 
   /* Falls back, never overwrites — an explicit PM note is the best answer. */
   it('still prefers the PM note when there is one', () => {
-    const note = body.slice(body.indexOf('acceptance_note:'))
+    const note = body.slice(body.indexOf('acceptanceNote:'))
     expect(note.indexOf('decisionNote')).toBeLessThan(note.indexOf('context_note'))
   })
 

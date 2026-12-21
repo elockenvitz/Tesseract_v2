@@ -112,7 +112,23 @@ export interface UpdateDecisionRequestInput {
  *                        re-narrate themselves whenever an idea was edited.
  *
  * No comments inside the template literal: PostgREST parses this string as a
- * select parameter and will reject anything that is not a column list.
+ * select parameter and will reject anything that is not a column list. A
+ * block comment placed inside it also BREAKS THE BUILD if it contains a
+ * backtick, because the literal ends there -- which is how `funding_model`
+ * below first landed, and the rule above is three lines from where it went.
+ *
+ * ── Why the portfolio join carries `funding_model` ───────────────────────
+ *
+ * The approval strip needs it to size a target weight. On a book with no
+ * cash line a purchase grows the denominator the weight is measured
+ * against, so the ordinary w*N/p lands below target and the execution
+ * boundary then refuses the approval for disagreeing with its own
+ * derivation -- which would block every approval on the seven production
+ * portfolios that hold no cash.
+ *
+ * It rides this join rather than being fetched separately so there is no
+ * second query to scope: a standalone read of the portfolios table is what
+ * the frontend tenant lint flagged, correctly.
  */
 const DECISION_REQUEST_SELECT = `
   id, trade_queue_item_id, requested_by, portfolio_id, proposal_id, accepted_trade_id,
@@ -122,7 +138,7 @@ const DECISION_REQUEST_SELECT = `
   requested_action, submission_snapshot, proposal_version_id,
   created_at, updated_at,
   requester:requested_by (id, email, first_name, last_name),
-  portfolio:portfolio_id (id, name),
+  portfolio:portfolio_id (id, name, funding_model),
   proposal_version:proposal_version_id (
     id, version_number, action, idea_stage, weight, shares, sizing_mode, sizing_context,
     notes, thesis_text, rationale, conviction, target_price, stop_loss, take_profit,

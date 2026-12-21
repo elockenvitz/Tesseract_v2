@@ -21,10 +21,28 @@ import { TesseractLoader } from './TesseractLoader'
  * never appears is better than one that flashes — the screen simply changes.
  * This is the older of the two rules and the one that matters most.
  *
- * **A minimum life once it has.** Having committed to showing the mark, it
- * stays for `MIN_VISIBLE_MS` even if the data lands immediately after. Without
- * this the delay just moves the flicker: a request that takes 210ms would show
- * the loader for 10ms.
+ * ── 2026-12-20: the minimum visible time was REMOVED ─────────────────────
+ *
+ * There used to be a second rule here: having committed to showing the mark, it
+ * stayed for `MIN_VISIBLE_MS` (450ms) even if the data landed immediately
+ * after. The argument was that the delay alone just moves the flicker, since a
+ * request taking 210ms would show the loader for 10ms.
+ *
+ * That argument is real but it was paid for in the wrong currency. The cost was
+ * that a screen which was READY TO DRAW was held back — a load finishing at
+ * 210ms kept the reader waiting until 650ms, and the application was made
+ * slower to make an animation look better. The approved contract is that the
+ * application renders the moment it is ready, always.
+ *
+ * The 200ms delay stays and does the real work: it is the rule that stops most
+ * flickers, because a warm query returns inside it and the loader never appears
+ * at all. What remains possible is a narrow case — a load finishing just after
+ * 200ms shows the mark briefly. That is accepted deliberately in exchange for
+ * never making anyone wait on a frame.
+ *
+ * Note that the original "a phrase cut off is a flicker" reasoning is also
+ * weaker now than when it was written: Mode A rests for 400ms per cycle rather
+ * than running a 4.5s three-beat phrase, so there is less of a phrase to cut.
  *
  * ── Where this belongs, and where it does not ─────────────────────────────
  *
@@ -44,10 +62,14 @@ import { TesseractLoader } from './TesseractLoader'
 export const DELAY_MS = 200
 
 /**
- * About one beat of the 4.5s loop — enough to read as a considered pause
- * rather than a blink, without holding a screen back that is ready to draw.
+ * There is deliberately no minimum visible duration.
+ *
+ * Kept as a named export at 0 so a caller or test that still imports it reads
+ * as "no hold" rather than failing to resolve, and so the intent is greppable:
+ * the absence of a hold here is a decision, not an oversight someone should
+ * helpfully restore. Nothing in the component reads it.
  */
-export const MIN_VISIBLE_MS = 450
+export const MIN_VISIBLE_MS = 0
 
 interface PageLoaderProps {
   /** Whether the thing being waited on is still pending. */
@@ -75,19 +97,25 @@ export function useDeferredLoading(loading: boolean): boolean {
   const [visible, setVisible] = useState(false)
 
   useEffect(() => {
-    if (loading) {
-      // Nothing at all until the wait has proved itself long.
-      const t = setTimeout(() => setVisible(true), DELAY_MS)
-      return () => clearTimeout(t)
+    if (!loading) {
+      /*
+       * Ready: clear immediately, with no timer at all. This is the half of the
+       * contract that was previously a 450ms setTimeout, and it is now
+       * synchronous — there is nothing to schedule, so there is nothing that can
+       * fire after an unmount or outlive a navigation.
+       *
+       * Setting state to a value it already holds is a no-op in React, so the
+       * common case (never became visible) costs no render.
+       */
+      setVisible(false)
+      return
     }
-    if (!visible) return
-    // Shown, and now finished: hold the rest of the minimum. Measured from the
-    // moment it became visible, so a 5s load hides the instant it lands.
-    const t = setTimeout(() => setVisible(false), MIN_VISIBLE_MS)
+    // Still waiting: nothing at all until the wait has proved itself long. The
+    // cleanup cancels this on unmount and on any change of `loading`, so a fast
+    // load that resolves inside the window never shows the loader and never
+    // leaves a timer behind.
+    const t = setTimeout(() => setVisible(true), DELAY_MS)
     return () => clearTimeout(t)
-    // `visible` is deliberately absent: including it would restart the hold
-    // timer on the state change it causes, and the loader would never clear.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading])
 
   return visible

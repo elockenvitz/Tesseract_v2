@@ -1,6 +1,30 @@
 -- =============================================================================
 -- accepted_trades price provenance — CONSTRAINT BEHAVIOUR test
 --
+-- ── PARTLY SUPERSEDED, 2026-12-20 ───────────────────────────────────────────
+--
+-- 20261220150000_price_provenance_guards_writes_not_annotations.sql REPLACES
+-- the CHECK constraint this file tests with a BEFORE INSERT OR UPDATE trigger.
+-- After that migration, CRITERION 2 (the constraint exists and is NOT VALID)
+-- and CRITERION 9 (VALIDATE must fail) no longer describe the shipped
+-- mechanism -- there is no constraint left to inspect or validate. Every
+-- BEHAVIOURAL criterion in this file still holds, because the trigger enforces
+-- the same predicate.
+--
+-- Why it was replaced: a CHECK is re-evaluated on every UPDATE, against the
+-- whole row, so it made any historical trade with a positive price, a position
+-- move and no provenance READ-ONLY -- blocking the annotation and revert that
+-- the execution containment release deliberately preserved. On production that
+-- is 52 of 56 trades.
+--
+-- The trigger's behaviour, including that it still refuses a price written
+-- onto such a row, is proved by:
+--   supabase/tests/accepted-trade-price-provenance-trigger.sql
+--
+-- This file is kept, not deleted: it is the record of what the constraint
+-- actually did, and its CRITERION 9 is the evidence that NOT VALID was
+-- load-bearing rather than decoration.
+--
 -- Proves what `20261211170000_accepted_trade_price_provenance.sql` actually
 -- does, by applying it and inserting rows. Not an RLS suite, and deliberately
 -- not in the `_sec_results` house style: the subject is a CHECK constraint on

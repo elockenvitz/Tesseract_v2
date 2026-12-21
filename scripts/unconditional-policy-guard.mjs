@@ -854,9 +854,167 @@ export function classify(inventory, knownTables = RATCHETED) {
     })
   }
 
-  return [...findings, ...siblings].sort((a, b) =>
+  return applyReviewedRecognition([...findings, ...siblings], inventory).sort((a, b) =>
     a.severity.localeCompare(b.severity) || a.table.localeCompare(b.table) ||
     String(a.policy).localeCompare(String(b.policy)))
+}
+
+/**
+ * Per-FINDING recognition, for a policy whose caller check is real but lives one
+ * function call away where this analyser cannot read it.
+ *
+ * ── Why this is not another ratchet entry ─────────────────────────────────
+ *
+ * The five seeded sets above are keyed by TABLE. Adding `team_access_requests`
+ * to one of them would have silenced all seven of its policies, including
+ * policies not yet written. That is too broad to be evidence of anything, and it
+ * is the opposite of what a ratchet is for.
+ *
+ * So this set is keyed by the exact finding -- table, policy name, command AND
+ * severity -- and additionally pinned to two things that make the recognition
+ * fall away the moment its basis changes:
+ *
+ *   shape    the policy's own branch counts from the capture. A policy that is
+ *            edited almost always changes these, and a NEW policy cannot match
+ *            an entry at all because the name is part of the key.
+ *
+ *   helpers  a fingerprint of each reviewed authorization helper's definition,
+ *            taken from the capture's `reviewed_helpers` map. If someone edits
+ *            `is_coverage_admin_for_org` -- the function that actually binds the
+ *            caller -- the fingerprint moves and the finding goes back to NEW.
+ *            That is the whole point: the recognition rests on those bodies, so
+ *            it must not outlive them.
+ *
+ * Nothing here changes detection or severity. The finding is still produced,
+ * still printed, still counted at its own severity; only `known` flips, exactly
+ * as it does for a ratcheted table. And recognition is refused outright when the
+ * capture carries no `reviewed_helpers` map, so an old capture cannot grant it.
+ *
+ * ── The evidence, read from production on 2026-12-20 ──────────────────────
+ *
+ *   is_coverage_admin_for_org(p_org uuid)   STABLE SECURITY DEFINER, search_path
+ *   pinned, ACL postgres/authenticated/service_role -- no anon, no PUBLIC:
+ *
+ *     SELECT p_org IS NOT NULL AND EXISTS (
+ *       SELECT 1 FROM org_chart_node_members ncm
+ *       JOIN org_chart_nodes n ON n.id = ncm.node_id
+ *                            AND n.organization_id = p_org
+ *                            AND n.is_active IS NOT FALSE
+ *       JOIN organization_memberships m ON m.user_id = ncm.user_id
+ *                            AND m.organization_id = p_org
+ *                            AND m.status = 'active'
+ *                            AND (m.expires_at IS NULL OR m.expires_at > now())
+ *       WHERE ncm.user_id = auth.uid()
+ *         AND ncm.is_coverage_admin = true
+ *         AND ncm.coverage_admin_blocked IS NOT TRUE)
+ *
+ *   It opens with `p_org IS NOT NULL`, so it FAILS CLOSED when the row's org
+ *   cannot be resolved -- the hole that would have made these findings real.
+ *   It binds the caller with auth.uid(), requires an active unexpired membership
+ *   in that same organization, and lets blocked beat granted.
+ *
+ *   team_access_request_owner_org(text, uuid) resolves the owning org FROM THE
+ *   ROW and returns NULL for an unknown request type or a null target. It has no
+ *   auth.uid() by design: it is the lookup, and the authority test is applied to
+ *   its result.
+ *
+ * So the composed predicate reads: "the caller is an active, non-blocked
+ * coverage admin in the organization that owns this row's target." That is
+ * correct authorization, and the detector flags it only because the policy TEXT
+ * contains no auth.uid().
+ *
+ * These are recognized, NOT resolved. The heuristic is right to distrust
+ * caller-free policy text, and must keep reporting it.
+ */
+export const REVIEWED_TRANSITIVE_FINDINGS = [
+  {
+    table: 'team_access_requests',
+    policy: 'Coverage admins action requests for resources they administer',
+    cmd: 'UPDATE',
+    severity: 'SEV2_WHOLLY_OPEN',
+    shape: { qual_branches: 1, qual_open: 1, check_branches: 1, check_open: 1 },
+    helpers: {
+      'is_coverage_admin_for_org(uuid)': '7769684c6d6230ccef5bdf6a01fcfda5',
+      'team_access_request_owner_org(text,uuid)': 'b6b6595f9870ed44de28f778fa70aa4f',
+    },
+  },
+  {
+    table: 'team_access_requests',
+    policy: 'Coverage admins view requests for resources they administer',
+    cmd: 'SELECT',
+    severity: 'SEV2_WHOLLY_OPEN',
+    shape: { qual_branches: 1, qual_open: 1, check_branches: 0, check_open: 0 },
+    helpers: {
+      'is_coverage_admin_for_org(uuid)': '7769684c6d6230ccef5bdf6a01fcfda5',
+      'team_access_request_owner_org(text,uuid)': 'b6b6595f9870ed44de28f778fa70aa4f',
+    },
+  },
+  {
+    table: 'user_profile_extended',
+    policy: 'user_profile_extended_select_admin',
+    cmd: 'SELECT',
+    severity: 'SEV3_TRANSITIVE_ONLY',
+    shape: { qual_branches: 1, qual_open: 1, check_branches: 0, check_open: 0 },
+    helpers: {
+      'is_coverage_admin_for_org(uuid)': '7769684c6d6230ccef5bdf6a01fcfda5',
+    },
+  },
+]
+
+/** Every helper signature any recognition rests on, for the capture to fingerprint. */
+export function reviewedHelperSignatures() {
+  const out = new Set()
+  for (const e of REVIEWED_TRANSITIVE_FINDINGS) for (const sig of Object.keys(e.helpers)) out.add(sig)
+  return [...out].sort()
+}
+
+/**
+ * Flip `known` on a finding that an entry recognizes, and ONLY then.
+ * Returns the reason it did not, so the report can say so out loud.
+ */
+export function reviewedRecognition(finding, inventory, policyRecord) {
+  const entry = REVIEWED_TRANSITIVE_FINDINGS.find(e =>
+    e.table === finding.table && e.policy === finding.policy &&
+    e.cmd === finding.cmd && e.severity === finding.severity)
+  if (!entry) return { recognized: false, reason: 'no reviewed entry for this exact finding' }
+
+  const fp = inventory?.reviewed_helpers
+  if (!fp || typeof fp !== 'object') {
+    return { recognized: false, reason: 'capture carries no reviewed_helpers fingerprints' }
+  }
+  for (const [sig, want] of Object.entries(entry.helpers)) {
+    if (fp[sig] !== want) {
+      return {
+        recognized: false,
+        reason: `reviewed helper ${sig} changed (captured ${fp[sig] ?? 'MISSING'}, reviewed ${want})`,
+      }
+    }
+  }
+  if (!policyRecord) return { recognized: false, reason: 'policy not present in the capture' }
+  for (const [k, want] of Object.entries(entry.shape)) {
+    if (Number(policyRecord[k] ?? 0) !== want) {
+      return { recognized: false, reason: `policy shape changed: ${k} is ${policyRecord[k]}, reviewed ${want}` }
+    }
+  }
+  return { recognized: true, reason: null }
+}
+
+function applyReviewedRecognition(findings, inventory) {
+  const byKey = new Map((inventory?.policies ?? []).map(p => [`${p.table}\u0000${p.name}\u0000${p.cmd}`, p]))
+  for (const f of findings) {
+    if (f.known) continue
+    const r = reviewedRecognition(f, inventory, byKey.get(`${f.table}\u0000${f.policy}\u0000${f.cmd}`))
+    if (r.recognized) {
+      f.known = true
+      f.reviewed = true
+    } else if (REVIEWED_TRANSITIVE_FINDINGS.some(e =>
+        e.table === f.table && e.policy === f.policy && e.cmd === f.cmd)) {
+      // An entry exists for this policy but did not apply. Say why, loudly --
+      // a recognition that silently stops matching is how this goes wrong.
+      f.recognitionRefused = r.reason
+    }
+  }
+  return findings
 }
 
 /**

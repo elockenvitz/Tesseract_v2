@@ -42,6 +42,7 @@ import {
 import type { DecisionRequest, DecisionRequestStatus, DeferralTrigger, TradeAction } from '../../types/trading'
 import { useBookRegistry, useCurrentBook, weightOf } from '../../hooks/useCurrentBook'
 import { ApproveExecutePreview } from './ApproveExecutePreview'
+import type { FundingModel } from '../../lib/decisions/accept-sizing'
 import { usePilotMode } from '../../hooks/usePilotMode'
 import { usePilotProgress } from '../../hooks/usePilotProgress'
 import { isPilotExampleRequest, PILOT_EXAMPLE_HINT } from '../../lib/pilot/pilot-inbox'
@@ -1784,6 +1785,22 @@ function PortfolioRow({
   const [deferPriceValue, setDeferPriceValue] = useState('')
   const [deferEventDescription, setDeferEventDescription] = useState('')
   const [deferNote, setDeferNote] = useState('')
+  /*
+   * Read off the join the inbox already makes, not from a query of its own.
+   *
+   * A standalone read of the portfolios table was the first attempt and the
+   * frontend tenant lint rejected it for having no organization_id filter.
+   * It was right, and carrying the field on the existing join is better than
+   * an exemption: there is no second query to scope.
+   *
+   * `undefined` means the portfolio has declared nothing, which the sizing
+   * path treats as "cash line or refuse" rather than guessing.
+   */
+  const fundingModel =
+    request.portfolio?.funding_model === 'unfunded_model'
+      || request.portfolio?.funding_model === 'cash_funded'
+      ? (request.portfolio.funding_model as FundingModel)
+      : undefined
   const snapshot = request.submission_snapshot as any
   // What was recommended, resolved once: frozen version first, then the
   // pre-versioning snapshot, then an honest gap. Current idea state is never
@@ -2272,6 +2289,7 @@ function PortfolioRow({
               isModified={overrideWeight != null && analystWeight != null && parseFloat(overrideWeight) !== analystWeight}
               analystWeight={analystWeight}
               affectedSymbols={affectedSymbols}
+              fundingModel={fundingModel}
             />
           )}
 

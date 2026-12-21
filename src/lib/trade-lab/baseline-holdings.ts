@@ -43,6 +43,7 @@
  * failure this repository has hit most often.
  */
 import { markFor, type BookMarks, type HoldingRow } from '../portfolio/holdings'
+import { isCashLine } from '../signals/instruments'
 import type { BaselineHolding } from '../../types/trading'
 
 /** A `portfolio_holdings` row joined to its asset, as the page selects it. */
@@ -68,6 +69,27 @@ export interface BaselineResult {
   unpriced: string[]
   /** Distinct price origins used, so a mixed basis cannot pass unnoticed. */
   originsUsed: string[]
+  /**
+   * Non-cash symbols that resolved to the CARRYING price.
+   *
+   * `originsUsed` reports that a `book_mark` was used somewhere; it cannot
+   * say whether that was legitimate. Cash is marked at par and `markFor`
+   * reports par as `book_mark`, so a book holding CASH_USD always carries a
+   * `book_mark` origin and a caller refusing on `originsUsed` alone would
+   * refuse every funded book.
+   *
+   * This names the lines where it is NOT legitimate: a security valued at
+   * what it cost because no stored close could be found for it. Non-empty
+   * means the baseline silently MIXES bases -- some positions at market,
+   * these at cost -- which is worse than being wholly on one basis, because
+   * the weights are then computed against a denominator that is part market
+   * value and part history.
+   *
+   * It is deliberately separate from `unpriced`. `unpriced` means there was
+   * no usable number at all; this means there was a number and it was the
+   * wrong KIND of number, which is the failure that reads as confident.
+   */
+  carryingPriced: string[]
 }
 
 /**
@@ -128,5 +150,11 @@ export function buildBaselineHoldings(
     totalValue,
     unpriced: priced.filter(p => !p.usable).map(p => p.symbol || p.row.asset_id),
     originsUsed: [...new Set(priced.filter(p => p.usable).map(p => p.origin))],
+    // A security that fell back to its carrying price. Cash is excluded
+    // because par IS its correct mark and `markFor` reports par as
+    // `book_mark`; see the field's doc comment.
+    carryingPriced: priced
+      .filter(p => p.usable && p.origin === 'book_mark' && !isCashLine(p.symbol))
+      .map(p => p.symbol || p.row.asset_id),
   }
 }

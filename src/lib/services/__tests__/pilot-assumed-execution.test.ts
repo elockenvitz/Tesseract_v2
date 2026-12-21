@@ -37,6 +37,26 @@ type Op = [string, unknown[]]
 const store = vi.hoisted(() => ({
   calls: [] as Array<{ table: string; ops: Op[] }>,
   rpc: [] as Array<{ fn: string; args: Record<string, unknown> }>,
+  /** What the authoritative boundary returned, as the app received it. */
+  committed: null as Record<string, unknown> | null,
+  /** The server's description of the book the preview was built against. */
+  bookDigest: 'digest-shop-book' as string | null,
+  /** The funding treatment the boundary reports back. */
+  serverFunding: 'cash_funded' as string,
+  /**
+   * What the PORTFOLIO declares, as the client reads it when sizing.
+   *
+   * Distinct from `serverFunding`, which is what the boundary reports back
+   * after committing. Both default to cash so these tests exercise the
+   * commit path rather than the funding gate.
+   */
+  fundingModel: 'cash_funded' as string | null,
+  /** Make the server disagree with the preview on purpose. */
+  serverDeltaOverride: null as number | null,
+  /** Make the boundary refuse outright. */
+  rpcError: null as { code?: string; message: string } | null,
+  /** A trade already exists against this recommendation, revert or not. */
+  alreadyExecuted: false,
   /** portfolio_holdings, the SHOP book as production carried it. */
   holdings: [] as Array<Record<string, unknown>>,
   /** trade_idea_portfolios rows for the idea. */
@@ -92,33 +112,178 @@ const moves = vi.hoisted(() => ({ calls: [] as Array<Record<string, unknown>> })
 
 const has = (ops: Op[], name: string) => ops.some(([op]) => op === name)
 /** The last trade update. `Array.prototype.at` is outside this project's lib target. */
-const lastUpdate = () => store.tradeUpdates[store.tradeUpdates.length - 1]
+
 const arg0 = (ops: Op[], n: string) => ops.find(([o]) => o === n)?.[1][0] as Record<string, unknown> | undefined
 
 vi.mock('../../supabase', () => ({
   supabase: {
     /**
-     * `apply_trade_to_holdings`, reproducing the guard order that made the
-     * original defect silent: the missing-shares check RETURNS `applied:
-     * false` and comes BEFORE the price check, so an unsized trade never
-     * raises and never reaches the price guard.
+     * ── The authoritative execution boundary, as a double ────────────────
+     *
+     * REWRITTEN 2026-12-19. This used to stand in for
+     * `apply_trade_to_holdings`, and the assertions below checked the share
+     * count the client sent it. The application no longer does that, and
+     * `authenticated` no longer holds EXECUTE on that function, so asserting
+     * it would be asserting a revoked mechanism.
+     *
+     * ── What this double can and cannot prove ────────────────────────────
+     *
+     * It CANNOT prove that the server computes the size independently. A
+     * TypeScript stand-in asked to recompute NAV would just be a second
+     * implementation of the preview, and agreeing with itself proves
+     * nothing. That property is proven where it actually lives — against a
+     * real PostgreSQL cluster, in the 36-check boundary suite, where
+     * `execute_decision_trade` derives price, NAV, current weight and target
+     * shares from the book with the client's claim withheld.
+     *
+     * What it CAN prove, and what these tests are for, is the application's
+     * half of the contract:
+     *   - the approval goes through `execute_decision_trade` and nowhere else
+     *   - `apply_trade_to_holdings` is never called
+     *   - the preview's price and share count travel as a CLAIM to be checked
+     *   - the book digest travels with the approval
+     *   - a refusal surfaces verbatim and does NOT fall back to the old path
+     *   - the rationale chain still reaches the committed record
+     *
+     * `store.rpcError` makes the boundary refuse; `store.serverDeltaOverride`
+     * makes it disagree with the preview.
      */
     rpc: async (fn: string, args: Record<string, unknown>) => {
       store.rpc.push({ fn, args })
-      if (fn !== 'apply_trade_to_holdings') return { data: null, error: null }
-      const target = args.p_target_shares as number | null
-      const delta = args.p_delta_shares as number | null
-      if (target == null && delta == null) {
-        return { data: { shares_before: 0, shares_after: 0, price_used: 0, applied: false }, error: null }
+
+      if (fn === 'portfolio_book_digest') {
+        return { data: store.bookDigest, error: null }
       }
-      const price = args.p_price as number
-      if (price == null || price <= 0) return { data: null, error: { message: 'price must be positive' } }
-      const before = 12000
-      const after = target ?? before + (delta ?? 0)
-      return {
-        data: { shares_before: before, shares_after: after, price_used: price, applied: true },
-        error: null,
+
+      if (fn === 'execute_decision_trade') {
+        if (store.rpcError) return { data: null, error: store.rpcError }
+
+        /*
+         * `idx_accepted_trades_unique_open` still binds inside the RPC's
+         * insert — the boundary did not replace that invariant, it inherits
+         * it. The index raises a bare Postgres unique violation, and the PM
+         * must never see one, so the double raises exactly what Postgres
+         * would and the assertions check the translation.
+         */
+        if (store.openTrades.some(t => t.portfolio_id === 'p1' && t.asset_id === 'a-shop')) {
+          return {
+            data: null,
+            error: {
+              code: '23505',
+              message:
+                'duplicate key value violates unique constraint '
+                + '"idx_accepted_trades_unique_open"',
+            },
+          }
+        }
+
+        /* One execution per recommendation, for all time. */
+        if (store.alreadyExecuted) {
+          return {
+            data: null,
+            error: {
+              code: '23505',
+              message:
+                'duplicate key value violates unique constraint '
+                + '"idx_accepted_trades_one_execution_per_decision"',
+            },
+          }
+        }
+
+        const claimedDelta = args.p_expected_delta_shares as number | null
+        const claimedPrice = args.p_expected_price as number | null
+
+        // Stale book: the digest the preview carried no longer describes it.
+        const sentDigest = args.p_book_digest as string | null
+        if (sentDigest != null && sentDigest !== store.bookDigest) {
+          return {
+            data: null,
+            error: {
+              code: '55000',
+              message:
+                'Refusing to execute: the portfolio changed after this preview was built. '
+                + 'A position other than SHOP may have moved, which changes NAV and '
+                + 'therefore the target size. Re-open the recommendation.',
+            },
+          }
+        }
+
+        // The server disagreeing with the preview, on demand.
+        if (store.serverDeltaOverride != null && claimedDelta !== store.serverDeltaOverride) {
+          return {
+            data: null,
+            error: {
+              code: '55000',
+              message:
+                `Refusing to execute: the preview showed ${claimedDelta} shares but the `
+                + `authoritative sizing is ${store.serverDeltaOverride} shares. The book `
+                + `has moved since the preview was built.`,
+            },
+          }
+        }
+
+        const row = store.holdings.find(h => h.asset_id === 'a-shop')
+        const before = (row?.shares as number | undefined) ?? 0
+        const delta = claimedDelta ?? 0
+        const price = claimedPrice ?? 0
+
+        store.committed = {
+          accepted_trade_id: 'at-1',
+          action: 'sell',
+          current_shares: before,
+          target_shares: before + delta,
+          delta_shares: delta,
+          price,
+          price_basis: 'stored_close',
+          funding: store.serverFunding,
+          decision_status: args.p_decision_status as string,
+        }
+        /*
+         * One call committed the trade, the holdings move, the event and the
+         * decision status, so the double records all of them here. That the
+         * event is written by the SAME statement is the property under test;
+         * the old sequence wrote it in a separate round trip that could fail
+         * on its own.
+         */
+        store.events.push({
+          /*
+           * The shape the RPC actually inserts. `manual` +
+           * detected_by_system:false is the table's existing way of saying
+           * nobody watched this happen, which is what keeps a future
+           * broker-confirmed fill distinguishable from a pilot assumption.
+           */
+          source_type: 'manual',
+          detected_by_system: false,
+          status: 'complete',
+          metadata: {
+            origin: 'pm_assumed_execution',
+            accepted_trade_id: 'at-1',
+            price_basis: 'stored_close',
+            funding: store.serverFunding,
+          },
+        } as never)
+        store.tradeRow = {
+          id: 'at-1',
+          delta_shares: delta,
+          target_shares: before + delta,
+          price_at_acceptance: price,
+          notional_value: Math.abs(delta * price),
+          price_basis: 'stored_close',
+          execution_status: 'complete',
+          reconciliation_status: 'matched',
+          acceptance_note: args.p_acceptance_note as string | null,
+          source: 'inbox',
+        }
+        return { data: store.committed, error: null }
       }
+
+      /*
+       * Everything else, `apply_trade_to_holdings` included, is recorded and
+       * answered with nothing. The assertions require that it is never
+       * reached: it is revoked from `authenticated` in production, so a call
+       * here would surface to a PM as a bare permission error.
+       */
+      return { data: null, error: null }
     },
     from: (table: string) => {
       const call = { table, ops: [] as Op[] }
@@ -130,7 +295,15 @@ vi.mock('../../supabase', () => ({
       chain.then = (resolve: (v: unknown) => unknown) => {
         let data: unknown = null
         if (table === 'portfolios') {
-          data = { holdings_source: store.holdingsSource, organization_id: 'org-1' }
+          // `funding_model` added 2026-12-19: this book has no cash line, and
+          // the sizing path refuses an undeclared treatment rather than
+          // guessing a denominator. The gate has its own coverage in
+          // `funding-model-sizing.test.ts` and DB checks T26/T27.
+          data = {
+            holdings_source: store.holdingsSource,
+            organization_id: 'org-1',
+            funding_model: store.fundingModel,
+          }
         } else if (table === 'portfolio_holdings') {
           data = has(call.ops, 'maybeSingle') ? { id: 'h-1', shares: 12000 } : store.holdings
         } else if (table === 'price_history_cache') {
@@ -221,11 +394,15 @@ import { acceptFromInboxToAcceptedTrade, EXECUTION_ORIGIN } from '../accepted-tr
 import { rejectFromInbox } from '../inbox-accept-pipeline'
 import { isApproveExecuteError, type ApproveExecuteError } from '../../decisions/approve-errors'
 
-/** Calls to the holdings RPC that actually carried a quantity to apply. */
-const appliedCalls = () =>
-  store.rpc.filter(r =>
-    r.fn === 'apply_trade_to_holdings'
-    && (r.args.p_target_shares != null || r.args.p_delta_shares != null))
+/**
+ * Calls to the LEGACY holdings RPC. Must always be empty: it is revoked from
+ * `authenticated`, so reaching it would surface to a PM as a bare permission
+ * error rather than anything actionable.
+ */
+const appliedCalls = () => store.rpc.filter(r => r.fn === 'apply_trade_to_holdings')
+
+/** The arguments the approval sent to the authoritative boundary. */
+const executionCall = () => store.rpc.find(r => r.fn === 'execute_decision_trade')
 
 /** The live SHOP book: 12,000 sh @ $82.40 in a $34,779,457.07 portfolio. */
 const SHOP_BOOK = [
@@ -268,7 +445,13 @@ beforeEach(() => {
   store.moveWrites = true
   store.cachedClose = null
   store.holdingsSource = 'manual_eod'
+  store.fundingModel = 'cash_funded'
   store.openTrades = []
+  store.alreadyExecuted = false
+  store.committed = null
+  store.rpcError = null
+  store.serverDeltaOverride = null
+  store.bookDigest = 'digest-shop-book'
   memory.execution = []
   moves.calls = []
   drUpdates.calls = []
@@ -284,17 +467,66 @@ describe('approve → assumed execution, end to end', () => {
     expect(trade.notional_value).toBeGreaterThan(0)
   })
 
-  it('reaches the holdings RPC with real quantities', async () => {
+  it('commits through the authoritative boundary and never the legacy RPC', async () => {
     await accept()
-    const apply = store.rpc.find(r => r.fn === 'apply_trade_to_holdings')
-    expect(apply).toBeTruthy()
-    expect(apply!.args.p_delta_shares).toBe(-2110)
-    expect(apply!.args.p_price).toBe(82.4)
+    const call = executionCall()
+    expect(call).toBeTruthy()
+    expect(call!.args.p_decision_request_id).toBe('dr-1')
+    // The legacy path is not merely unused — it must not be touched at all.
+    expect(appliedCalls()).toHaveLength(0)
   })
 
-  it('moves holdings exactly once', async () => {
+  it('sends the preview as a claim the boundary can check, not as an instruction', async () => {
     await accept()
-    expect(store.rpc.filter(r => r.fn === 'apply_trade_to_holdings')).toHaveLength(1)
+    const call = executionCall()!
+    // What the PM saw, travelling so the server can refuse on disagreement.
+    expect(call.args.p_expected_delta_shares).toBe(-2110)
+    expect(call.args.p_expected_price).toBe(82.4)
+    /*
+     * And what it must NOT send. The portfolio, the asset and the target are
+     * derived server-side from the decision record; a caller that could
+     * supply them could execute against a book it does not own.
+     */
+    expect(call.args).not.toHaveProperty('p_portfolio_id')
+    expect(call.args).not.toHaveProperty('p_asset_id')
+    expect(call.args).not.toHaveProperty('p_organization_id')
+    expect(call.args).not.toHaveProperty('p_target_shares')
+  })
+
+  it('carries the digest of the book the preview was built against', async () => {
+    await accept()
+    expect(executionCall()!.args.p_book_digest).toBe('digest-shop-book')
+    // Read from the server, never computed in the browser.
+    expect(store.rpc.some(r => r.fn === 'portfolio_book_digest')).toBe(true)
+  })
+
+  it('sends the rationale it was given, with the PM note winning', async () => {
+    /*
+     * The behavioural counterpart to the source-text precedence check in
+     * thesis-chain.test.ts. Asserts the ARGUMENT the approval actually sends,
+     * so a reordering of the fallback chain fails here rather than only where
+     * the identifiers happen to appear in the file.
+     */
+    await accept()
+    // No PM note on REQUEST, so the analyst's "why now" is next in line.
+    expect(executionCall()!.args.p_acceptance_note).toBe('Too much weight here')
+
+    store.rpc = []
+    await acceptFromInboxToAcceptedTrade({
+      decisionRequest: REQUEST,
+      sizingInput: '-0.5',
+      decisionNote: 'PM: trimming into strength',
+      context: CONTEXT,
+    } as never)
+    // An explicit PM note outranks it. Falls back, never overwrites.
+    expect(executionCall()!.args.p_acceptance_note).toBe('PM: trimming into strength')
+    expect(executionCall()!.args.p_decision_note).toBe('PM: trimming into strength')
+  })
+
+  it('moves the position exactly once, in one statement', async () => {
+    await accept()
+    expect(store.rpc.filter(r => r.fn === 'execute_decision_trade')).toHaveLength(1)
+    expect(appliedCalls()).toHaveLength(0)
   })
 
   it('writes exactly one evidence row, provenanced as pm-assumed', async () => {
@@ -316,11 +548,21 @@ describe('approve → assumed execution, end to end', () => {
     expect((ev.metadata as Record<string, unknown>).origin).not.toBe(EXECUTION_ORIGIN.observed)
   })
 
-  it('reaches complete and matched through the normal machinery', async () => {
-    await accept()
-    const final = lastUpdate()
-    expect(final.execution_status).toBe('complete')
-    expect(final.reconciliation_status).toBe('matched')
+  it('reaches complete and matched in the SAME statement that booked it', async () => {
+    const trade = await accept()
+    /*
+     * Read off the committed row rather than off a follow-up update.
+     *
+     * This used to assert `lastUpdate()` — the last of several writes that
+     * walked the trade from `pending` to `complete` after the insert. Those
+     * intermediate states were observable, and a failure partway left a
+     * trade stuck in one of them. The boundary now writes `complete` and
+     * `matched` as part of the insert, so there is no interval during which
+     * the trade exists un-finalized and no separate update to assert on.
+     */
+    expect(trade.execution_status).toBe('complete')
+    expect(trade.reconciliation_status).toBe('matched')
+    expect(store.tradeUpdates).toHaveLength(0)
   })
 
   it('emits execution.recorded, separately from the decision', async () => {
@@ -437,7 +679,9 @@ describe('the one-open-trade-per-name invariant', () => {
     store.events = []
     const second = await accept()
     expect(second.delta_shares).toBe(-2110)
-    expect(lastUpdate().execution_status).toBe('complete')
+    // Read off the committed row: the boundary writes `complete` as part of
+    // the insert, so there is no follow-up update to inspect.
+    expect(second.execution_status).toBe('complete')
   })
 })
 
@@ -492,7 +736,7 @@ describe('an unsizable approval occupies nothing', () => {
     store.holdings = [...SHOP_BOOK]
     const trade = await accept()
     expect(trade.delta_shares).toBe(-2110)
-    expect(lastUpdate().execution_status).toBe('complete')
+    expect(trade.execution_status).toBe('complete')
   })
 })
 
@@ -614,17 +858,17 @@ describe('the pilot policy applies on paper too, not just manual_eod', () => {
     store.holdingsSource = 'paper'
   })
 
-  it('applies the trade to holdings exactly once', async () => {
+  it('moves the position exactly once, and never through the legacy RPC', async () => {
     await accept()
-    expect(appliedCalls()).toHaveLength(1)
-    expect(appliedCalls()[0].args.p_delta_shares).toBe(-2110)
+    expect(store.rpc.filter(r => r.fn === 'execute_decision_trade')).toHaveLength(1)
+    expect(appliedCalls()).toHaveLength(0)
+    expect(store.committed!.delta_shares).toBe(-2110)
   })
 
   it('reaches complete and matched, the same as manual_eod', async () => {
-    await accept()
-    const final = lastUpdate()
-    expect(final.execution_status).toBe('complete')
-    expect(final.reconciliation_status).toBe('matched')
+    const trade = await accept()
+    expect(trade.execution_status).toBe('complete')
+    expect(trade.reconciliation_status).toBe('matched')
   })
 
   it('still records the execution as assumed — nobody observed a paper fill either', async () => {
