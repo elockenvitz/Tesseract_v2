@@ -234,3 +234,50 @@ ai-chat
 # money ceiling and the request ceiling are separate AND'd predicates in
 # reserve_platform_ai_budget(), so the $2.00 still binds independently.
 # ===========================================================================
+#
+# ===========================================================================
+# 2026-12-21 — ai-chat, to bring staging onto the ANALYST ANSWER CONTRACT
+# before the flagship v3 re-shoot.
+#
+# WHY: production runs ai-chat v46, deployed from the merge commit
+# 2620a973f8bc6aebe0ae5d52f0bb766f282a394d, and all 16 of its deployed files
+# were verified byte-identical to that commit. Staging runs v11 from 19 Dec,
+# which still carries the OLD caps. Verified by reading the deployed staging
+# bundle:
+#
+#     "There is no word limit"          -> 0 occurrences (production: present)
+#     "institutional investor at work"  -> 0 occurrences (production: present)
+#     "Under 150 words of prose"        -> STILL PRESENT  (production: removed)
+#     "Under 300 words"                 -> STILL PRESENT  (production: removed)
+#
+# So ACT AI answers recorded on camera today would be filmed under a contract
+# the product no longer ships. The video is the artifact an outside audience
+# judges the product by, so the deployed contract and the shipped contract
+# have to be the same one.
+#
+# SOURCE PARITY ASSERTED, NOT ASSUMED: this branch is at 40a7c934 and
+# `git diff HEAD 2620a973 -- supabase/functions/ai-chat supabase/functions/_shared`
+# is EMPTY. This deploy therefore carries exactly the source that produced
+# production v46. The staging version INTEGER will differ (v11 -> v12); source
+# parity is the thing being asserted, never the number
+# (reference_supabase_edge_version_is_not_an_identifier).
+#
+# SCOPE: ai-chat alone. This file's only non-comment line is `ai-chat`, which
+# is what the workflow parses, so nothing else can ride along. Target ref is
+# the literal pdajkwtrrjcqnjsyvyqt in the workflow, asserted != the production
+# ref before any step runs. No production deploy is reachable from here.
+#
+# WHAT TO VERIFY AFTER THIS RUN, from the Brightwater seat:
+#   1. Ask which ideas are ready to recommend. The pre-deploy answer under the
+#      old contract ran 1,883 characters and was already analyst-shaped. Expect
+#      the new contract to drop the length ceiling rather than change the
+#      judgement: same DE finding, same lapsed-deferral reading, no truncation.
+#   2. NVDA remains the CONTROL for valuation: expect 159.50 across Base 150 at
+#      55%, Bull 240 at 25%, Bear 85 at 20%. If it moves, something other than
+#      the answer contract changed and this deploy should be questioned.
+#   3. Cost and output tokens in ai_usage_log against the $0.04954 / 932 output
+#      tokens measured on 2026-12-15. Removing a word cap can only raise output
+#      tokens; a large rise is a finding, not a surprise.
+#
+# Budget: 100 requests, $2.00 cap. The verification above spends two.
+# ===========================================================================
