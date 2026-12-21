@@ -133,33 +133,180 @@ if (artLines < 32) {
   )
 }
 
+/*
+ * ── Untile the published icon ────────────────────────────────────────────
+ *
+ * The supplied favicon artwork carries a rounded `#0A0E17` plate, and 22 of
+ * its 86 lines are "gap" strokes painted in that same colour to hide the far
+ * edges of the cube behind the near ones.
+ *
+ * Published as-is, the browser tab shows a dark navy square. A tab strip is
+ * light in one theme and dark in the other and the icon cannot know which, so
+ * a baked-in plate is a square of the wrong colour half the time. This file's
+ * own opening note says it: at 16px that is a dark square with a smudge in it.
+ *
+ * So the plate comes off, and the 22 gap strokes come off with it. They have
+ * to go together: a gap stroke only disappears because it matches the plate,
+ * and over transparency those same strokes would paint 22 dark navy scratches
+ * across the figure. What remains is the 64 visible edges carrying the
+ * approved amber depth ramp, over a genuinely empty alpha channel.
+ *
+ * Hidden-line occlusion is lost, which at 16-32px is not a visible property —
+ * depth in this artwork is carried by COLOUR, and that is untouched. The
+ * geometry, the ramp, the widths and the caps are all still the supplied
+ * file's.
+ */
+const PLATE = '#0A0E17'
+
+const rectCount = (svg.match(/<rect\b/g) || []).length
+const gapCount = (svg.match(new RegExp(`stroke="${PLATE}"`, 'gi')) || []).length
+if (gapCount === 0) {
+  throw new Error(
+    `${ART} has no strokes painted "${PLATE}". Either the artwork changed its `
+    + 'plate colour or the wrong variant is being read. Refusing to publish an '
+    + 'icon whose occlusion gaps might show as scratches over transparency.',
+  )
+}
+
+svg = svg
+  // the plate
+  .replace(/<rect\b[^>]*\/>/g, '')
+  // the gap strokes that only worked against it
+  .replace(new RegExp(`<line\\b[^>]*stroke="${PLATE}"[^>]*/>`, 'gi'), '')
+
+/*
+ * ── Un-blend the depth ramp ──────────────────────────────────────────────
+ *
+ * Removing the plate is not enough on its own. The artwork's 19 amber tones
+ * are not 19 chosen colours: they are the ONE brand amber mixed toward the
+ * plate by a depth factor. Measured over the supplied file, every visible
+ * stroke sits on a straight line from #0A0E17 to #F5A300, with a maximum
+ * per-channel deviation of 0.014 — so the ramp is that blend and nothing else.
+ *
+ * Published over transparency those pre-mixed tones are simply wrong. The far
+ * edges were computed to sit on dark navy, so with the navy gone they read as
+ * muddy browns (#5b410f, #6c4c0d) rather than as a receding amber.
+ *
+ * So the blend is inverted rather than re-tinted: recover each stroke's depth
+ * factor t, then draw it in the true brand amber at opacity t. Depth is now
+ * carried by ALPHA, which composites correctly against whatever the tab strip
+ * happens to be, instead of against one assumed background. The approved
+ * ordering is preserved exactly — t comes from the artwork, not from taste.
+ */
+const AMBER = '#F5A300'
+const PLATE_RGB = [0x0a, 0x0e, 0x17]
+const AMBER_RGB = [0xf5, 0xa3, 0x00]
+
+let reramped = 0
+svg = svg.replace(/stroke="#([0-9a-fA-F]{6})"/g, (whole, hex) => {
+  const v = [0, 2, 4].map(i => parseInt(hex.substr(i, 2), 16))
+  const ts = [0, 1, 2]
+    .filter(i => AMBER_RGB[i] !== PLATE_RGB[i])
+    .map(i => (v[i] - PLATE_RGB[i]) / (AMBER_RGB[i] - PLATE_RGB[i]))
+  const t = ts.reduce((a, b) => a + b, 0) / ts.length
+  const spread = Math.max(...ts) - Math.min(...ts)
+  if (spread > 0.08 || t < -0.02 || t > 1.02) {
+    throw new Error(
+      `stroke #${hex} is not on the ${PLATE} -> ${AMBER} ramp `
+      + `(t=${t.toFixed(3)}, spread=${spread.toFixed(3)}). The artwork's `
+      + 'colour model changed; re-derive this mapping rather than guessing.')
+  }
+  reramped++
+  const clamped = Math.min(1, Math.max(0, t))
+  return `stroke="${AMBER}" stroke-opacity="${clamped.toFixed(3)}"`
+})
+console.log(`re-ramped ${reramped} strokes onto ${AMBER} with depth as opacity`)
+
+const keptLines = (svg.match(/<line\b/g) || []).length
+if (keptLines !== artLines - gapCount) {
+  throw new Error(
+    `untiling removed ${artLines - keptLines} lines, expected ${gapCount}.`,
+  )
+}
+if (/<rect\b/.test(svg) || new RegExp(PLATE, 'i').test(svg)) {
+  throw new Error(`${PLATE} survives in the published icon after untiling.`)
+}
+console.log(
+  `untiled: removed ${rectCount} plate rect(s) and ${gapCount} gap strokes; `
+  + `${keptLines} visible edges remain`)
+
 const hash = createHash('sha256').update(svg).digest('hex').slice(0, 8)
 
 /* ------------------------------------------------------------- the rasters */
 
 const browser = await chromium.launch()
 
-async function raster(size) {
+async function raster(size, source) {
   const page = await browser.newPage({
     viewport: { width: size, height: size },
     deviceScaleFactor: 1,
   })
   await page.setContent(
     `<style>*{margin:0;padding:0}html,body{width:${size}px;height:${size}px;background:transparent}`
-    + `svg{width:100%;height:100%;display:block}</style>${svg}`,
+    + `svg{width:100%;height:100%;display:block}</style>${source}`,
     { waitUntil: 'load' },
   )
   // `omitBackground` is what makes the alpha channel genuinely empty. Without
   // it Chromium paints white behind the page and the "transparent" icon is a
-  // white square in a dark tab strip.
+  // white square in a dark tab strip. The tiled sources carry their own plate
+  // as a <rect>, so this leaves only the area OUTSIDE that plate empty.
   const png = await page.screenshot({ type: 'png', omitBackground: true })
   await page.close()
   return png
 }
 
-const PNG_SIZES = [16, 32, 48, 180, 192, 512]
+/*
+ * ── Two destinations, two treatments ─────────────────────────────────────
+ *
+ * The BROWSER TAB gets the untiled, re-ramped mark built above. A tab strip
+ * is light in one theme and dark in the other and the icon cannot know which,
+ * so a baked-in plate is the wrong colour half the time.
+ *
+ * A STANDALONE APP ICON has the opposite constraint. It sits on a home screen
+ * or a launcher over a wallpaper nobody controls, at a size where the OS draws
+ * its own mask and shadow around it. There a transparent wireframe has no
+ * ground to sit on: iOS composites it onto flat black, and Android's adaptive
+ * mask crops a shape that was never designed for it. The approved navy tile is
+ * what that treatment is FOR.
+ *
+ * So the tiled assets come straight from the supplied artwork, untouched —
+ * same geometry, same depth ramp, same plate. The untiling and re-ramping
+ * above apply ONLY to the tab icon. Nothing is reinterpreted on either path.
+ */
+const TILED_ART = join(root, 'public', 'brand', 'cube', 'tesseract-cube-icon-dark.svg')
+
+let tiledSvg
+try {
+  tiledSvg = readFileSync(TILED_ART, 'utf8')
+} catch {
+  throw new Error(
+    `tiled app-icon artwork not found at ${TILED_ART}\n`
+    + 'The standalone icons use the supplied dark variant verbatim. Do not '
+    + 'fall back to rasterising the untiled tab icon — a transparent app icon '
+    + 'is the bug this split exists to avoid.')
+}
+{
+  const plate = (tiledSvg.match(/<rect\b[^>]*fill="([^"]+)"/) || [])[1]
+  if (!plate || plate.toLowerCase() !== PLATE.toLowerCase()) {
+    throw new Error(
+      `${TILED_ART} has plate ${plate ?? 'none'}, expected ${PLATE}. The app `
+      + 'icons must carry the approved navy tile.')
+  }
+  const n = (tiledSvg.match(/<line\b/g) || []).length
+  if (n < 32) throw new Error(`${TILED_ART} has only ${n} lines; truncated.`)
+}
+
+/** Transparent, re-ramped: the browser tab and the .ico it falls back to. */
+const TAB_SIZES = [16, 32, 48]
+/** Tiled, verbatim approved artwork: home screens and launchers. */
+const APP_SIZES = [180, 192, 512]
+
 const pngs = new Map()
-for (const s of PNG_SIZES) pngs.set(s, await raster(s))
+for (const s of TAB_SIZES) pngs.set(s, await raster(s, svg))
+for (const s of APP_SIZES) pngs.set(s, await raster(s, tiledSvg))
+console.log(
+  `rastered ${TAB_SIZES.join('/')} untiled from the tab mark, `
+  + `${APP_SIZES.join('/')} tiled from ${TILED_ART.split(/[\\/]/).pop()}`)
 
 await browser.close()
 

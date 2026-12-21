@@ -35,9 +35,23 @@ import { TesseractMark } from './TesseractMark'
 interface TesseractLogoProps {
   size?: number
   className?: string
+  /**
+   * Play one pass on mount, then settle on the resting frame.
+   *
+   * For the sign-in pages, where the mark is the first thing the product shows
+   * and a single turn introduces it. Everywhere else the logo is chrome on a
+   * screen someone is trying to work on, and chrome that moves on arrival is
+   * chrome people learn to tune out — so this is opt-in, not the default.
+   *
+   * One pass, not a loop: it ends on the logo rather than wherever the clock
+   * happened to stop. Reduced motion skips it entirely, in the engine.
+   */
+  entrance?: boolean
 }
 
-export function TesseractLogo({ size = 32, className = '' }: TesseractLogoProps) {
+export function TesseractLogo({
+  size = 32, className = '', entrance = false,
+}: TesseractLogoProps) {
   const [hovered, setHovered] = useState(false)
 
   return (
@@ -55,6 +69,9 @@ export function TesseractLogo({ size = 32, className = '' }: TesseractLogoProps)
         // than as progress.
         periodMs={15000}
         animate={hovered}
+        /* Hover still wins once the entrance has settled: `entrance` only
+           decides how the mark arrives, `animate` what it does afterwards. */
+        entrance={entrance && !hovered}
         /**
          * Lighter and larger, which is the pairing that makes it legible.
          *

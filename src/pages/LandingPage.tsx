@@ -42,6 +42,7 @@ import {
 } from '../components/landing/access-request-contract'
 import { TesseractLogo } from '../components/ui/TesseractLogo'
 import { TesseractMark } from '../components/ui/TesseractMark'
+import { TesseractMotion } from '../components/ui/TesseractMotion'
 import { hideBootLoader } from '../lib/boot-loader'
 /* The legal link list and its short labels, shared with the auth-page footer
    so a renamed document cannot go stale in one of the two places. */
@@ -2265,23 +2266,49 @@ export function LandingPage() {
             that size it stopped reading as a distant object and became a
             shape competing with the headline.
 
-            The mark is still, as everywhere else on this page: motion
-            belongs to hover. It is the same geometry as the nav logo and
-            the background field, so the page has exactly one ornament, at
-            several scales, rather than a set of unrelated decorations.
+            The hero is the ONE expressive placement.
+
+            This mark used to be still, on the rule that motion belongs to
+            hover everywhere on this page. That rule still holds for the nav
+            logo, the footer and the background field — but not here. The
+            approved motion hierarchy gives the hero the full stitched
+            sequence: all four modes in order, which is the only place the
+            animation engine is shown in full rather than as a single mode.
+            A visitor who never signs in sees the product's one piece of
+            motion design here or nowhere.
+
+            It stays at 20% opacity behind the headline, so it reads as a
+            slow object on the horizon rather than as an animation demanding
+            to be watched. Reduced motion still settles it on the resting
+            frame, through the engine.
+
+            It is the same geometry as the nav logo and the background
+            field, so the page still has exactly one ornament at several
+            scales, rather than a set of unrelated decorations.
 
             `hidden md:block`. At phone width this would be a graphic
             sitting on top of the headline.
           */}
           <BlackHole>
-            <div className="opacity-[0.20]">
-              <TesseractMark
+            {/* 0.45, raised from 0.20.
+                20% was chosen when this mark was STATIC, where a faint
+                watermark reads as texture. Animated at the same opacity it
+                reads as noise instead: measured against the starfield behind
+                it, the dots stage of the sequence was indistinguishable from
+                the background stars, so for a large part of every cycle the
+                approved cube was not legible as a cube at all. At 45% the
+                figure is unmistakably the approved artwork and still sits
+                behind the headline rather than competing with it. */}
+            <div className="opacity-[0.45]">
+              <TesseractMotion
+                mode="sequence"
                 size={300}
-                periodMs={15000}
-                animate={false}
-                weight={1.05}
-                fill={1.25}
-                showNodes={false}
+                /* No lineWidth or fill override. Both were carried over from
+                   the August mark, whose stroke was in screen pixels and whose
+                   projection sat small in frame. The engine picks a width for
+                   the rendered size and clamps the zoom to the figure. */
+                fill={1}
+                label="Tesseract"
               />
             </div>
           </BlackHole>

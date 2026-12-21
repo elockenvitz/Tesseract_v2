@@ -1,130 +1,109 @@
-import { useEffect, useRef } from 'react'
-
-import { EDGES, EDGE_KIND, RESTING } from '../../lib/brand/tesseract-geometry'
-import { drawFrame, runLoop } from '../../lib/brand/tesseract-draw'
+import { TesseractMotion } from './TesseractMotion'
 
 /**
- * The animated mark, drawn once and driven by whoever mounts it.
+ * The brand mark, drawn by the approved December engine.
  *
- * ── Why one component for two very different uses ─────────────────────────
+ * ── What this replaces, and why it had to ────────────────────────────────
  *
- * The loader runs the loop continuously at 4.5s; the app launcher holds the
- * resting frame and turns slowly only while a pointer is over it. Those are
- * different behaviours and the same drawing, so what varies is a period and a
- * boolean, not a second copy of the geometry.
+ * This component used to draw its own SVG from `lib/brand/tesseract-draw`
+ * and `RESTING` in `lib/brand/tesseract-geometry` — the August engine. The
+ * December branding work added a second engine, `lib/brand/tesseract-sequence`,
+ * and wired it into exactly two surfaces: the loader and ACT AI. Everything
+ * else in the application and on the marketing site still came through here,
+ * so nine placements went on drawing the old figure.
  *
- * ── Why it drives the DOM directly ────────────────────────────────────────
+ * The two were not the same picture. Sharing `VERTICES` and `EDGES` was not
+ * enough, because the projection, the line weights and the depth model all
+ * live downstream of those:
  *
- * Thirty-two lines and sixteen nodes at 60fps through React state would be 60
- * reconciliations a second to animate an icon. The vertices are computed in a
- * rAF callback and written straight onto the elements through refs, so React
- * renders this once and never again while it moves.
+ *   approved artwork   first edge 49.23,48.67 -> 48.70,47.75
+ *                      stroke-width 1.17, depth carried in COLOUR (#fbd68e)
+ *   August resting     first edge 38.68,48.40 -> 48.14,48.40
+ *                      stroke-width 2.6, depth carried in OPACITY, 32 edges
+ *
+ * So this is now a thin adapter onto the approved engine rather than a second
+ * renderer. There is one picture in the product again.
+ *
+ * ── Why the props did not change ─────────────────────────────────────────
+ *
+ * Nine call sites pass `size`, `periodMs`, `animate`, `weight`, `fill` and
+ * `showNodes`, several with values tuned for a specific placement. Changing
+ * the signature would have meant editing all nine in the same change, which
+ * is how a visual regression gets into four of them unnoticed. The surface
+ * stays; what it draws underneath is what moved.
+ *
+ * `showNodes` is the one prop with no counterpart. The approved figure owns
+ * when its vertices appear — that is Mode B's whole subject — so the flag is
+ * accepted and ignored rather than silently changing the mode under a caller
+ * that asked for a still logo. It is marked deprecated so the call sites can
+ * be cleaned up separately from this change.
  */
 
 interface TesseractMarkProps {
   size: number
-  /** Milliseconds for one full loop. Larger is slower. */
+  /** Duration of one full pass while animating, ms. */
   periodMs: number
-  /** When false the mark holds its resting frame. */
   animate: boolean
-  /** Stroke weight for the twenty-four cube edges; links are drawn lighter. */
+  /**
+   * @deprecated Accepted for call-site compatibility and ignored.
+   *
+   * This was a SCREEN-pixel width: the August mark drew with
+   * `vectorEffect="non-scaling-stroke"`, so `weight={1.4}` meant 1.4 device
+   * pixels whatever the figure was scaled to. The approved engine measures
+   * stroke in viewBox units, which the zoom then scales down.
+   *
+   * Passing the old number straight through treated one unit as the other and
+   * made every logo render far too light — at 30px the thinnest edges came out
+   * at 0.28 device pixels, below what a display can paint, so the line work
+   * washed out. The engine picks its own width from the rendered size, which
+   * is what keeps the approved weights in proportion.
+   */
   weight?: number
-  /** Vertex nodes. Off at small sizes, where they close up the line work. */
+  /**
+   * @deprecated The approved figure owns its own vertex nodes. Accepted for
+   * call-site compatibility and ignored.
+   */
   showNodes?: boolean
   /**
-   * How much of the frame the figure occupies, relative to the loader's.
+   * Zoom about the centre.
    *
-   * The geometry is sized for the loader, where air around the mark is what
-   * makes it read as precise. An icon has the opposite problem: at 24px, 56% of
-   * the box is a 13px glyph, and the margin that reads as restraint at 96px
-   * reads as illegible at a quarter of that. Scaling about the centre keeps one
-   * geometry and lets each use pick its own presence.
+   * Clamped by the engine so it cannot crop the figure. Callers inherited
+   * `1.5` from the August projection, which sat small in its frame; the
+   * approved cube already fills about 76% of the window, so that value is now
+   * a request the engine will quietly reduce rather than an instruction.
    */
   fill?: number
   className?: string
+  /** Hex #RRGGBB of the surface underneath. Resolved from the DOM if omitted. */
+  background?: string
+  /**
+   * One pass on mount, then the resting frame. Overrides `animate`, which is
+   * a continuous loop — an entrance that looped would not be an entrance.
+   */
+  entrance?: boolean
 }
 
-/**
- * One clock for every mark, for the whole session.
- *
- * ── Why the phase cannot belong to the component ──────────────────────────
- *
- * Each mount used to start its own timer, so the loop began at zero wherever a
- * loader appeared. A cold boot passes through three of them — the pre-JS
- * splash, the route gate, then the feed's own — and each handover restarted the
- * inversion from the top. The result reads as three loading screens rather than
- * one wait, which is the exact jank the boot loader was moved outside `#root`
- * to avoid, reappearing one layer up.
- *
- * A module-level epoch fixes it for free: the phase is a function of wall-clock
- * time, so a mark mounting at t=3.2s draws frame 3.2s. Unmount one loader and
- * mount another and the figure carries on turning through the swap, because
- * neither of them owns where it is in the loop.
- *
- * It also means two marks on screen at once are in step rather than beating
- * against each other.
- */
-const EPOCH = typeof performance !== 'undefined' ? performance.now() : 0
-
 export function TesseractMark({
-  size, periodMs, animate, weight = 2.6, showNodes = true, fill = 1, className,
+  size, periodMs, animate, fill = 1, className, background,
+  entrance = false,
 }: TesseractMarkProps) {
-  const lineRefs = useRef<(SVGLineElement | null)[]>([])
-  const dotRefs = useRef<(SVGCircleElement | null)[]>([])
-
-  useEffect(() => {
-    // Drawing, schedules and clock all live in `lib/brand/tesseract-draw`,
-    // shared with the pre-JS boot element in `index.html` — which is not a
-    // React component and still has to run the identical loop on the identical
-    // phase. See that module for why.
-    const nodes = {
-      lines: lineRefs.current,
-      dots: showNodes ? dotRefs.current : [],
-    }
-    if (!animate) {
-      drawFrame(nodes, 0, 0, fill)
-      return
-    }
-    return runLoop(nodes, periodMs, fill)
-  }, [animate, periodMs, showNodes, fill])
-
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 100 100"
-      data-testid="tesseract-mark"
-      className={className}
-      role="img"
-      aria-label="Tesseract"
-    >
-      {EDGES.map(([a, b], i) => (
-        <line
-          key={`${a}-${b}`}
-          ref={el => { lineRefs.current[i] = el }}
-          x1={50 + (RESTING[a].x - 50) * fill}
-          y1={50 + (RESTING[a].y - 50) * fill}
-          x2={50 + (RESTING[b].x - 50) * fill}
-          y2={50 + (RESTING[b].y - 50) * fill}
-          stroke="#f59e0b"
-          // The eight links lighter than the twenty-four cube edges. Equal
-          // weight made them read as filled faces.
-          strokeWidth={EDGE_KIND[i] === 'link' ? weight * 0.6 : weight}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      ))}
-      {showNodes && RESTING.map((v, i) => (
-        <circle
-          key={`v${i}`}
-          ref={el => { dotRefs.current[i] = el }}
-          cx={50 + (v.x - 50) * fill}
-          cy={50 + (v.y - 50) * fill}
-          r={1.4}
-          fill="#fbbf24"
-        />
-      ))}
-    </svg>
+    <TesseractMotion
+      /*
+       * Mode A, always. The approved hierarchy gives the depth tumble to the
+       * mark and to the loaders, and reserves the dissolve to dots for ACT AI
+       * thinking. A logo that dissolved would read as the assistant working.
+       */
+      mode="tumble"
+      size={size}
+      play={entrance ? 'once' : animate ? 'loop' : 'static'}
+      periodMs={periodMs}
+      /* No `lineWidth`: the engine derives it from the rendered size, which is
+         how the approved weights stay in proportion. See `weight` above. */
+      fill={fill}
+      label="Tesseract"
+      {...(className ? { className } : {})}
+      {...(background ? { background } : {})}
+    />
   )
 }

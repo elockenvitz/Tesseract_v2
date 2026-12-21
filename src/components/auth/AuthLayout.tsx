@@ -114,7 +114,9 @@ export function AuthLayout({ children, title, subtitle }: AuthLayoutProps) {
           to="/"
           className="relative inline-flex items-center gap-3 rounded-lg text-white transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary-400"
         >
-          <TesseractLogo size={40} />
+          {/* The sign-in pages are the one place the mark introduces itself,
+              so it arrives with a single turn and then settles. */}
+          <TesseractLogo size={40} entrance />
           <span className="text-[18px] font-semibold tracking-[-0.015em]">Tesseract</span>
         </Link>
 
@@ -193,7 +195,7 @@ export function AuthLayout({ children, title, subtitle }: AuthLayoutProps) {
               aria-label="Tesseract home"
               className="flex items-center gap-2.5 rounded-lg transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary-500"
             >
-              <TesseractLogo size={30} />
+              <TesseractLogo size={30} entrance />
               <span className="text-[16px] font-semibold tracking-[-0.015em] text-gray-900 dark:text-white">
                 Tesseract
               </span>

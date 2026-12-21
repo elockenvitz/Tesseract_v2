@@ -37,6 +37,10 @@
  */
 
 import { VERTICES, EDGES } from './tesseract-geometry'
+// The one clock. Imported rather than declared again so that this engine, the
+// pre-JS splash and anything still on `tesseract-draw` all count from the same
+// zero — a second epoch would put two marks on screen a few frames apart.
+import { EPOCH } from './tesseract-draw'
 
 export type TesseractMode = 'tumble' | 'dots' | 'inside' | 'connect'
 export type TesseractPlayMode = TesseractMode | 'sequence'
@@ -300,6 +304,45 @@ export interface MountOptions {
   lineWidth?: number
   label?: string
   onSegment?: (seg: { mode: TesseractMode; index: number }) => void
+  /**
+   * How the figure runs.
+   *
+   *   'loop'   continuous — the loading states
+   *   'once'   one full pass, then settle on the resting frame — entrances
+   *   'static' the resting frame only — a logo at rest
+   *
+   * `'static'` is not a loop that happens to be paused. It schedules no
+   * animation frame and keeps none scheduled, which is the difference between
+   * a header mark that costs nothing and one that costs a frame callback on
+   * every screen in the application that shows it.
+   *
+   * `'once'` settles on frame 0 rather than stopping wherever the clock
+   * landed, so an entrance finishes on the logo instead of on an arbitrary
+   * rotation.
+   */
+  play?: 'loop' | 'once' | 'static'
+  /**
+   * Stretch one pass to this wall-clock duration, ms. Omit for native pacing.
+   *
+   * The phase table is a set of proportions, not a speed, so this scales the
+   * clock the frames are read against rather than editing any phase. A logo
+   * turning under a pointer wants the same motion as the loader at roughly a
+   * third of the rate: slow enough to read as life rather than as progress,
+   * because a mark inverting at loading speed implies something is happening
+   * when nothing is.
+   */
+  periodMs?: number
+  /**
+   * Zoom about the centre. Same meaning as `TesseractMark`'s prop of the same
+   * name, so the placements that pass one keep their existing proportions.
+   *
+   * The approved artwork is drawn with air around it. That reads as precision
+   * at 96px and leaves a 9px glyph inside a 16px icon, which is why the
+   * launcher has always zoomed in. Applied to the viewBox rather than to the
+   * geometry: the stroke then scales with the figure, so the approved line
+   * weights stay in proportion instead of thickening as the mark shrinks.
+   */
+  fill?: number
 }
 
 const NS = 'http://www.w3.org/2000/svg'
@@ -319,10 +362,84 @@ export function mountTesseract(el: HTMLElement, opts: MountOptions = {}): () => 
   const bg = opts.background ?? '#FFFFFF'
   const color = opts.color ?? '#F5A300'
   const px = el.clientWidth || 48
-  const bw = opts.lineWidth ?? (px < 64 ? 4.6 : px < 160 ? 3.4 : 2.4)
+  /*
+   * ── Stroke weight comes from the approved artwork, per display size ──────
+   *
+   * The supplied brand assets are not one drawing at one weight. They are the
+   * same geometry drawn THREE times, with the stroke made heavier as the
+   * intended display size gets smaller — because a wireframe that reads at
+   * 300px disappears at 20px. Measured over the 64 visible edges of each file,
+   * normalised to the figure's own extent (76.26 in all of them), the median
+   * stroke is:
+   *
+   *   tesseract-cube-icon-light/dark/white   large      2.05% of the figure
+   *   tesseract-cube-icon-dark-small         small      3.46%
+   *   tesseract-cube-favicon                 smallest   4.25%
+   *
+   * These three constants reproduce exactly those weights at the sizes each
+   * variant was drawn for. They are not a visual preference: they are the
+   * approved artwork's own ramp, expressed in the engine's units.
+   *
+   * The earlier values (4.6 / 3.4 / 2.4) were roughly double throughout, which
+   * put the FAVICON weight on marks 300px and larger. They replaced a bug in
+   * the other direction — a screen-pixel width passed in as a viewBox-unit one,
+   * which rendered strokes at 0.28 device pixels — so the lesson is that this
+   * number has a correct value, not a safe direction to err in.
+   *
+   * If these are ever retuned, re-derive them from the artwork rather than by
+   * eye, and keep the ratio to `MAX_WIDTH_RATIO` below in mind: the clamp that
+   * prevents clipping is computed from `bw`, so a heavier stroke buys a
+   * slightly tighter zoom.
+   */
+  const bw = opts.lineWidth ?? (px < 64 ? 2.40 : px < 160 ? 1.95 : 1.16)
+
+  /*
+   * Zoom about the centre, as a viewBox window rather than scaled geometry —
+   * CLAMPED so it can never cut the figure.
+   *
+   * The clamp is not defensive tidiness; it fixes a shipped defect. Callers
+   * inherited `fill={1.5}` from the August mark, whose projection sat small in
+   * its frame and needed enlarging. The approved December cube already spans
+   * 11.87..88.13 of the 100 window — about 76% of it — so the same 1.5 cropped
+   * a window of 16.67..83.33 and sliced the corners off the cube at every logo
+   * placement.
+   *
+   * A caller asking for more zoom than the drawing can give now gets the
+   * tightest window that still contains it, rather than a quietly truncated
+   * mark. Half the widest stroke is included, since a stroke straddles its
+   * path and a round cap extends past the endpoint.
+   */
+  /*
+   * The bound is the ANIMATED envelope, not the resting one.
+   *
+   * At rest the figure spans 11.87..88.13 — a half-extent of 38.13 — and an
+   * earlier version of this clamp used that number. It was wrong in a way that
+   * only showed once something moved: measured over 891 rendered frames of the
+   * stitched sequence, the figure sweeps 4.58..95.42, a half-extent of 45.42.
+   * The growing modes push well past the resting silhouette, so a window sized
+   * to the resting figure clips the moving one. A mark that is correct when
+   * still and clipped while turning is worse than one that is simply small.
+   *
+   * Half the widest stroke is added on top, since a stroke straddles its path
+   * and a round cap runs past the endpoint. The depth ramp takes the widest
+   * stroke to roughly 1.9x the base.
+   *
+   * The arithmetic lands near 1.0, which is the real conclusion: the approved
+   * artwork is drawn for the full 0..100 window and there is no headroom to
+   * zoom into. `fill` therefore does almost nothing for this figure — which is
+   * correct, and better stated here than discovered again as a clipped corner.
+   */
+  const ANIMATED_HALF_EXTENT = 45.42     // (95.42 - 4.58) / 2, measured
+  const MAX_WIDTH_RATIO = 1.9            // widest depth-ramped stroke / base
+  const safeHalf = ANIMATED_HALF_EXTENT + (bw * MAX_WIDTH_RATIO) / 2
+  const requested = opts.fill && opts.fill > 0 ? opts.fill : 1
+  const maxZoom = 50 / safeHalf
+  const fillZoom = Math.min(requested, maxZoom)
+  const vbSize = 100 / fillZoom
+  const vbOrigin = 50 - vbSize / 2
 
   const svg = document.createElementNS(NS, 'svg')
-  svg.setAttribute('viewBox', '0 0 100 100')
+  svg.setAttribute('viewBox', `${vbOrigin} ${vbOrigin} ${vbSize} ${vbSize}`)
   svg.setAttribute('width', '100%')
   svg.setAttribute('height', '100%')
   svg.setAttribute('role', 'img')
@@ -412,15 +529,49 @@ export function mountTesseract(el: HTMLElement, opts: MountOptions = {}): () => 
     removeEventListener?: MediaQueryList['removeEventListener']
   } = mm ?? { matches: false }
   let raf = 0
-  let t0 = performance.now()
+  /*
+   * A looping figure reads the SHARED epoch, not its own mount time.
+   *
+   * A cold boot passes through three of these — the pre-JS splash, the app
+   * shell's loader and then a page's — and each handover would visibly snap
+   * the cube back to its resting frame if every mount started its own clock.
+   * Reading one epoch means a mark that appears at t=3.2s draws frame 3.2s and
+   * the figure simply carries on turning.
+   *
+   * An entrance is the exception and keeps its own start, because 'once' is
+   * defined relative to the moment it appeared.
+   */
+  let t0 = EPOCH
+  // `play` is already taken in this scope for the MODE being played, so the
+  // run style gets its own name rather than shadowing it.
+  const runStyle = opts.play ?? 'loop'
+  const onePass = runStyle === 'once'
+  /*
+   * One native pass: the whole stitched sequence when there is one, otherwise
+   * the single mode's own loop. Read from the same functions that schedule the
+   * frames, so a timing change cannot leave an entrance cutting off early or
+   * hanging past its end.
+   *
+   * Declared before the two values derived from it. A `const` referenced above
+   * its declaration throws at run time rather than reading as undefined, and
+   * this file is on the boot path.
+   */
+  const nativeMs = seq ? seq.total : modeDuration(single, opts.holdFirst)
+  const passMs = onePass ? nativeMs : 0
+  const rate = opts.periodMs && opts.periodMs > 0 ? nativeMs / opts.periodMs : 1
   const tick = (now: number): void => {
-    draw(now - t0)
+    const ms = (now - t0) * rate
+    if (onePass && ms >= passMs) { draw(0); raf = 0; return }
+    draw(ms)
     raf = requestAnimationFrame(tick)
   }
   const start = (): void => {
     cancelAnimationFrame(raf)
-    if (reduce.matches) { draw(0); return }
-    t0 = performance.now()
+    raf = 0
+    // Reduced motion and 'static' land in the same place by different routes:
+    // one is the reader's instruction, the other the caller's.
+    if (runStyle === 'static' || reduce.matches) { draw(0); return }
+    t0 = onePass ? performance.now() : EPOCH
     raf = requestAnimationFrame(tick)
   }
   reduce.addEventListener?.('change', start)

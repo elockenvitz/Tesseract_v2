@@ -204,14 +204,66 @@ describe('what the contract refuses to be', () => {
      * no information, which is worse than no structure.
      */
     const c = presentationContract()
-    expect(c).toMatch(/not a template/i)
+    expect(c).toMatch(/not to a template/i)
     expect(c).toMatch(/Do not apply a fixed skeleton/)
   })
 
-  it('offers plain prose first, and headings only on a multi-subject answer', () => {
-    expect(ANSWER_FORMS[0].form).toBe('plain prose')
-    const headings = ANSWER_FORMS.find(f => f.form === 'headings')
-    expect(headings?.when).toMatch(/never on a single-subject answer/)
+  it('names flat prose as a skeleton too, not just headings', () => {
+    /*
+     * This replaces a test that asserted the OPPOSITE policy: that `plain
+     * prose` is listed first and that headings are "never on a single-subject
+     * answer".
+     *
+     * That pairing, read together with the old 150-word cap, is what produced
+     * the flat answers this revision exists to fix — it made prose the safe
+     * choice and structure the risky one, so a valuation walk-through and a
+     * one-line status question came back looking identical.
+     *
+     * The intent of the original test survives and is asserted below: the
+     * contract must still refuse to be a template. What changed is that a
+     * template is now understood to include ALWAYS writing a paragraph, not
+     * only always writing the same headings.
+     */
+    const c = presentationContract()
+    expect(c).toMatch(/as true of always writing a flat paragraph/)
+    expect(c).not.toMatch(/correct for almost every question/)
+    expect(c).not.toMatch(/never on a single-subject answer/)
+  })
+
+  it('offers a form for each level of complexity, simplest first', () => {
+    // Still ordered, so a simple question is answered simply; but the list now
+    // reaches structure rather than stopping at prose.
+    expect(ANSWER_FORMS[0].form).toBe('concise prose')
+    const forms = ANSWER_FORMS.map(f => f.form)
+    expect(forms).toContain('descriptive headings')
+    expect(forms).toContain('a table')
+    expect(forms).toContain('bullets')
+
+    // Headings must be described by what they are FOR, not forbidden.
+    const headings = ANSWER_FORMS.find(f => f.form === 'descriptive headings')
+    expect(headings?.when).toMatch(/genuinely distinct sections/)
+  })
+
+  it('requires the judgment, its conditions and the portfolio consequence', () => {
+    /*
+     * The substantive half of the contract. Presentation rules can be obeyed
+     * perfectly by an answer that never says what to do or what would change
+     * it, which is the failure these guard.
+     */
+    const c = presentationContract()
+    expect(c).toMatch(/Lead with the answer or the judgment/)
+    expect(c).toMatch(/Say what would change the judgment/)
+    expect(c).toMatch(/bears on the portfolio/)
+    expect(c).toMatch(/name an assumption as an assumption/)
+  })
+
+  it('states no word or character limit', () => {
+    // The caps removed from the verbosity directives must not reappear in the
+    // shared contract, which every verbosity receives.
+    const c = presentationContract()
+    expect(c).not.toMatch(/under \d+ words/i)
+    expect(c).not.toMatch(/under \d+ characters/i)
+    expect(c).toMatch(/Length follows from content/)
   })
 
   it('asks for the missing-information line only when something is missing', () => {
@@ -221,5 +273,25 @@ describe('what the contract refuses to be', () => {
 
   it('forbids a number no record supports', () => {
     expect(FIGURE_RULES.some(r => /not in a record/.test(r))).toBe(true)
+  })
+
+  it('keeps arbitrary length caps out of the verbosity directives', () => {
+    /*
+     * The caps lived in the edge function's VERBOSITY_DIRECTIVE, not in the
+     * shared contract, so a check on the contract alone would pass while the
+     * model was still being told to stop at 150 words.
+     *
+     * "Under 150 words of prose. Under 600 characters is typical and good."
+     * truncated substantive analysis mid-argument, and did it invisibly: the
+     * answer looked finished. Removed in favour of "length follows from
+     * content", which is asserted here so it cannot quietly come back.
+     */
+    const directives = (EDGE_SOURCE.match(
+      /const VERBOSITY_DIRECTIVE[\s\S]*?\n\};/) || [])[0]
+    expect(directives, 'VERBOSITY_DIRECTIVE not found').toBeTruthy()
+    expect(directives).not.toMatch(/under \d+ words/i)
+    expect(directives).not.toMatch(/under \d+ characters/i)
+    // And says so positively, so the absence is a decision rather than an omission.
+    expect(directives).toMatch(/no word limit/i)
   })
 })

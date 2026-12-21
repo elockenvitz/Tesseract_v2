@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { clsx } from 'clsx'
 import { FolderOpen, Search, Upload, HardDrive, AlertTriangle } from 'lucide-react'
+import { TesseractLoader } from '../components/ui/TesseractLoader'
 import { useIsMobile } from '../hooks/useMediaQuery'
 import { useFiles, useUploadFile, type FileRecord } from '../hooks/useFiles'
 import { MobileFileRows, DesktopFileTable } from '../components/files/FileRows'
@@ -140,8 +141,10 @@ export function FilesPage({ initialFileId }: FilesPageProps) {
               things. Rendering "no files" for a failed query is the specific
               untruth this replaces. */}
           {isLoading ? (
+            /* Workspace-level wait: the approved 48px compact mark. The h-48
+               wrapper is unchanged so the panel keeps its height. */
             <div className="flex items-center justify-center h-48">
-              <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-violet-600" />
+              <TesseractLoader size={48} compact />
             </div>
           ) : isError ? (
             <div className="flex flex-col items-center justify-center py-12 text-center px-4">

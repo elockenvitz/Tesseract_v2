@@ -128,7 +128,24 @@ function cornerAlpha(buf) {
       : filter === 4 ? (x + a) & 0xff
       : x
   }
-  return { colorType, bitDepth, first: row[3], last: row[stride - 1] }
+  /*
+   * The corners alone cannot tell a transparent icon from a tiled one.
+   *
+   * The approved plate is a ROUNDED rect, so its corners are transparent too —
+   * a corner-only check passed the navy app icons as "genuinely transparent",
+   * which is a gate that cannot see its own failure. The top-CENTRE pixel sits
+   * on the straight part of the plate edge, above the figure (the geometry
+   * starts at 11.87% of the height), so it is plate or nothing.
+   */
+  const mid = (width >> 1) * 4
+  return {
+    colorType,
+    bitDepth,
+    first: row[3],
+    last: row[stride - 1],
+    midAlpha: row[mid + 3],
+    midRgb: [row[mid], row[mid + 1], row[mid + 2]],
+  }
 }
 
 const referenced = new Set()
@@ -154,10 +171,37 @@ for (const l of links) {
     ok(`${l.file} is 8-bit RGBA`, a && !a.unsupported,
       a ? `colorType=${a.colorType} bitDepth=${a.bitDepth}` : 'not a PNG')
     if (a && !a.unsupported) {
-      ok(`${l.file} has a genuinely transparent background`,
-        a.first === 0 && a.last === 0,
-        `top-left alpha=${a.first}, top-right alpha=${a.last} — 0 is transparent, `
-        + '255 is an opaque plate (which is the bug this replaced).')
+      /*
+       * Two destinations, two requirements — and each is asserted, so neither
+       * can pass by accident.
+       *
+       * TAB icons must be transparent: a tab strip is light in one theme and
+       * dark in the other, so a baked-in plate is wrong half the time.
+       *
+       * APP icons must carry the approved navy plate: they sit on a home
+       * screen over an unknown wallpaper, at a size where the OS draws its own
+       * mask, and a transparent wireframe has no ground to stand on.
+       *
+       * Asserting only the first is what let the tiled icons through as
+       * "transparent" when their corners happened to be round.
+       */
+      const isAppIcon = /apple-touch-icon|\.(180|192|512)\.png$/.test(l.file)
+      if (isAppIcon) {
+        ok(`${l.file} carries the approved navy tile`,
+          a.midAlpha === 255
+            && a.midRgb[0] === 0x0a && a.midRgb[1] === 0x0e && a.midRgb[2] === 0x17,
+          `top-centre is rgba(${a.midRgb.join(',')},${a.midAlpha}), expected `
+          + 'rgba(10,14,23,255). A standalone app icon needs the plate: iOS '
+          + 'composites a transparent one onto flat black and Android crops it '
+          + 'with an adaptive mask.')
+      } else {
+        ok(`${l.file} has a genuinely transparent background`,
+          a.first === 0 && a.last === 0 && a.midAlpha === 0,
+          `top-left alpha=${a.first}, top-right alpha=${a.last}, `
+          + `top-centre alpha=${a.midAlpha} — 0 is transparent, 255 is an `
+          + 'opaque plate (which is the bug this replaced). The centre is '
+          + 'checked because a ROUNDED plate has transparent corners.')
+      }
     }
   }
 
@@ -206,9 +250,26 @@ for (const l of links) {
           return r > g && g > b && r > 60      // warm, ordered: the amber family
         }),
     )]
-    ok('the SVG keeps the amber depth ramp', ambers.length >= 8,
-      `only ${ambers.length} distinct amber shade(s). The supplied artwork `
-      + 'carries 19. One flat colour means the depth shading was flattened.')
+    /*
+     * Depth must survive, in WHICHEVER channel carries it.
+     *
+     * This used to count distinct amber hues, because the supplied artwork
+     * encodes depth by mixing the brand amber toward the plate — 19 tones.
+     * The published icon is transparent and carries the same ramp as opacity
+     * on one amber, so a hue count now reads 1 and would condemn a correct
+     * icon. The property being guarded is unchanged: the ramp must not be
+     * flattened to a single depth.
+     */
+    const opacities = [...new Set(
+      (svg.match(/stroke-opacity="([0-9.]+)"/g) || [])
+        .map(s => s.match(/"([0-9.]+)"/)[1]),
+    )]
+    const depthLevels = Math.max(ambers.length, opacities.length)
+    ok('the SVG keeps the depth ramp, as hue or as opacity', depthLevels >= 8,
+      `only ${depthLevels} distinct depth level(s) `
+      + `(${ambers.length} amber shade(s), ${opacities.length} opacity step(s)). `
+      + 'The supplied artwork carries 19. One flat level means the depth '
+      + 'shading was flattened.')
 
     const edgeCount = (svg.match(/<line\b/g) || []).length
     ok('the SVG carries the full tesseract, not a cube', edgeCount >= 32,
@@ -258,14 +319,75 @@ if (!existsSync(ART)) {
     ok('a hashed favicon SVG is published', false,
       'no favicon.<hash>.svg in public/ — run `node scripts/build-favicon.mjs`.')
   } else {
-    const pub = readFileSync(join(root, 'public', publishedSvg))
-    ok('the published icon is the supplied cube artwork, byte for byte',
-      Buffer.compare(art, pub) === 0,
-      `${publishedSvg} differs from public/brand/cube/tesseract-cube-favicon.svg. `
-      + 'Either the artwork changed without regenerating the icons (stale), or '
-      + 'something rewrote the published SVG (inconsistent). Re-run '
-      + '`node scripts/build-favicon.mjs`. Do NOT edit the published file to '
-      + 'match — the artwork is the source.')
+    /*
+     * Derived from the supplied artwork, not byte-identical to it.
+     *
+     * This used to assert byte equality, which held while the published icon
+     * WAS the supplied file. It no longer is: the plate and the 22 gap strokes
+     * that depend on it are stripped, because a baked-in dark square is the
+     * wrong colour on half of all tab strips. See build-favicon.mjs.
+     *
+     * Byte equality is replaced by the three properties that actually matter,
+     * each of which a stale or substituted file would fail:
+     *   - no plate, and no trace of the plate colour (the point of untiling)
+     *   - every visible edge of the artwork is present, unmoved
+     *   - no edge that is NOT in the artwork
+     */
+    const pubText = readFileSync(join(root, 'public', publishedSvg), 'utf8')
+    const artText = art.toString('utf8')
+
+    const PLATE = '#0A0E17'
+    ok('the published icon carries no background plate',
+      !/<rect\b/.test(pubText) && !new RegExp(PLATE, 'i').test(pubText),
+      `${publishedSvg} still contains a <rect> or the plate colour ${PLATE}. `
+      + 'The tab icon must be transparent. Re-run `node scripts/build-favicon.mjs`.')
+
+    /*
+     * Compared on GEOMETRY, not on the whole tag.
+     *
+     * The published icon re-ramps colour: the artwork's amber tones are the
+     * brand amber pre-mixed toward the plate, and over transparency that mix
+     * reads as mud, so each stroke is redrawn in #F5A300 with its depth factor
+     * as opacity. The line WORK must still be the artwork's, untouched, which
+     * is what this checks — a redrawn or re-projected cube fails it.
+     */
+    const geomOf = (s) => (s.match(/<line\b[^>]*\/>/g) || []).map(l => {
+      const g = (a) => (l.match(new RegExp(`${a}="([^"]+)"`)) || [])[1]
+      return [g('x1'), g('y1'), g('x2'), g('y2'), g('stroke-width')].join(',')
+    })
+    const artLines = (artText.match(/<line\b[^>]*\/>/g) || [])
+    const artVisibleGeom = geomOf(
+      artLines.filter(l => !new RegExp(`stroke="${PLATE}"`, 'i').test(l)).join(''))
+    const pubGeom = geomOf(pubText)
+
+    ok('every visible edge of the supplied artwork is published, unmoved',
+      artVisibleGeom.length > 0
+        && artVisibleGeom.every(e => pubGeom.includes(e)),
+      `${publishedSvg} is missing or has moved edges from `
+      + 'public/brand/cube/tesseract-cube-favicon.svg. The artwork is the '
+      + 'source — re-run `node scripts/build-favicon.mjs`, do NOT hand-edit '
+      + 'the published file.')
+
+    ok('the published icon adds no edge the artwork does not have',
+      pubGeom.every(e => artVisibleGeom.includes(e)),
+      `${publishedSvg} contains line work absent from the supplied artwork, `
+      + 'which means something redrew the cube rather than deriving it.')
+
+    /*
+     * And the colour model is the transparent one, not the baked-in one. A
+     * single stroke left on a pre-mixed tone is a muddy edge on the tab.
+     */
+    const strokes = [...pubText.matchAll(/stroke="(#[0-9a-fA-F]{6})"/g)]
+      .map(m => m[1].toUpperCase())
+    const offRamp = [...new Set(strokes.filter(c => c !== '#F5A300'))]
+    ok('every stroke is the brand amber, with depth carried by opacity',
+      strokes.length > 0 && offRamp.length === 0
+        && /stroke-opacity="/.test(pubText),
+      offRamp.length
+        ? `${publishedSvg} still carries pre-mixed tones: ${offRamp.slice(0, 5).join(', ')}. `
+          + 'Those were blended toward the plate and read as brown over '
+          + 'transparency. Re-run `node scripts/build-favicon.mjs`.'
+        : `${publishedSvg} has no stroke-opacity, so depth is not being drawn.`)
   }
 }
 

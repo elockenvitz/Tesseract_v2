@@ -36,12 +36,26 @@ describe('the loop does not restart when a loader is replaced', () => {
   })
 
   it('advances with the clock rather than with time-since-mount', () => {
+    /*
+     * Sampled across a whole period rather than at two chosen instants.
+     *
+     * Mode A opens with a deliberate resting hold — about 40% of its loop — so
+     * a pair of timestamps can easily land inside it and show the same picture
+     * for a reason that has nothing to do with the clock. Earlier this test
+     * compared 0ms with 1500ms, which after the period scaling fell inside
+     * that hold and failed for the wrong reason.
+     *
+     * Sweeping the period cannot alias that way: if any two of these frames
+     * differ, the figure is being driven by the timestamp it is handed.
+     */
     stubRaf()
     const { container } = render(<TesseractMark size={96} periodMs={4500} animate />)
-    frames.splice(0).forEach(cb => cb(0))
-    const atZero = geometry(container)
-    frames.splice(0).forEach(cb => cb(1500))
-    expect(geometry(container)).not.toBe(atZero)
+    const seen = new Set<string>()
+    for (const t of [5000, 6125, 7250, 8375, 9500]) {
+      frames.splice(0).forEach(cb => cb(t))
+      seen.add(geometry(container))
+    }
+    expect(seen.size).toBeGreaterThan(1)
   })
 })
 

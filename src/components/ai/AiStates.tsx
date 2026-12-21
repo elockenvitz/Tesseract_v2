@@ -15,9 +15,10 @@
  * gone from the thread too. `AiErrorNotice` takes a retry.
  */
 import type { ReactNode } from 'react'
-import { AlertCircle, RotateCcw, Sparkles } from 'lucide-react'
+import { AlertCircle, RotateCcw } from 'lucide-react'
 import { clsx } from 'clsx'
 import { TesseractMotion, LOADER_HOLD_MS } from '../ui/TesseractMotion'
+import { ActMark } from '../ui/ActMark'
 
 /**
  * The working row, shown only until prose starts arriving.
@@ -169,10 +170,13 @@ export function AiPrompts({
         className,
       )}
     >
-      <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full
-                      bg-gradient-to-br from-primary-100 to-purple-100
-                      dark:from-primary-900/30 dark:to-purple-900/30">
-        <Sparkles className="h-5 w-5 text-primary-500" />
+      {/* ACT AI's own identity, on the screen where it introduces itself.
+          The gradient disc went with the sparkle: a tinted circle is a tile,
+          and the approved treatment keeps the in-app mark untiled — the tile is
+          reserved for favicons and app icons. At 40px the dots carry the brand
+          on their own and match the mark in the header that opened this pane. */}
+      <div className="mb-4 flex h-10 w-10 items-center justify-center">
+        <ActMark size={40} hover={false} />
       </div>
       {header && (
         <div className={clsx('mb-3 w-full text-left', wide ? 'max-w-2xl' : 'max-w-sm')}>{header}</div>
