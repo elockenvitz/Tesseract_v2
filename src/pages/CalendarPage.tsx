@@ -1,5 +1,6 @@
 ﻿import { useState, useMemo, useEffect, useRef } from 'react'
 import { useIsMobile } from '../hooks/useMediaQuery'
+import { TesseractLoader } from '../components/ui/TesseractLoader'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Calendar, ChevronLeft, ChevronRight, Plus,
@@ -668,8 +669,11 @@ export function CalendarPage({ onItemSelect }: CalendarPageProps) {
       {/* Calendar Grid / Agenda */}
       <Card className="flex-1 overflow-hidden">
         {isLoading ? (
+          /* The workspace-level wait for this surface, so it uses the
+             approved 48px compact mark rather than a generic ring. The
+             wrapper is unchanged, so the content area does not move. */
           <div className="flex items-center justify-center h-full">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
+            <TesseractLoader size={48} compact />
           </div>
         ) : viewMode === 'agenda' ? (
           /* Agenda View */

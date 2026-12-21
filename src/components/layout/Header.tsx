@@ -16,6 +16,7 @@ import { ProfilePage } from '../../pages/ProfilePage'
 import { SettingsPage } from '../../pages/SettingsPage'
 import { SetupWizard } from '../onboarding/SetupWizard'
 import { TesseractLogo } from '../ui/TesseractLogo'
+import { ActMark } from '../ui/ActMark'
 import { useIsMobile } from '../../hooks/useMediaQuery'
 import { MobileSearchOverlay } from '../mobile/MobileSearchOverlay'
 import { OrgLogo } from '../organization/OrgLogo'
@@ -886,18 +887,28 @@ export function Header({
               )}
               title={ACT_AI}
             >
-              {/* One glyph on every surface.
-                  The gradient chip was a filled brand mark sitting among flat
-                  grey glyphs, and — being its own coloured box — it ignored the
-                  button's hover and active colours entirely, so AI was the one
-                  control in the bar that never looked pressed. `Sparkles` takes
-                  `currentColor`, so it picks up the grey, the hover grey and the
-                  primary-600 active state the other four already use.
+              {/* The ACT AI identity: the approved dots mark, untiled.
+                  The cube is Tesseract, the dots are ACT AI — the same
+                  vertices, which is what makes them read as a pair rather than
+                  as two logos.
+
+                  This replaced `Sparkles`, which had itself replaced a gradient
+                  chip. The chip's defect was that it was its own coloured BOX:
+                  a filled rectangle cannot pick up the button's hover and
+                  pressed colours, so AI was the one control in the bar that
+                  never looked pressed. The dots do not reintroduce that — they
+                  are thirteen small marks on transparency, so the button's own
+                  `bg-primary-100` pressed background shows through between them
+                  and the state still reads.
+
+                  They do not take `currentColor`: the approved artwork's amber
+                  depth ramp IS the identity, and tinting it grey to match the
+                  other glyphs would discard the thing being integrated.
 
                   Distinct from capture on purpose: amber lightbulb is Quick
-                  Ideas, sparkles is AI. Same button, same `onShowAI()`, same
-                  route — only the mark changed. */}
-              <Sparkles className="h-5 w-5" />
+                  Ideas, the dot figure is ACT AI. Same button, same
+                  `onShowAI()`, same route — only the mark changed. */}
+              <ActMark size={20} />
             </button>
             
             {/* Direct Messages Button */}

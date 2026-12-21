@@ -729,7 +729,10 @@ export function TradeBookPage({ initialPortfolioId, highlightTradeIds, highlight
           reach on a phone, since the outer one runs out first. */}
       <div className="flex-1 min-h-0 overflow-hidden">
         {isLoading ? (
-          <PageLoader loading className="bg-gray-50 dark:bg-gray-900" />
+          /* 48, not the 96 default: the page chrome above this has already
+             painted, so this wait is one region resolving rather than a cold
+             start handing over from the pre-JS splash. */
+          <PageLoader loading size={48} className="bg-gray-50 dark:bg-gray-900" />
         ) : view === 'batches' ? (
           <BatchListView
             batches={batches}

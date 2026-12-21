@@ -65,6 +65,31 @@ export interface TesseractMotionProps {
   color?: string
   className?: string
   label?: string
+  /**
+   * 'loop' (default) for loading states, 'once' for an entrance, 'static' for
+   * a logo at rest. See `MountOptions.play`.
+   */
+  play?: 'loop' | 'once' | 'static'
+  /** Zoom about the centre. See `MountOptions.fill`. */
+  fill?: number
+  /** Base line width in viewBox units. Omit to let the engine pick by size. */
+  lineWidth?: number
+  /** Stretch one pass to this duration, ms. See `MountOptions.periodMs`. */
+  periodMs?: number
+  /**
+   * Run only while a pointer is over the mark, resting otherwise.
+   *
+   * This is what a logo does: still by default so it never competes with the
+   * content beside it, with a little life under a pointer. Touch has no hover
+   * and therefore simply gets the resting mark, which is the right outcome
+   * rather than a gap.
+   *
+   * Takes precedence over `play`, because a hovering logo is a state machine
+   * and not a fixed mode.
+   */
+  hoverToPlay?: boolean
+  /** Period for the hover loop, ms. Slower than a loader on purpose. */
+  hoverPeriodMs?: number
 }
 
 export function TesseractMotion({
@@ -75,8 +100,25 @@ export function TesseractMotion({
   color,
   className = '',
   label,
+  play = 'loop',
+  fill,
+  lineWidth,
+  periodMs,
+  hoverToPlay = false,
+  hoverPeriodMs,
 }: TesseractMotionProps) {
   const host = useRef<HTMLDivElement | null>(null)
+  const [hovered, setHovered] = useState(false)
+  /*
+   * Hover remounts rather than reaching into the running engine.
+   *
+   * The engine owns its frame, its clock and its reduced-motion listener, and
+   * hands back one teardown that undoes all three. A play/pause handle would
+   * be a second way to control it that has to stay in step with the first.
+   * Remounting costs one SVG rebuild on a pointer crossing, which is not a
+   * cost anyone can perceive, and it keeps a single control path.
+   */
+  const effectivePlay = hoverToPlay ? (hovered ? 'loop' : 'static') : play
   /*
    * Bumped when the theme flips, to force a remount against the new surface.
    * Without this the loader keeps painting its occlusion gaps in the old
@@ -109,11 +151,21 @@ export function TesseractMotion({
     return mountTesseract(el, {
       mode,
       background: background ?? resolveSurface(el) ?? '#FFFFFF',
-      holdFirst: holdMs,
+      ...(holdMs !== undefined ? { holdFirst: holdMs } : {}),
+      play: effectivePlay,
+      // A hover period, when given, applies only while the pointer is over it.
+      ...(hoverToPlay
+        ? (hoverPeriodMs ? { periodMs: hoverPeriodMs } : {})
+        : (periodMs ? { periodMs } : {})),
+      ...(fill !== undefined ? { fill } : {}),
+      ...(lineWidth !== undefined ? { lineWidth } : {}),
       ...(color ? { color } : {}),
       ...(label ? { label } : {}),
     })
-  }, [mode, size, background, holdMs, color, label, themeTick])
+  }, [
+    mode, size, background, holdMs, color, label, themeTick,
+    effectivePlay, fill, lineWidth, periodMs, hoverToPlay, hoverPeriodMs,
+  ])
 
   return (
     <div
@@ -122,6 +174,13 @@ export function TesseractMotion({
       style={{ width: size, height: size }}
       data-testid="tesseract-motion"
       data-mode={mode}
+      data-play={effectivePlay}
+      {...(hoverToPlay
+        ? {
+            onMouseEnter: () => setHovered(true),
+            onMouseLeave: () => setHovered(false),
+          }
+        : {})}
     />
   )
 }

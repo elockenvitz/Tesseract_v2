@@ -174,6 +174,21 @@ export const LOADER_ANCHOR =
   'fixed inset-0 z-20 flex items-center justify-center pointer-events-none'
 
 export function PageLoader({
+  /*
+   * The default stays 96: it is the COLD-START size.
+   *
+   * The approved hierarchy wants 48px for workspace-level waits, and it was
+   * tempting to change this default to get all of them at once. That breaks the
+   * handover invariant. The pre-JS splash paints the mark at 96px before any
+   * JavaScript runs, and whichever loader React mounts first has to occupy the
+   * same box in the same coordinate space or the mount reads as a SECOND
+   * loading screen rather than a continuation of one wait. `PageLoader` is
+   * sometimes that first mount.
+   *
+   * So the size is chosen per call site instead: 96 (the default) where the
+   * wait can follow the splash, and an explicit `size={48}` where the
+   * application chrome has already painted and only a region is resolving.
+   */
   loading = true, text = 'Loading…', size = 96, inline = false, className = '',
 }: PageLoaderProps) {
   const visible = useDeferredLoading(loading)

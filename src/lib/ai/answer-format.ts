@@ -177,15 +177,64 @@ export const TABLE_RULES: readonly string[] = Object.freeze([
 export const EMPHASIS_RULES: readonly string[] = Object.freeze([
   'A section label is a heading: "### Bear case". A bold line on its own is not a heading and will not read as one.',
   'Bold marks a word or two inside a sentence. Never a whole sentence: a bolded claim reads as shouting, not as structure.',
+  'Use bold sparingly and only where it earns the weight — a figure the judgment turns on, a name the reader has to notice. Emphasis everywhere is emphasis nowhere.',
+  'Never open with a bold restatement of the answer as a matter of habit. Lead with the answer in plain words; bold is not what makes it the lead.',
   'Leave a blank line between a heading and the prose under it, and between paragraphs. Two sentences must never run together without a space.',
 ])
 
+/**
+ * The shapes available, matched to the question rather than ranked.
+ *
+ * ── What changed and why ─────────────────────────────────────────────────
+ *
+ * This list used to open with "plain prose: the default, and correct for
+ * almost every question" and close headings off with "never on a
+ * single-subject answer". Read together with a 150-word cap, that told the
+ * model to flatten everything. A valuation walk-through, a position-sizing
+ * question and "is this still a buy" came back as the same undifferentiated
+ * paragraph, because the contract had made prose the safe answer and structure
+ * the risky one.
+ *
+ * The replacement does not invert that into "always use headings" — an answer
+ * whose shape never varies carries no information in its shape, whichever
+ * shape it is stuck on. It states what each form is FOR, so the shape follows
+ * from the question's own complexity.
+ */
 export const ANSWER_FORMS: readonly { form: string; when: string }[] = Object.freeze([
-  { form: 'plain prose', when: 'the default, and correct for almost every question' },
-  { form: 'a short list', when: 'three or more parallel items that are genuinely parallel' },
-  { form: 'headings', when: 'the answer has more than one subject; never on a single-subject answer' },
-  { form: 'a table', when: 'three or more objects compared on the same attributes' },
-  { form: 'a leading summary', when: 'only when the answer runs long enough that the judgment would otherwise arrive late' },
+  { form: 'concise prose', when: 'a straightforward question with a straightforward answer: a number, a status, a single judgment. Two or three sentences, no structure imposed on top' },
+  { form: 'prose in several paragraphs', when: 'one subject that needs developing — a thesis, a disagreement between two sources, a judgment with a caveat that matters' },
+  { form: 'descriptive headings', when: 'a substantive analytical answer with genuinely distinct sections. Name the section for its content: "### What would break the thesis", not "### Analysis"' },
+  { form: 'bullets', when: 'distinct evidence, drivers, risks or actions — items that are genuinely parallel and stand alone. Not for prose chopped into fragments' },
+  { form: 'a table', when: 'a comparison that is useful as a grid: several holdings or candidates on the same attributes, valuation scenarios against their assumptions, portfolio exposure before and after' },
+  { form: 'a leading judgment', when: 'the answer runs long enough that the conclusion would otherwise arrive after the reader has scrolled. The judgment and what rests on it, not a contents page' },
+])
+
+/**
+ * What an answer has to DO, as distinct from how it is laid out.
+ *
+ * ── Why this section had to exist ────────────────────────────────────────
+ *
+ * Everything above this point governs presentation: words, figures, tables,
+ * headings, shape. Presentation rules can be followed completely by an answer
+ * that is still not worth reading — correctly formatted, correctly cited, and
+ * silent on the only question the reader actually has, which is what to do and
+ * what would change it.
+ *
+ * These are the obligations of the analyst rather than the typesetter. They
+ * are deliberately about substance and say nothing about length, because
+ * length is an outcome of having something to say.
+ *
+ * Note that the uncertainty rule is not hedging. Hedging is covering every
+ * outcome so nothing can be wrong; this asks for the judgment AND its
+ * conditions, which is what makes it checkable later.
+ */
+export const ANALYST_RULES: readonly string[] = Object.freeze([
+  'Lead with the answer or the judgment. Not the question restated, not what you are about to do, not a summary of the context you were given.',
+  'Say what would change the judgment. A view with no stated conditions cannot be revisited when the facts move, which makes it an opinion rather than analysis.',
+  'Separate what is in the data from what you infer from it, and name an assumption as an assumption. The reader has to know which parts they can check.',
+  'Where the answer bears on the portfolio — position size, exposure, concentration, what it would take to act — say so. A security view that never reaches the portfolio leaves the work unfinished.',
+  'State uncertainty as its substance: what is unknown, what would settle it, and how much it matters. Not a disclaimer that the future is uncertain.',
+  'Length follows from content. Do not pad to seem thorough, do not repeat the opening as a closing summary, and do not end by offering further help.',
 ])
 
 /**
@@ -197,6 +246,15 @@ export const ANSWER_FORMS: readonly { form: string; when: string }[] = Object.fr
 export function presentationContract(): string {
   const lines: string[] = []
   lines.push('HOW TO WRITE THE ANSWER')
+  lines.push('')
+  lines.push(
+    'You are writing for an institutional investor at work. Write like an ' +
+    'exceptional investment analyst: lead with the judgment, show what it ' +
+    'rests on, and say what would change it.',
+  )
+  lines.push('')
+  lines.push('What the answer has to do:')
+  for (const r of ANALYST_RULES) lines.push(`- ${r}`)
   lines.push('')
   lines.push('Three kinds of claim, and a reader must be able to tell them apart:')
   for (const c of CLAIM_KINDS) lines.push(`- ${c.rule}`)
@@ -217,12 +275,15 @@ export function presentationContract(): string {
   lines.push('Headings and emphasis:')
   for (const r of EMPHASIS_RULES) lines.push(`- ${r}`)
   lines.push('')
-  lines.push('Shape. These are the forms available, not a template to fill in:')
+  lines.push('Shape. Match the form to the question, not to a template:')
   for (const f of ANSWER_FORMS) lines.push(`- ${f.form}: ${f.when}`)
   lines.push('')
   lines.push(
     'Do not apply a fixed skeleton to every question. An answer whose shape is ' +
-    'the same whatever was asked carries no information in its shape.',
+    'the same whatever was asked carries no information in its shape — and that ' +
+    'is as true of always writing a flat paragraph as of always writing the same ' +
+    'three headings. A simple question gets a short, direct answer; a genuinely ' +
+    'analytical question gets the structure its content needs.',
   )
   return lines.join('\n')
 }
