@@ -614,6 +614,47 @@ jobs:
               ;;
           esac
 
+  # ── A test that passes today and fails on Tuesday ─────────────────────────
+  #
+  # `scripts/guard-dates.mjs` runs the unit suite with the clock moved forward,
+  # which is the only thing that detects a fixture date pinned against a
+  # threshold somewhere else. It has existed since 2026-12-09 and it was
+  # referenced ONLY from package.json -- absent from this file and from
+  # netlify.toml -- so nothing ever ran it. A gate nothing runs is a gate that
+  # does not exist, and on 2026-12-12 the third instance of this defect class
+  # blocked the Netlify build:
+  #
+  #   FAIL src/lib/memory/__tests__/thesis-review.test.ts
+  #        a recent edit beats an older review
+  #        AssertionError: expected 'stale' not to be 'stale'
+  #
+  # Here and NOT in netlify.toml on purpose. The guard runs the suite twice, at
+  # +31 and +400 days, so putting it in the build command would add that to
+  # every deploy. As a CI job it runs in parallel with the others and costs a
+  # deploy nothing.
+  #
+  # Deliberately NOT in the required-check list yet. It is advisory on arrival
+  # so that a bomb inherited from main cannot block the release the day this
+  # merges; `notify-red-main` still opens an issue when it reds on main. Make
+  # it required in branch protection once it has been green for a few days --
+  # that is a settings change, not a code change.
+  dates:
+    name: Date bombs
+    runs-on: ubuntu-latest
+    env:
+      VITE_SUPABASE_URL: https://ci-placeholder.supabase.co
+      VITE_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install --legacy-peer-deps --no-audit --no-fund --no-progress
+      - run: npm run guard:dates
+        env:
+          CI: true
+
   # ── Red main must reach a human the same day ──────────────────────────────
   #
   # Main's CI sat red across three merges on 11-13 Aug while Netlify published
@@ -630,7 +671,9 @@ jobs:
     name: Alert on red main
     # typecheck was deleted (it checked nothing); this now waits on the
     # four real gates.
-    needs: [typecheck-cards, test, invite, layout]
+    # `dates` is included so a bomb that goes off overnight on main reaches a
+    # human, even though it is not a required check for merging.
+    needs: [typecheck-cards, test, invite, layout, dates]
     if: failure() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
